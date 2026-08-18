@@ -1,0 +1,82 @@
+// dbcheck, querylog.db'yi komut satirindan gozle kontrol etmek icin.
+// DB Browser for SQLite kurulu degilse M2'nin "bitti kriteri"ni bununla
+// dogrulayabilirsin.
+//
+//	go run ./tools/dbcheck -db querylog.db -limit 20
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/aydemirbrkay/coredns-lab/storage"
+)
+
+func main() {
+	dbPath := flag.String("db", "querylog.db", "veritabani dosyasi")
+	limit := flag.Int("limit", 20, "gosterilecek kayit sayisi")
+	client := flag.String("client", "", "istemci IP'sine gore filtrele")
+	decision := flag.String("decision", "", "karara gore filtrele (allow/block)")
+	search := flag.String("q", "", "alan adinda ara")
+	window := flag.Duration("since", 24*time.Hour, "ozet penceresi")
+	flag.Parse()
+
+	store, err := storage.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "veritabani acilamadi:", err)
+		os.Exit(1)
+	}
+	defer store.Close()
+
+	since := time.Now().Add(-*window)
+
+	st, err := store.Stats(since)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ozet alinamadi:", err)
+		os.Exit(1)
+	}
+	fmt.Printf("son %s: %d sorgu, %d engel, %d bypass, %d cihaz\n\n",
+		*window, st.Total, st.Blocked, st.Bypass, st.Devices)
+
+	devs, err := store.Devices(since)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cihazlar alinamadi:", err)
+		os.Exit(1)
+	}
+	if len(devs) > 0 {
+		fmt.Println("CIHAZLAR")
+		for _, d := range devs {
+			fmt.Printf("  %-16s %6d sorgu  son: %s\n",
+				d.ClientIP, d.Queries, d.LastSeen.Format("15:04:05"))
+		}
+		fmt.Println()
+	}
+
+	if len(st.TopDomains) > 0 {
+		fmt.Println("EN COK SORULAN")
+		for _, d := range st.TopDomains {
+			fmt.Printf("  %-40s %d\n", d.Domain, d.Count)
+		}
+		fmt.Println()
+	}
+
+	rows, err := store.Query(storage.QueryFilter{
+		ClientIP:  *client,
+		Decision:  *decision,
+		QNameLike: *search,
+		Limit:     *limit,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sorgu basarisiz:", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("SON %d KAYIT\n", len(rows))
+	for _, e := range rows {
+		fmt.Printf("  %s  %-16s %-5s %-40s %-9s %-6s %6.1fms %v\n",
+			e.TS.Format("15:04:05"), e.ClientIP, e.QType, e.QName,
+			e.Rcode, e.Decision, e.LatencyMS, e.Answers)
+	}
+}

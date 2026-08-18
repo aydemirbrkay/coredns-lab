@@ -1,0 +1,47 @@
+// coredns-lab: CoreDNS'i kutuphane gibi kullanan DNS tabanli ag kontrol
+// platformu. Bu dosya sadece iki is yapar: kendi eklentilerimizi yukler ve
+// eklenti sirasina yerlestirir.
+package main
+
+import (
+	"github.com/coredns/coredns/core/dnsserver"
+	_ "github.com/coredns/coredns/core/plugin" // tum yerlesik eklentiler
+	"github.com/coredns/coredns/coremain"
+
+	// Alt cizgili import: tek amaci paketin init() fonksiyonunun calisip
+	// plugin.Register'i tetiklemesi. Modul adiyla basladigi icin Go
+	// internete cikmaz, .\querylog\ klasorune bakar.
+	_ "github.com/aydemirbrkay/coredns-lab/querylog"
+)
+
+// ourPlugins, kendi eklentilerimizin CoreDNS zincirindeki yeri.
+// Anahtar: hangi yerlesik eklentiden ONCE eklenecegi.
+//
+// Corefile'daki satir sirasi eklenti sirasini belirlemez; gercek sira
+// CoreDNS'in icindeki dnsserver.Directives listesinde sabittir. Kendi
+// eklentimiz o listede olmadigi icin elle ekliyoruz.
+//
+// querylog neden cache'ten once: cache bir cevabi onbellekten dondurdugunde
+// istegi asagi hic gondermez. querylog sonra gelseydi onbellekten karsilanan
+// sorgulari hic gormezdik.
+//
+// (Normalde bunun icin CoreDNS'i fork'layip plugin.cfg duzenlemek ve make
+// ile derlemek gerekir. Windows'ta make olmadigi icin init() yontemi.)
+var ourPlugins = map[string]string{
+	"cache": "querylog",
+}
+
+func init() {
+	out := make([]string, 0, len(dnsserver.Directives)+len(ourPlugins))
+	for _, d := range dnsserver.Directives {
+		if mine, ok := ourPlugins[d]; ok {
+			out = append(out, mine)
+		}
+		out = append(out, d)
+	}
+	dnsserver.Directives = out
+}
+
+func main() {
+	coremain.Run()
+}

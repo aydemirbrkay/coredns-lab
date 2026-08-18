@@ -1,0 +1,12 @@
+# Derleme ciktisi
+coredns.exe
+*.exe
+
+# Veritabani ve WAL dosyalari
+*.db
+*.db-wal
+*.db-shm
+
+# Paket yakalama
+*.pcap
+*.pcapng

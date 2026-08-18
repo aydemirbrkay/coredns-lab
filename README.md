@@ -1,0 +1,182 @@
+# coredns-lab
+
+DNS tabanlı ağ izleme / filtreleme platformu. `proje-kilavuzu.md` dosyasındaki
+adımları izler.
+
+**Bu klasörde tamamlanan fazlar: M0, M1, M2.**
+Faz 0 (ortam hazırlığı) senin yapacağın kısım — aşağıda test yolu var.
+
+| Faz | Durum | Ne yapar |
+|---|---|---|
+| M0 — İskelet | ✅ | CoreDNS sarmalayıcı, `forward` ile çalışan DNS sunucusu |
+| M1 — querylog | ✅ | Kendi eklentin zincirde, her sorgu konsola |
+| M2 — Depolama | ✅ | SQLite'a bloklamayan toplu yazma, paylaşılan durum + olay yayını |
+| M3 — Kontrol paneli | ⬜ | sıradaki |
+
+---
+
+## Hızlı başlangıç
+
+```
+cd C:\Users\sasss\Desktop\coredns-lab
+go build -o coredns.exe .
+coredns.exe -conf Corefile
+```
+
+Güvenlik duvarı uyarısı çıkarsa **"Özel ağlar"** kutusunu işaretle.
+
+Sunucu `0.0.0.0:53` dinler ve kayıtları `querylog.db` dosyasına yazar.
+
+### Faz 0'ı bitirmeden test etmek
+
+Port 53 doluysa veya güvenlik duvarı kuralları henüz yoksa:
+
+```
+coredns.exe -conf Corefile.test
+```
+
+Bu, `127.0.0.1:15353` dinler ve `test.db` dosyasına yazar — gerçek ölçümleri
+kirletmez.
+
+Sorgu at:
+
+```
+go run ./tools/dnsprobe -server 127.0.0.1:15353 instagram.com
+```
+
+Veritabanını kontrol et:
+
+```
+go run ./tools/dbcheck -db test.db
+```
+
+> **Not:** Windows'un `nslookup -port=15353 ...` biçimi bu makinede yanıt
+> vermedi (standart port dışı sorgularda güvenilir değil). Port 53'te normal
+> `nslookup instagram.com 127.0.0.1` sorunsuz çalışır; standart dışı portlar
+> için `tools/dnsprobe` kullan.
+
+---
+
+## Faz 0'dan sonra doğrulama sırası
+
+1. **Port 53 boş mu:** `netstat -ano -p UDP | findstr ":53 "` → çıktı boş olmalı
+2. `coredns.exe -conf Corefile` çalıştır
+3. Yeni terminalde: `nslookup instagram.com 127.0.0.1` → IP dönmeli
+4. CoreDNS penceresinde `[INFO] plugin/querylog: ...` satırı akmalı
+5. Telefondan bir site aç → satırlar telefonun IP'siyle akmalı (M1 bitti kriteri)
+6. `go run ./tools/dbcheck` → telefondan gelen kayıtlar görünmeli (M2 bitti kriteri)
+
+DB Browser for SQLite kuruluysa `querylog.db` dosyasını açıp doğrudan da
+bakabilirsin:
+
+```sql
+SELECT * FROM dns_queries ORDER BY ts DESC LIMIT 20;
+```
+
+---
+
+## Corefile ayarları
+
+```
+.:53 {
+    bind 0.0.0.0
+
+    querylog {
+        dsn     querylog.db   # veritabanı dosyası
+        buffer  8192          # bloklamayan kuyruk kapasitesi
+        batch   256           # kaç kayıtta bir toplu yazılsın
+        flush   500ms         # batch dolmasa da bu sürede yazılsın
+        console on            # konsola satır basılsın mı (off ile sustur)
+    }
+
+    forward . 1.1.1.1 8.8.8.8
+    errors
+}
+```
+
+Kısa biçim de geçerli: `querylog` (tüm varsayılanlar) veya `querylog kayit.db`.
+
+`cache` bilerek eklenmedi — önbellekten karşılanan sorgular loga düşmez, bu
+aşamada her sorgunun görünmesi gerekiyor.
+
+---
+
+## Mimari — hangi dosya ne yapıyor
+
+```
+main.go                     Eklenti sırasına querylog'u ekler (cache'ten önce), coremain.Run()
+Corefile                    Port 53, üretim yapılandırması
+Corefile.test               Port 15353, yerel doğrulama
+
+querylog/querylog.go        ServeDNS + recorder deseni (cevabı yakalar)
+querylog/setup.go           Corefile ayrıştırma, sink'i başlatır/durdurur
+querylog/sink.go            Bloklamayan kuyruk + arka planda toplu yazıcı
+
+storage/schema.sql          Tablo tanımları (binary'ye gömülü)
+storage/store.go            SQLite katmanı: Open / WriteBatch / Query / Stats / Devices
+
+internal/state/state.go     Tek örnekli paylaşılan durum (sync.Once)
+internal/state/bus.go       EventBus — M3'teki SSE canlı akışı bunu kullanacak
+```
+
+### Kritik tasarım kararları
+
+**`ServeDNS` içinde asla `db.Exec` yok.** Kayıt tamponlu bir kanala bırakılır
+(`Push`, `select`+`default` ile asla bloklamaz), arka plandaki goroutine 256
+kayıtta veya 500 ms'de bir toplu yazar. Kuyruk dolarsa kayıt düşürülür ve
+sayaç artar — birkaç kayıt kaybetmek DNS'i yavaşlatmaktan iyidir.
+
+**Zaman damgaları UTC yazılır.** SQLite'ta `datetime('now')` da UTC döndürür;
+M8'deki SNI korelasyon sorgusunun doğru çalışması buna bağlı. Okuma tarafında
+yerel saate çevrilir.
+
+**`PRAGMA journal_mode=WAL`.** Yazma okumaları bloklamaz; M3'te panel canlı
+akış yaparken veritabanı kilitlenmez.
+
+**`decision` sütunu şimdiden `allow` yazılıyor.** M4'te `dnsfilter` bunu
+`block` ile ezecek. Şema baştan geniş kuruldu (`profile`, `service`,
+`base_domain`, `rule_id`), sonradan migration yazmak gerekmeyecek.
+
+**Kapanış:** Ctrl+C ile durdurulduğunda kuyrukta kalanlar diske dökülür.
+Süreç zorla öldürülürse (Task Manager / `Stop-Process -Force`) son `flush`
+aralığı kadar kayıt kaybolabilir — veritabanı bozulmaz, WAL kurtarır.
+
+---
+
+## Testler
+
+```
+go test ./...
+```
+
+Kapsanan davranışlar:
+
+- Şema oluşuyor, WAL etkinleşiyor
+- Yazılan kayıt aynı şekilde geri okunuyor (zaman dilimi dahil)
+- `Query` filtreleri ve sıralama
+- `Stats` / `Devices` sayımları
+- **`Push` kuyruk doluyken bloklamıyor** (DNS yolunun kilitlenmemesi)
+- **`EventBus.Publish` yavaş abone yüzünden bloklamıyor**
+- Kapanışta kalan kayıtlar diske dökülüyor
+
+---
+
+## Ekstra araçlar (kılavuzda yok, hata ayıklama için)
+
+| Araç | Ne işe yarar |
+|---|---|
+| `go run ./tools/dnsprobe -server 127.0.0.1:53 <alan-adi>` | Port belirterek sorgu atar; `-n`/`-c` ile yük testi ve gecikme özeti |
+| `go run ./tools/dbcheck -db querylog.db` | Veritabanını komut satırından okur (DB Browser alternatifi) |
+
+Ölçülen (127.0.0.1:15353, 8 eşzamanlı, 300 sorgu):
+`602 sorgu/sn, ortanca 12.7 ms, p95 15.3 ms, 0 kayıt düşürüldü` —
+gecikme tamamen üst sunucuya (1.1.1.1) gitme süresi, yazma katmanı eklemiyor.
+
+---
+
+## Sıradaki: M3
+
+`controlpanel` eklentisi (DNS zincirine girmez, sadece HTTP sunucusu başlatır),
+`/api/stats`, `/api/queries`, `/api/devices`, `/api/stream` (SSE) ve `web/`
+altında düz HTML/JS panel. Gereken alt yapı hazır: `state.Store()` sorguları,
+`state.Bus()` canlı akışı besleyecek.

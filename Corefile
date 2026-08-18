@@ -1,0 +1,14 @@
+.:53 {
+    bind 0.0.0.0
+
+    querylog {
+        dsn     querylog.db
+        buffer  8192
+        batch   256
+        flush   500ms
+        console on
+    }
+
+    forward . 1.1.1.1 8.8.8.8
+    errors
+}

@@ -1,0 +1,189 @@
+package querylog
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/coredns/caddy"
+	"github.com/coredns/coredns/core/dnsserver"
+	"github.com/coredns/coredns/plugin"
+
+	"github.com/aydemirbrkay/coredns-lab/internal/state"
+)
+
+// init paket yuklenirken otomatik calisir ve eklentiyi merkezi kayit
+// defterine yazar. main.go'daki "_" import'unun tek amaci bunu tetiklemek.
+func init() { plugin.Register("querylog", setup) }
+
+// config, Corefile'dan okunan ayarlar.
+type config struct {
+	dsn     string
+	buffer  int
+	batch   int
+	flush   time.Duration
+	console bool
+}
+
+func defaultConfig() config {
+	return config{
+		dsn:     "querylog.db",
+		buffer:  8192,
+		batch:   256,
+		flush:   500 * time.Millisecond,
+		console: true,
+	}
+}
+
+// setup, Corefile'da "querylog" satiri gorulunce cagrilir.
+func setup(c *caddy.Controller) error {
+	cfg, err := parse(c)
+	if err != nil {
+		return plugin.Error("querylog", err)
+	}
+
+	// Paylasilan durumu kur. Birden fazla eklenti cagirsa da sync.Once
+	// sayesinde tek veritabani baglantisi acilir.
+	if err := state.Init(cfg.dsn); err != nil {
+		return plugin.Error("querylog", err)
+	}
+
+	sink := NewSink(state.Store(), state.Bus(), cfg.buffer, cfg.batch, cfg.flush)
+
+	c.OnStartup(func() error {
+		sink.Start()
+		log.Infof("kayit acik: dsn=%s buffer=%d batch=%d flush=%s",
+			cfg.dsn, cfg.buffer, cfg.batch, cfg.flush)
+		return nil
+	})
+
+	// Kalan kayitlari diske dok. Veritabanini KAPATMIYORUZ: CoreDNS yeniden
+	// yuklendiginde (SIGUSR1 / dosya degisikligi) ayni baglanti kullanilacak.
+	c.OnShutdown(func() error {
+		sink.Close()
+		return nil
+	})
+
+	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
+		return QueryLog{Next: next, Sink: sink, Console: cfg.console}
+	})
+
+	return nil
+}
+
+// parse, su bicimleri kabul eder:
+//
+//	querylog
+//	querylog kayitlar.db
+//	querylog {
+//	    dsn     querylog.db
+//	    buffer  8192
+//	    batch   256
+//	    flush   500ms
+//	    console off
+//	}
+func parse(c *caddy.Controller) (config, error) {
+	cfg := defaultConfig()
+	seen := false
+
+	for c.Next() { // "querylog" kelimesini tuket
+		if seen {
+			return cfg, plugin.ErrOnce
+		}
+		seen = true
+
+		// Tek satirlik kisayol: querylog <dsn>
+		//
+		// RemainingArgs kullaniyoruz, ciplak NextArg degil: NextArg ayni
+		// satirdaki "{" karakterini de argüman sanip blogu yutuyor.
+		args := c.RemainingArgs()
+		switch len(args) {
+		case 0:
+		case 1:
+			cfg.dsn = args[0]
+		default:
+			return cfg, c.ArgErr()
+		}
+
+		for c.NextBlock() {
+			switch c.Val() {
+			case "dsn":
+				if !c.NextArg() {
+					return cfg, c.ArgErr()
+				}
+				cfg.dsn = c.Val()
+
+			case "buffer":
+				n, err := intArg(c)
+				if err != nil {
+					return cfg, err
+				}
+				if n < 1 {
+					return cfg, c.Errf("buffer en az 1 olmali, %d verildi", n)
+				}
+				cfg.buffer = n
+
+			case "batch":
+				n, err := intArg(c)
+				if err != nil {
+					return cfg, err
+				}
+				if n < 1 {
+					return cfg, c.Errf("batch en az 1 olmali, %d verildi", n)
+				}
+				cfg.batch = n
+
+			case "flush":
+				if !c.NextArg() {
+					return cfg, c.ArgErr()
+				}
+				d, err := time.ParseDuration(c.Val())
+				if err != nil {
+					return cfg, c.Errf("flush suresi cozumlenemedi %q: %v", c.Val(), err)
+				}
+				if d <= 0 {
+					return cfg, c.Errf("flush suresi pozitif olmali")
+				}
+				cfg.flush = d
+
+			case "console":
+				b, err := boolArg(c)
+				if err != nil {
+					return cfg, err
+				}
+				cfg.console = b
+
+			default:
+				return cfg, c.Errf("bilinmeyen ayar %q", c.Val())
+			}
+		}
+	}
+
+	if cfg.batch > cfg.buffer {
+		cfg.batch = cfg.buffer
+	}
+	return cfg, nil
+}
+
+func intArg(c *caddy.Controller) (int, error) {
+	if !c.NextArg() {
+		return 0, c.ArgErr()
+	}
+	n, err := strconv.Atoi(c.Val())
+	if err != nil {
+		return 0, c.Errf("sayi bekleniyordu, %q geldi", c.Val())
+	}
+	return n, nil
+}
+
+func boolArg(c *caddy.Controller) (bool, error) {
+	if !c.NextArg() {
+		return false, c.ArgErr()
+	}
+	switch c.Val() {
+	case "on", "true", "yes", "1":
+		return true, nil
+	case "off", "false", "no", "0":
+		return false, nil
+	}
+	return false, c.Errf("on/off bekleniyordu, %q geldi", c.Val())
+}
