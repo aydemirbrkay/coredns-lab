@@ -10,6 +10,7 @@ package state
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
@@ -62,6 +63,24 @@ func Ready() bool {
 	mu.RLock()
 	defer mu.RUnlock()
 	return store != nil && bus != nil
+}
+
+// SinkSayaclariFn, kayit yazicisinin sayaclarini donen fonksiyon.
+type SinkSayaclariFn func() (yazilan, dusen, basarisiz uint64)
+
+var sinkSayaclari atomic.Pointer[SinkSayaclariFn]
+
+// SinkSayaclariAyarla, querylog tarafindan cagrilir. controlpanel bu
+// sayaclari saglik ucunda gosteriyor; iki eklenti birbirini import
+// etmesin diye baglanti buradan kuruluyor.
+func SinkSayaclariAyarla(f SinkSayaclariFn) { sinkSayaclari.Store(&f) }
+
+// SinkSayaclari, kayit yazicisi baglanmadiysa sifir doner.
+func SinkSayaclari() (yazilan, dusen, basarisiz uint64) {
+	if f := sinkSayaclari.Load(); f != nil {
+		return (*f)()
+	}
+	return 0, 0, 0
 }
 
 // KurulanDSN, veritabaninin GERCEKTEN hangi dosyayla acildigini doner.

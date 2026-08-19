@@ -108,7 +108,8 @@ function cihazGoster(ip) {
 // buraya gomulmez -- kaynak schema.sql'deki ref_qtype / ref_rcode tablolari.
 function ne(metin) {
   if (!metin) return '';
-  return `<span class="ne" data-ne="${esc(metin)}">?</span>`;
+  return `<span class="ne" data-ne="${esc(metin)}" role="button" tabindex="0"
+    aria-label="Açıklama">?</span>`;
 }
 
 // --------------------------------------------------------------- satir uret
@@ -239,9 +240,16 @@ function chizTopDomains(liste) {
   el.innerHTML = liste.map((d) => `
     <div class="td-satir">
       <span class="td-ad" title="${esc(d.domain)}">${esc(d.domain)}</span>
-      <span class="td-cubuk"><span style="width:${(d.count / enCok) * 100}%"></span></span>
+      <span class="td-cubuk"><span class="td-dolgu"></span></span>
       <span class="td-sayi">${d.count}</span>
     </div>`).join('');
+
+  // Genislik satir ici style="" ile DEGIL, DOM uzerinden veriliyor: CSP
+  // style-src 'self' satir ici stil oznitelilerini bloklar ve cubuklar
+  // gorunmez olurdu. CSSOM ataması CSP kapsaminda degil.
+  el.querySelectorAll('.td-dolgu').forEach((cubuk, i) => {
+    cubuk.style.width = (liste[i].count / enCok) * 100 + '%';
+  });
 }
 
 // ------------------------------------------------------------------- veri
@@ -445,9 +453,7 @@ function canliBaslat() {
 function ipucuKur() {
   const kutu = $('ipucu');
 
-  document.addEventListener('mouseover', (e) => {
-    const hedef = e.target.closest('[data-ne]');
-    if (!hedef) return;
+  const goster = (hedef) => {
     kutu.textContent = hedef.dataset.ne;
     kutu.hidden = false;
 
@@ -456,10 +462,40 @@ function ipucuKur() {
     kutu.style.top = (k.bottom + 6 + kutu.offsetHeight > window.innerHeight)
       ? (k.top - kutu.offsetHeight - 6) + 'px'
       : (k.bottom + 6) + 'px';
+  };
+  const gizle = () => { kutu.hidden = true; };
+
+  document.addEventListener('mouseover', (e) => {
+    const hedef = e.target.closest('[data-ne]');
+    if (hedef) goster(hedef);
   });
 
   document.addEventListener('mouseout', (e) => {
-    if (e.target.closest('[data-ne]')) kutu.hidden = true;
+    if (e.target.closest('[data-ne]')) gizle();
+  });
+
+  // Dokunmatik ekranda mouseover hic tetiklenmez: "?" isaretleri tiklanir
+  // ama hicbir sey olmazdi, yani panelin "bu kisaltma ne demek" ogretici
+  // degeri mobilde tamamen kayboluyordu. Tiklama ve klavye odagi da acsin.
+  document.addEventListener('click', (e) => {
+    const hedef = e.target.closest('[data-ne]');
+    if (hedef) {
+      e.preventDefault();
+      kutu.hidden ? goster(hedef) : gizle();
+    } else {
+      gizle();
+    }
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const hedef = e.target.closest('[data-ne]');
+    if (hedef) goster(hedef);
+  });
+  document.addEventListener('focusout', (e) => {
+    if (e.target.closest('[data-ne]')) gizle();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') gizle();
   });
 }
 

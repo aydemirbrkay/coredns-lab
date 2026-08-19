@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +23,19 @@ const defaultRange = 24 * time.Hour
 
 // maxLimit, tek istekte donulecek en fazla kayit. Tarayiciyi bogmamak icin.
 const maxLimit = 500
+
+// maxRange ve maxOffset, tam tablo taramasini onleyen tavanlar.
+//
+// Onceden range yalnizca "pozitif mi" diye bakiliyordu: ?range=100000h
+// 16667 kova uretip depolama katmanindaki 512 sinirina takiliyor ve 500
+// donduruyordu. offset'in de tavani yoktu. Giris yapmis herhangi bir
+// kullanici (izleyici dahil) derin OFFSET taramasi tetikleyebiliyordu ve
+// ayni baglanti havuzu paylasildigi icin bu, kayit yazma yolunu da
+// yavaslatiyordu.
+const (
+	maxRange  = 30 * 24 * time.Hour
+	maxOffset = 100_000
+)
 
 var errNotReady = errors.New("veritabani henuz hazir degil")
 
@@ -80,6 +95,11 @@ func handleQueries(w http.ResponseWriter, r *http.Request) {
 	offset, err := parseInt(q.Get("offset"), 0)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("offset: %w", err))
+		return
+	}
+	if offset > maxOffset {
+		writeErr(w, http.StatusBadRequest,
+			fmt.Errorf("offset en fazla %d olabilir", maxOffset))
 		return
 	}
 
@@ -196,6 +216,15 @@ func handleSetDeviceName(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("istemci adresi verilmedi"))
 		return
 	}
+	// Adres AYRISTIRILIYOR: onceden herhangi bir metin kabul ediliyor ve
+	// device_names tablosuna sinirsiz sahte satir yazilabiliyordu. Kod
+	// calistirmaz (arayuz kacis yapiyor) ama cihaz listesini, secicileri ve
+	// oneri listesini copler doldurup paneli kullanilamaz hale getirirdi.
+	if _, err := netip.ParseAddr(ip); err != nil {
+		writeErr(w, http.StatusBadRequest,
+			fmt.Errorf("gecersiz istemci adresi %q", ip))
+		return
+	}
 
 	var govde struct {
 		Name string `json:"name"`
@@ -299,6 +328,19 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Es zamanli akis sayisi sinirli: her abone 256 slotluk bir kanal tutar
+	// ve Publish tum aboneleri tek tek dolasir. Sinirsiz birakilirsa yetkili
+	// bir kullanici yuzlerce baglanti acip sink'i yavaslatabilir; kuyruk
+	// dolar ve KAYITLAR DUSMEYE baslar -- yani izleyici, kendisinin
+	// izlenmesini bozabilir.
+	kullanici, _ := auth.KullaniciCtx(r.Context())
+	if !akisYeriAl(kullanici.ID) {
+		writeErr(w, http.StatusServiceUnavailable,
+			errors.New("bu hesap icin acik canli akis sayisi doldu"))
+		return
+	}
+	defer akisYeriBirak(kullanici.ID)
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -313,12 +355,33 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
 
+	// Oturum yalnizca baglanti kurulurken BIR KEZ dogrulaniyordu: cikis
+	// yapilsa, hesap silinse veya parola degistirilse bile acik akis tum
+	// agin DNS sorgularini akitmaya devam ediyordu -- suresiz ve denetim
+	// kaydina hic iz birakmadan.
+	dogrula := time.NewTicker(30 * time.Second)
+	defer dogrula.Stop()
+
+	// WriteTimeout sunucu genelinde bilerek kapali (SSE saatlerce acik
+	// kalir). Son tarihi bu yuzden BAGLANTI BASINA koyuyoruz: okumayi
+	// durduran bir istemcide yazma aksi halde sonsuza kadar bloklanir,
+	// baglanti context'i hic tetiklenmez, Unsubscribe calismaz ve asili
+	// goroutine + 256 slotluk kanal kalici olarak sizar.
+	rc := http.NewResponseController(w)
+	sonTarih := func() { _ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second)) }
+
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 
+		case <-dogrula.C:
+			if !oturumHalaGecerli(r) {
+				return
+			}
+
 		case <-ping.C:
+			sonTarih()
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
 			}
@@ -332,12 +395,113 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
+			sonTarih()
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
 	}
+}
+
+// handleHealth, isletim sayaclarini doner.
+//
+// Onceden written/dropped/failed hicbir ucdan gorunmuyordu: kuyruk tasip
+// kayit dustugunde operatorun bunu gorebilecegi tek yer log satiriydi.
+// "buffer degerini artir" sinyali artik panelden okunabiliyor.
+func handleHealth(w http.ResponseWriter, r *http.Request) {
+	yazilan, dusen, basarisiz := state.SinkSayaclari()
+	akisSayisi, akisHesap := AkisSayilari()
+
+	govde := map[string]any{
+		"veritabani_hazir": state.Ready(),
+		"dsn":              state.KurulanDSN(),
+		"kayit": map[string]uint64{
+			"yazilan":   yazilan,
+			"dusen":     dusen, // kuyruk dolu oldugu icin atilan
+			"basarisiz": basarisiz,
+		},
+		"canli_akis": map[string]int{
+			"acik_baglanti": akisSayisi,
+			"hesap":         akisHesap,
+		},
+		"argon2_zirve_eszamanlilik": auth.ArgonZirve(),
+	}
+	if b := state.Bus(); b != nil {
+		govde["yayin"] = map[string]any{
+			"abone": b.Subscribers(),
+			"dusen": b.Dropped(),
+		}
+	}
+	writeJSON(w, govde)
+}
+
+// ---------------------------------------------------- canli akis sayaclari
+
+// Kullanici basina ve toplamda acik SSE baglantisi sayisi sinirli.
+//
+// Ust sinir olmadan yetkili bir kullanici yuzlerce baglanti acabilirdi.
+// Her baglanti bir goroutine ve 256 slotluk bir kanal tutar; Publish de
+// sink goroutine'i uzerinde tum aboneleri dolasir, yani abone sayisi
+// buyudukce KAYIT YAZMA yolu yavaslar.
+const (
+	akisKullaniciBasina = 4
+	akisToplam          = 64
+)
+
+var (
+	akisMu      sync.Mutex
+	akisSayaci  = map[int64]int{}
+	akisToplami int
+)
+
+func akisYeriAl(kullaniciID int64) bool {
+	akisMu.Lock()
+	defer akisMu.Unlock()
+	if akisToplami >= akisToplam || akisSayaci[kullaniciID] >= akisKullaniciBasina {
+		return false
+	}
+	akisSayaci[kullaniciID]++
+	akisToplami++
+	return true
+}
+
+func akisYeriBirak(kullaniciID int64) {
+	akisMu.Lock()
+	defer akisMu.Unlock()
+	if akisSayaci[kullaniciID] <= 1 {
+		delete(akisSayaci, kullaniciID)
+	} else {
+		akisSayaci[kullaniciID]--
+	}
+	akisToplami--
+}
+
+// AkisSayilari, acik canli akis sayilarini doner (saglik ucu icin).
+func AkisSayilari() (toplam, hesapSayisi int) {
+	akisMu.Lock()
+	defer akisMu.Unlock()
+	return akisToplami, len(akisSayaci)
+}
+
+// ------------------------------------------------------ oturum yeniden dogrulama
+
+// OturumDogrulayici, uzun omurlu baglantilarin oturumu yeniden
+// dogrulamasi icin setup asamasinda baglanir.
+type OturumDogrulayici func(r *http.Request) bool
+
+var oturumDogrulayici atomic.Pointer[OturumDogrulayici]
+
+// OturumDogrulayiciAyarla, dogrulama fonksiyonunu baglar.
+func OturumDogrulayiciAyarla(f OturumDogrulayici) { oturumDogrulayici.Store(&f) }
+
+// oturumHalaGecerli, baglanmamissa (testlerde) true doner.
+func oturumHalaGecerli(r *http.Request) bool {
+	f := oturumDogrulayici.Load()
+	if f == nil {
+		return true
+	}
+	return (*f)(r)
 }
 
 // ------------------------------------------------------------- veri bicimi
@@ -428,6 +592,9 @@ func parseRange(r *http.Request, def time.Duration) (time.Time, error) {
 		}
 		if parsed <= 0 {
 			return time.Time{}, fmt.Errorf("range pozitif olmali")
+		}
+		if parsed > maxRange {
+			return time.Time{}, fmt.Errorf("range en fazla %s olabilir", maxRange)
 		}
 		d = parsed
 	}

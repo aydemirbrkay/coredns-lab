@@ -14,6 +14,9 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coredns/caddy"
@@ -57,6 +60,85 @@ func yerelAdresler() []string {
 		}
 	}
 	return out
+}
+
+// Panel dinleyicisi SUREC BOYUNCA tek tutuluyor; reload'da yeniden
+// acilmiyor.
+//
+// Sebep: caddy yeni instance'in OnStartup'larini eski instance'i
+// durdurmadan ONCE calistirir. Yeni net.Listen eski dinleyici hala
+// ayaktayken kosuyor, "address already in use" aliyor ve hata yutuldugu
+// icin panel reload sonrasi TAMAMEN KAPALI kaliyordu -- geriye yalnizca
+// bir log satiri kaliyordu ve ancak tam yeniden baslatma kurtariyordu.
+var (
+	panelMu        sync.Mutex
+	panelDinleyici net.Listener
+	panelSunucu    *http.Server
+	panelAdres     string
+	panelHandler   atomic.Pointer[http.Handler]
+)
+
+// degisenHandler, istegi o anki yonlendirme tablosuna gonderir. Reload'da
+// tablo atomik olarak degisir, sunucu ve dinleyici yerinde kalir.
+type degisenHandler struct{}
+
+func (degisenHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h := panelHandler.Load(); h != nil {
+		(*h).ServeHTTP(w, r)
+		return
+	}
+	http.Error(w, "panel hazir degil", http.StatusServiceUnavailable)
+}
+
+// panelBaslat, dinleyiciyi yalnizca gerekliyse acar.
+func panelBaslat(adres string) error {
+	panelMu.Lock()
+	defer panelMu.Unlock()
+
+	if panelDinleyici != nil {
+		if panelAdres == adres {
+			return nil // reload: mevcut dinleyici korunuyor
+		}
+		// Adres degismis: eskisini kapatip yenisini acalim.
+		_ = panelSunucu.Close()
+		panelDinleyici, panelSunucu = nil, nil
+	}
+
+	ln, err := net.Listen("tcp", adres)
+	if err != nil {
+		// Panel acilamazsa DNS calismaya devam etmeli. Hata dondurursek
+		// CoreDNS hic baslamaz ve ag DNS'siz kalir.
+		log.Errorf("panel baslatilamadi (%s): %v", adres, err)
+		return nil
+	}
+
+	srv := &http.Server{
+		Handler: degisenHandler{},
+		// WriteTimeout BILEREK ayarlanmiyor: SSE baglantisi saatlerce acik
+		// kalir, zaman asimi koyarsak canli akis surekli kopar. Bunun
+		// yerine son tarih baglanti basina veriliyor (bkz. handleStream).
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	panelDinleyici, panelSunucu, panelAdres = ln, srv, adres
+
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Errorf("panel durdu: %v", err)
+		}
+	}()
+	log.Infof("panel acik: http://%s", adres)
+	return nil
+}
+
+func panelDurdur(ctx context.Context) error {
+	panelMu.Lock()
+	defer panelMu.Unlock()
+	if panelSunucu == nil {
+		return nil
+	}
+	err := panelSunucu.Shutdown(ctx)
+	panelDinleyici, panelSunucu, panelAdres = nil, nil, ""
+	return err
 }
 
 // config, Corefile'dan okunan ayarlar.
@@ -115,36 +197,29 @@ func setup(c *caddy.Controller) error {
 	// kalmasin; tek ihtiyaci olan sey bu cagri.
 	DenetimYaziciAyarla(authStore.Denetle)
 
-	srv := &http.Server{
-		Handler: buildMux(kimlik),
-		// WriteTimeout BILEREK ayarlanmiyor: SSE baglantisi saatlerce acik
-		// kalir, zaman asimi koyarsak canli akis surekli kopar.
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	// Uzun omurlu baglantilarin oturumu yeniden dogrulayabilmesi icin.
+	OturumDogrulayiciAyarla(kimlik.OturumGecerliMi)
 
 	c.OnStartup(func() error {
-		ln, err := net.Listen("tcp", cfg.addr)
-		if err != nil {
-			// Panel acilamazsa DNS calismaya devam etmeli. Hata dondurursek
-			// CoreDNS hic baslamaz ve ag DNS'siz kalir.
-			log.Errorf("panel baslatilamadi (%s): %v", cfg.addr, err)
-			return nil
-		}
-		go func() {
-			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-				log.Errorf("panel durdu: %v", err)
-			}
-		}()
-		log.Infof("panel acik: http://%s", cfg.addr)
+		// Yonlendirme tablosu her zaman guncelleniyor: reload'da dinleyici
+		// ayni kalsa da handler yenisiyle degisir.
+		var h http.Handler = buildMux(kimlik)
+		panelHandler.Store(&h)
+		return panelBaslat(cfg.addr)
+	})
+
+	// RELOAD'da dinleyici kapatilmiyor, yalnizca eski auth baglantisi
+	// kapaniyor. OnStartup zaten yeni handler'i takti.
+	c.OnShutdown(func() error {
+		authStore.Close()
 		return nil
 	})
 
-	c.OnShutdown(func() error {
+	// Surec gercekten cikarken sunucuyu kapat.
+	c.OnFinalShutdown(func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		err := srv.Shutdown(ctx)
-		authStore.Close()
-		return err
+		return panelDurdur(ctx)
 	})
 
 	// DNS zincirine eklenmiyoruz: AddPlugin cagrisi YOK.
@@ -222,6 +297,7 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 	mux.HandleFunc("GET /api/devices", handleDevices)
 	mux.HandleFunc("GET /api/reference", handleReference)
 	mux.HandleFunc("GET /api/stream", handleStream)
+	mux.HandleFunc("GET /api/health", handleHealth)
 
 	// Cihaza ad atama panelin tek veri yazma ucu; yonetici yetkisi ister.
 	// Izleyici rolu paneli gorur ama hicbir seyi degistiremez.
@@ -237,5 +313,37 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 		mux.Handle("GET /", http.FileServer(http.FS(sub)))
 	}
 
-	return kimlik.Koru(mux)
+	return guvenlikBasliklari(kimlik.Koru(mux))
+}
+
+// guvenlikBasliklari, her yanita savunma basliklarini ekler.
+//
+// Panel tamamen innerHTML sablonlariyla ciziliyor ve besledigi veri
+// SALDIRGAN KONTROLUNDE: agdaki herhangi bir cihaz istedigi alan adini
+// sorgulayarak panele metin enjekte edebilir. Bugun esc() bu vektoru
+// kapatiyor, ama CSP o tek hata payinin sigortasi -- kacirilan tek bir
+// alan, HttpOnly cerez calinamasa bile tam devralmaya yeter, cunku ayni
+// kokendeki JS CSRF basligini KENDISI ekleyip yeni yonetici acabilir.
+//
+// Panel hicbir harici kaynak kullanmiyor (gomulu CSS/JS), bu yuzden CSP
+// hicbir seyi bozmuyor.
+func guvenlikBasliklari(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self'; "+
+				"img-src 'self' data:; connect-src 'self'; "+
+				"frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+
+		// Tum DNS gecmisi duz HTTP uzerinden gidiyor; ara belleklerde
+		// kalmasin.
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }

@@ -306,10 +306,33 @@ button.ghost:hover { color: var(--text); }
   pointer-events: none;
 }
 
-/* Dar ekranda da kirpma yok: tablo yana kayar, satir butun kalir. */
+/* Dar ekranda da kirpma yok: tablo yana kayar, satir butun kalir.
+   Tasma zaten yoktu (flex-wrap + overflow-x dogru kurgulanmis), ama ust
+   bar 3-4 satira yayilip icerigi asagi itiyordu. */
 @media (max-width: 640px) {
   .tabpane { padding: 14px; }
   .card-value { font-size: 24px; }
+
+  /* Ust bar iki satira insin, marka solda kalsin. */
+  .topbar { flex-wrap: wrap; gap: 8px; }
+  .topbar-right { width: 100%; justify-content: space-between; }
+  .topbar-right .range { flex: 1 1 auto; }
+
+  /* Filtreler tek sutun: yan yana sikismak yerine alt alta. */
+  .filtreler { flex-direction: column; align-items: stretch; }
+  .filtreler label { width: 100%; }
+  #f-client { min-width: 0; width: 100%; }
+
+  /* Dokunma hedefleri buyusun. */
+  .ne { width: 20px; height: 20px; font-size: 12px; }
+  .tab { padding: 10px 14px; }
+}
+
+/* Klavyeyle gezenler odagi gorsun. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 
 /* Kadran cizgisi: etiketin hangi cubuga ait oldugunu belli eder. */

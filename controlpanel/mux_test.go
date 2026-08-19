@@ -1,0 +1,182 @@
+package controlpanel
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aydemirbrkay/coredns-lab/auth"
+)
+
+// O11: yetkilendirme testleri KOPYA bir mux uzerinde kosuyordu; gercek
+// buildMux hicbir testte kullanilmiyordu. buildMux'a YoneticiGerekir'i
+// unutulmus bir yazma ucu ya da serbestYollar'a fazladan bir giris
+// eklenirse hicbir test kirilmazdi. Bu tablo tam olarak onu koruyor.
+func gercekMux(t *testing.T) (http.Handler, *auth.Store) {
+	t.Helper()
+	depo, err := auth.Open(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatalf("auth.Open: %v", err)
+	}
+	t.Cleanup(func() { depo.Close() })
+
+	if _, err := depo.KullaniciEkle("yonetici1", "cok-guclu-parola-42", auth.RolYonetici); err != nil {
+		t.Fatalf("yonetici: %v", err)
+	}
+	if _, err := depo.KullaniciEkle("izleyici1", "cok-guclu-parola-42", auth.RolIzleyici); err != nil {
+		t.Fatalf("izleyici: %v", err)
+	}
+	return buildMux(auth.NewHandlers(depo)), depo
+}
+
+func cerezAl(t *testing.T, depo *auth.Store, ad string) *http.Cookie {
+	t.Helper()
+	_, token, err := depo.Giris(ad, "cok-guclu-parola-42")
+	if err != nil {
+		t.Fatalf("giris (%s): %v", ad, err)
+	}
+	return &http.Cookie{Name: "panel_oturum", Value: token}
+}
+
+func muxIstek(h http.Handler, yontem, yol, govde string, cerez *http.Cookie, csrf bool) *httptest.ResponseRecorder {
+	var r *http.Request
+	if govde == "" {
+		r = httptest.NewRequest(yontem, yol, nil)
+	} else {
+		r = httptest.NewRequest(yontem, yol, strings.NewReader(govde))
+		r.Header.Set("Content-Type", "application/json")
+	}
+	r.Host = "127.0.0.1:8080"
+	r.RemoteAddr = "127.0.0.1:54321"
+	if csrf {
+		r.Header.Set("X-Panel-Istek", "1")
+	}
+	if cerez != nil {
+		r.AddCookie(cerez)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+func TestBuildMuxYetkiTablosu(t *testing.T) {
+	h, depo := gercekMux(t)
+	yoneticiCerez := cerezAl(t, depo, "yonetici1")
+	izleyiciCerez := cerezAl(t, depo, "izleyici1")
+
+	const ad = `{"name":"telefon"}`
+
+	tablo := []struct {
+		yontem, yol, govde string
+		oturumsuz          int // cerez yok
+		izleyici           int
+		yonetici           int
+	}{
+		{"GET", "/api/stats", "", 401, 200, 200},
+		{"GET", "/api/queries", "", 401, 200, 200},
+		{"GET", "/api/devices", "", 401, 200, 200},
+		{"GET", "/api/reference", "", 401, 200, 200},
+		{"GET", "/api/health", "", 401, 200, 200},
+
+		// Yazma uclari yalnizca yoneticiye acik.
+		{"PUT", "/api/devices/192.168.1.5", ad, 401, 403, 200},
+
+		// Kullanici yonetimi ve denetim kaydi yalnizca yoneticiye.
+		{"GET", "/api/users", "", 401, 403, 200},
+		{"GET", "/api/audit", "", 401, 403, 200},
+
+		// Kimlik uclari: oturum ister.
+		{"GET", "/api/auth/ben", "", 401, 200, 200},
+	}
+
+	for _, tc := range tablo {
+		ad := tc.yontem + " " + tc.yol
+		yazma := tc.yontem != "GET" && tc.yontem != "HEAD"
+
+		if rec := muxIstek(h, tc.yontem, tc.yol, tc.govde, nil, yazma); rec.Code != tc.oturumsuz {
+			t.Errorf("%s oturumsuz: %d bekleniyordu, gelen %d (%s)",
+				ad, tc.oturumsuz, rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+		if rec := muxIstek(h, tc.yontem, tc.yol, tc.govde, izleyiciCerez, yazma); rec.Code != tc.izleyici {
+			t.Errorf("%s izleyici: %d bekleniyordu, gelen %d (%s)",
+				ad, tc.izleyici, rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+		if rec := muxIstek(h, tc.yontem, tc.yol, tc.govde, yoneticiCerez, yazma); rec.Code != tc.yonetici {
+			t.Errorf("%s yonetici: %d bekleniyordu, gelen %d (%s)",
+				ad, tc.yonetici, rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+	}
+}
+
+// Durum degistiren her istek CSRF basligi istemeli -- giris ucu dahil.
+func TestBuildMuxCSRFBasligiZorunlu(t *testing.T) {
+	h, depo := gercekMux(t)
+	cerez := cerezAl(t, depo, "yonetici1")
+
+	for _, tc := range []struct{ yontem, yol, govde string }{
+		{"PUT", "/api/devices/192.168.1.5", `{"name":"x"}`},
+		{"POST", "/api/users", `{"kullanici_adi":"yeni","parola":"cok-guclu-parola-42"}`},
+		{"POST", "/api/auth/giris", `{"kullanici_adi":"yonetici1","parola":"cok-guclu-parola-42"}`},
+		{"POST", "/api/auth/parola", `{"parola":"a","yeni_parola":"b"}`},
+	} {
+		rec := muxIstek(h, tc.yontem, tc.yol, tc.govde, cerez, false)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s: CSRF basligi olmadan 403 bekleniyordu, gelen %d",
+				tc.yontem, tc.yol, rec.Code)
+		}
+	}
+}
+
+// O2: guvenlik basliklari her yanitta olmali.
+func TestGuvenlikBasliklariGonderiliyor(t *testing.T) {
+	h, depo := gercekMux(t)
+	cerez := cerezAl(t, depo, "yonetici1")
+
+	rec := muxIstek(h, "GET", "/api/stats", "", cerez, false)
+	for baslik, bekle := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"Referrer-Policy":        "no-referrer",
+		"X-Frame-Options":        "DENY",
+		"Cache-Control":          "no-store",
+	} {
+		if got := rec.Header().Get(baslik); got != bekle {
+			t.Errorf("%s = %q, beklenen %q", baslik, got, bekle)
+		}
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "default-src 'self'") {
+		t.Errorf("CSP eksik: %q", csp)
+	}
+}
+
+// O10: range ve offset tavanlari.
+func TestRangeVeOffsetTavanlari(t *testing.T) {
+	h, depo := gercekMux(t)
+	cerez := cerezAl(t, depo, "yonetici1")
+
+	if rec := muxIstek(h, "GET", "/api/stats?range=100000h", "", cerez, false); rec.Code != http.StatusBadRequest {
+		t.Errorf("asiri range icin 400 bekleniyordu, gelen %d", rec.Code)
+	}
+	if rec := muxIstek(h, "GET", "/api/queries?offset=99999999", "", cerez, false); rec.Code != http.StatusBadRequest {
+		t.Errorf("asiri offset icin 400 bekleniyordu, gelen %d", rec.Code)
+	}
+	// Makul degerler gecmeli.
+	if rec := muxIstek(h, "GET", "/api/stats?range=24h", "", cerez, false); rec.Code != http.StatusOK {
+		t.Errorf("normal range reddedildi: %d", rec.Code)
+	}
+}
+
+// O12: cihaz adresi ayristirilmali.
+func TestCihazAdresiDogrulaniyor(t *testing.T) {
+	h, depo := gercekMux(t)
+	cerez := cerezAl(t, depo, "yonetici1")
+
+	if rec := muxIstek(h, "PUT", "/api/devices/bu-bir-ip-degil", `{"name":"x"}`, cerez, true); rec.Code != http.StatusBadRequest {
+		t.Errorf("gecersiz adres icin 400 bekleniyordu, gelen %d", rec.Code)
+	}
+	if rec := muxIstek(h, "PUT", "/api/devices/192.168.1.5", `{"name":"telefon"}`, cerez, true); rec.Code != http.StatusOK {
+		t.Errorf("gecerli adres reddedildi: %d", rec.Code)
+	}
+}

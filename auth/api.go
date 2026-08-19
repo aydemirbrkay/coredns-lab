@@ -152,6 +152,18 @@ func yerelIstek(r *http.Request) bool {
 	return err == nil && adres.IsLoopback()
 }
 
+// OturumGecerliMi, istegin cerezindeki oturumun HALA gecerli olup
+// olmadigini soyler.
+//
+// Koru oturumu yalnizca baglanti kurulurken BIR KEZ dogrular. SSE gibi
+// saatlerce acik kalan baglantilar icin bu yetmez: cikis yapilsa, hesap
+// silinse ya da parola degistirilse bile akis surer. Uzun omurlu
+// baglantilar bunu periyodik olarak cagirmali.
+func (h *Handlers) OturumGecerliMi(r *http.Request) bool {
+	_, err := h.store.Oturum(cerezOku(r))
+	return err == nil
+}
+
 // YoneticiGerekir, yalnizca yonetici rolune izin verir. Koru'dan SONRA
 // calisir, yani kullanici context'te hazir.
 func (h *Handlers) YoneticiGerekir(next http.Handler) http.Handler {

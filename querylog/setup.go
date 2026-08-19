@@ -59,6 +59,10 @@ func setup(c *caddy.Controller) error {
 		sink = NewSink(state.Store(), state.Bus(), cfg.buffer, cfg.batch, cfg.flush)
 	}
 
+	// Sayaclari panele acalim: onceden written/dropped/failed hicbir HTTP
+	// ucundan gorunmuyordu, yani operator kac kayit dustugunu goremiyordu.
+	state.SinkSayaclariAyarla(sink.Stats)
+
 	c.OnStartup(func() error {
 		if sink == nil {
 			return nil
@@ -84,6 +88,14 @@ func setup(c *caddy.Controller) error {
 	// sisiyordu.
 	c.OnShutdown(func() error {
 		sink.Close()
+		return nil
+	})
+
+	// Veritabani RELOAD'da kapatilmiyor: yeni instance ayni baglantiyi
+	// kullanacak. Yalnizca surec gercekten cikarken WAL'i isleyip
+	// kapatiyoruz -- OnShutdown reload'da da calistigi icin oraya
+	// koyulsaydi her reload baglantiyi dusururdu.
+	c.OnFinalShutdown(func() error {
 		if err := state.Close(); err != nil {
 			log.Errorf("veritabani kapatilamadi: %v", err)
 		}
