@@ -1,10 +1,13 @@
 .:53 {
-    # Joker (0.0.0.0) yerine adres adres baglaniyoruz. Sebep: Windows'ta ICS
-    # (SharedAccess) servisi de 0.0.0.0:53'u tutabiliyor ve iki joker soket
+    # Joker (0.0.0.0) yerine belirli adreslere baglaniyoruz. Sebep: Windows'ta
+    # ICS (SharedAccess) servisi de 0.0.0.0:53'u tutabiliyor; iki joker soket
     # varken paketin hangisine dusecegi garanti degil -- telefon cevap alir
-    # ama log bos kalir. Belirli adrese bagli soket, jokerden onceliklidir.
-    # Wi-Fi adresi degisirse CoreDNS aciliste sesli sekilde hata verir.
-    bind 10.38.0.13 127.0.0.1
+    # ama log bos kalir. Belirli adrese bagli soket jokerden onceliklidir.
+    #
+    # IP yerine arayuz adi yaziliyor: adres DHCP ile degisse de calisir ve
+    # yapilandirmada makineye ozel bir adres durmaz. Ad Windows'ta "Wi-Fi";
+    # baska bir makinede farkli olabilir, `ipconfig` ile dogrula.
+    bind Wi-Fi 127.0.0.1
 
     querylog {
         dsn     querylog.db

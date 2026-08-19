@@ -18,7 +18,6 @@ Faz 0 (ortam hazırlığı) senin yapacağın kısım — aşağıda test yolu v
 ## Hızlı başlangıç
 
 ```
-cd C:\Users\sasss\Desktop\coredns-lab
 go build -o coredns.exe .
 coredns.exe -conf Corefile
 ```
@@ -83,7 +82,7 @@ SELECT * FROM dns_queries ORDER BY ts DESC LIMIT 20;
 
 ```
 .:53 {
-    bind <PC-Wi-Fi-IP> 127.0.0.1   # joker degil: ICS ile cakismayi onler
+    bind Wi-Fi 127.0.0.1   # arayuz adi; joker degil, ICS ile cakismayi onler
 
     querylog {
         dsn     querylog.db   # veritabanı dosyası

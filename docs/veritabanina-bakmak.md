@@ -119,7 +119,7 @@ GROUP BY qtype, rcode ORDER BY 3 DESC;
 
 -- Bir cihazin son gezinmesi
 SELECT ts, qname, answers FROM dns_queries
-WHERE client_ip = '10.38.0.14' AND qtype = 'A'
+WHERE client_ip = '192.168.1.50' AND qtype = 'A'
 ORDER BY ts DESC LIMIT 50;
 
 -- En cok sorulan alan adlari

@@ -9,7 +9,7 @@ kullanılmak üzere yazıldı.
 ## 1. Konsol satırının anatomisi
 
 ```
-[INFO] plugin/querylog: 10.38.0.14      HTTPS  www.itopya.com   -> [172.67.69.251 104.26.1.107]  [NOERROR 13.1ms]
+[INFO] plugin/querylog: 192.168.1.50    HTTPS  www.itopya.com   -> [172.67.69.251 104.26.1.107]  [NOERROR 13.1ms]
   (1)        (2)            (3)          (4)         (5)                   (6)                      (7)   (8)
 ```
 
@@ -17,7 +17,7 @@ kullanılmak üzere yazıldı.
 |---|---|---|
 | 1 | `[INFO]` | CoreDNS log seviyesi. Hata satırları `[ERROR]` ile gelir. |
 | 2 | `plugin/querylog` | Satırı hangi eklentinin bastığı. Kendi eklentimiz. |
-| 3 | **İstemci IP** | Sorguyu **hangi cihazın** sorduğu. Ağdaki cihazları burdan ayırıyoruz: `10.38.0.14` telefon, `10.38.0.13` PC'nin kendisi. |
+| 3 | **İstemci IP** | Sorguyu **hangi cihazın** sorduğu. Ağdaki cihazları burdan ayırıyoruz: `192.168.1.50` telefon, `192.168.1.10` PC'nin kendisi. |
 | 4 | **Sorgu tipi** | Ne tür kayıt istendiği: `A`, `AAAA`, `HTTPS`… (bkz. bölüm 3) |
 | 5 | **Alan adı (qname)** | **Hangi isme gidilmek istendiği.** Projenin asıl gözlemi bu. |
 | 6 | **Cevaplar** | Dönen IP adresleri. Yalnızca `A` ve `AAAA` kayıtlarından çıkarılır — diğer tiplerde `[]` görünür. |
@@ -177,7 +177,7 @@ kısıtlanıyor. Ölçülen:
 |---|---|---|
 | `1.1.1.1` | 18/18 başarılı, ortanca 12 ms | 18 sorgunun 14'ü **cevapsız** |
 | `8.8.8.8` | 18/18 başarılı, ortanca 12 ms | 18 sorgunun 13'ü **cevapsız** |
-| `10.38.0.1` (ağ geçidi) | tamamı cevapsız — DNS sunucusu değil | — |
+| Ağ geçidi | tamamı cevapsız — DNS sunucusu değil | — |
 
 Yani sorun tek bir üst sunucuda değil; ağ, tip-65 sorgularını (özellikle aynı
 isim için tekrarlananları) dışarı çıkarırken düşürüyor. Log'daki `2012ms`,
