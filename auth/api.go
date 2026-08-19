@@ -50,6 +50,7 @@ func (h *Handlers) Baglan(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/kayit", h.kayit)
 	mux.HandleFunc("POST /api/auth/giris", h.giris)
 	mux.HandleFunc("POST /api/auth/cikis", h.cikis)
+	mux.HandleFunc("POST /api/auth/parola", h.parola)
 	mux.HandleFunc("GET /api/auth/ben", h.ben)
 
 	// Kullanici yonetimi ve denetim kaydi yalnizca yoneticiye acik.
@@ -220,6 +221,49 @@ func (h *Handlers) cikis(w http.ResponseWriter, r *http.Request) {
 	jsonYaz(w, http.StatusOK, map[string]bool{"tamam": true})
 }
 
+// parola, giris yapmis kullanicinin kendi parolasini degistirmesini saglar.
+//
+// Yonetici baskasinin parolasini degistiremez -- bilerek. Boyle bir yetki,
+// yoneticinin bir izleyicinin hesabini devralip onun adiyla islem yapmasina
+// izin verirdi; denetim kaydi da yanlis kisiyi gosterirdi. Parolasini unutan
+// kullanicinin hesabi silinip yeniden acilir.
+func (h *Handlers) parola(w http.ResponseWriter, r *http.Request) {
+	u, ok := KullaniciCtx(r.Context())
+	if !ok {
+		jsonYaz(w, http.StatusUnauthorized, map[string]string{"error": "giris gerekli"})
+		return
+	}
+
+	g, err := govdeOku(r)
+	if err != nil {
+		jsonHata(w, http.StatusBadRequest, err)
+		return
+	}
+
+	ip := istemciIP(r)
+
+	// Kendi oturumumuz korunuyor, digerleri kapatiliyor.
+	err = h.store.ParolaDegistir(u.ID, g.Parola, g.YeniParola, cerezOku(r))
+	switch {
+	case errors.Is(err, ErrKimlikGecersiz):
+		// Basarisiz deneme de kayda gecsin: calinmis bir oturumla parola
+		// degistirme girisimi buradan gorulur.
+		h.store.Denetle(u.Ad, "parola_degistir", "basarisiz: eski parola hatali", ip)
+		// 401 DEGIL: oturum gecerli, yanlis olan sey mevcut parola. Panelde
+		// 401 "oturumun bitti" demek ve kullaniciyi giris ekranina atiyor;
+		// o zaman hata mesajini hic goremezdi.
+		jsonYaz(w, http.StatusBadRequest,
+			map[string]string{"error": "mevcut parola hatali"})
+		return
+	case err != nil:
+		jsonHata(w, http.StatusBadRequest, err)
+		return
+	}
+
+	h.store.Denetle(u.Ad, "parola_degistir", "diger oturumlar kapatildi", ip)
+	jsonYaz(w, http.StatusOK, map[string]bool{"tamam": true})
+}
+
 func (h *Handlers) ben(w http.ResponseWriter, r *http.Request) {
 	u, ok := KullaniciCtx(r.Context())
 	if !ok {
@@ -307,9 +351,10 @@ var girisKisiti = yeniKisit(5, 30*time.Second)
 // ---------------------------------------------------------------- yardimci
 
 type govde struct {
-	Ad     string `json:"kullanici_adi"`
-	Parola string `json:"parola"`
-	Rol    string `json:"rol,omitempty"`
+	Ad         string `json:"kullanici_adi"`
+	Parola     string `json:"parola"`
+	Rol        string `json:"rol,omitempty"`
+	YeniParola string `json:"yeni_parola,omitempty"`
 }
 
 func govdeOku(r *http.Request) (govde, error) {

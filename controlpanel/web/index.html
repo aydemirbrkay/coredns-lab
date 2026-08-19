@@ -21,10 +21,38 @@
     <span id="conn" class="conn" data-state="baglaniyor">bağlanıyor…</span>
     <span class="kullanici">
       <span id="kim">–</span>
+      <button id="parola-ac" class="ghost">Parola</button>
       <button id="cikis" class="ghost">Çıkış</button>
     </span>
   </div>
 </header>
+
+<!-- --------------------------------------------------- PAROLA DEGISTIRME -->
+<!-- Basliktan aciliyor, Kullanicilar sekmesinden DEGIL: o sekme yalnizca
+     yoneticiye acik, oysa izleyici de kendi parolasini degistirebilmeli. -->
+<dialog id="parola-kutu">
+  <form id="parola-form">
+    <h2>Parola değiştir</h2>
+    <label>Mevcut parola
+      <input id="p-eski" type="password" required maxlength="256" autocomplete="current-password">
+    </label>
+    <label>Yeni parola
+      <input id="p-yeni" type="password" required maxlength="256" autocomplete="new-password">
+    </label>
+    <label>Yeni parola (tekrar)
+      <input id="p-yeni2" type="password" required maxlength="256" autocomplete="new-password">
+    </label>
+    <p class="empty-metin">
+      En az 12 karakter; yalnızca harf veya yalnızca rakam olamaz. Değişiklikten
+      sonra diğer cihazlardaki oturumların kapanır, bu cihazdaki açık kalır.
+    </p>
+    <div id="parola-hata" class="hata" hidden></div>
+    <div class="dialog-dugmeler">
+      <button type="button" id="parola-vazgec" class="ghost">Vazgeç</button>
+      <button type="submit" id="parola-kaydet">Değiştir</button>
+    </div>
+  </form>
+</dialog>
 
 <nav class="tabs" role="tablist">
   <button class="tab is-active" data-tab="panel" role="tab">Panel</button>

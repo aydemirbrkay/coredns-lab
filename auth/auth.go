@@ -216,6 +216,59 @@ func (s *Store) KullaniciSil(id int64) error {
 	return err
 }
 
+// ----------------------------------------------------- parola degistirme
+
+// ParolaDegistir, kullanicinin kendi parolasini degistirir.
+//
+// Eski parola SORULUR: oturumu ele geciren biri (calinmis cerez, acik
+// birakilmis tarayici) yeni parolayi belirleyip hesabi tamamen devralamasin.
+//
+// korunanToken disindaki oturumlar kapatilir -- parola sizmis olabilir, o
+// jetonla acik kalan oturumlar devam etmemeli. Bos verilirse hepsi duser.
+func (s *Store) ParolaDegistir(id int64, eskiParola, yeniParola, korunanToken string) error {
+	var ad, mevcut string
+	err := s.db.QueryRow(
+		"SELECT kullanici_adi, parola_hash FROM users WHERE id = ?", id).Scan(&ad, &mevcut)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrKullaniciYok
+	}
+	if err != nil {
+		return fmt.Errorf("kullanici okunamadi: %w", err)
+	}
+
+	if !ParolaDogrula(mevcut, eskiParola) {
+		return ErrKimlikGecersiz
+	}
+	// Politika KullaniciEkle'deki ile ayni; parola degistirerek kural
+	// atlanabilseydi politikanin anlami kalmazdi.
+	if err := ParolaPolitikasi(ad, yeniParola); err != nil {
+		return err
+	}
+
+	hash, err := ParolaHashle(yeniParola)
+	if err != nil {
+		return err
+	}
+
+	// Tek islem: yarim kalirsa parola degismis ama oturumlar acik kalmis
+	// olmaz.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("islem baslatilamadi: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec("UPDATE users SET parola_hash = ? WHERE id = ?", hash, id); err != nil {
+		return fmt.Errorf("parola yazilamadi: %w", err)
+	}
+	if _, err := tx.Exec(
+		"DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+		id, TokenOzeti(korunanToken)); err != nil {
+		return fmt.Errorf("oturumlar kapatilamadi: %w", err)
+	}
+	return tx.Commit()
+}
+
 // ------------------------------------------------------------------ giris
 
 // Giris, kimlik bilgilerini dogrular ve yeni bir oturum jetonu doner.

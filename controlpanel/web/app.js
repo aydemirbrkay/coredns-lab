@@ -534,6 +534,49 @@ function olaylariBagla() {
     window.location.href = '/giris.html';
   });
 
+  // ---------------------------------------------------- parola degistirme
+  // Basliktaki dugmeden aciliyor, Kullanicilar sekmesinden degil: o sekme
+  // yalnizca yoneticiye acik, oysa izleyici de kendi parolasini degistirmeli.
+  const parolaHata = (mesaj) => {
+    const el = $('parola-hata');
+    el.textContent = mesaj || '';
+    el.hidden = !mesaj;
+  };
+
+  $('parola-ac').addEventListener('click', () => {
+    $('parola-form').reset();
+    parolaHata(null);
+    $('parola-kutu').showModal();
+  });
+
+  $('parola-vazgec').addEventListener('click', () => $('parola-kutu').close());
+
+  $('parola-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    // Tekrar alani yalnizca tarayicida kontrol ediliyor; sunucuya gonderilmiyor.
+    // Amaci yazim hatasiyla kilitlenmeyi onlemek, bir guvenlik kurali degil.
+    if ($('p-yeni').value !== $('p-yeni2').value) {
+      parolaHata('yeni parolalar birbirini tutmuyor');
+      return;
+    }
+    const dugme = $('parola-kaydet');
+    dugme.disabled = true;
+    try {
+      await yolla('POST', '/api/auth/parola', {
+        parola: $('p-eski').value,
+        yeni_parola: $('p-yeni').value,
+      });
+      $('parola-kutu').close();
+      hata(null);
+      // Denetim kaydi yoneticide aciksa yeni satir hemen gorunsun.
+      if (ben && ben.rol === 'yonetici') yukleDenetim().catch(() => {});
+    } catch (err) {
+      parolaHata(err.message);
+    } finally {
+      dugme.disabled = false;
+    }
+  });
+
   $('kullanici-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {

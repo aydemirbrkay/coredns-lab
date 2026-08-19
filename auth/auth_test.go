@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -494,5 +495,147 @@ func TestKabaKuvvetKisiti(t *testing.T) {
 	k.Basarili("1.2.3.4")
 	if k.Kontrol("1.2.3.4") > 0 {
 		t.Error("basarili giristen sonra kisit surdu")
+	}
+}
+
+// ------------------------------------------------------- parola degistirme
+
+const yeniParola = "baska-guclu-parola-77"
+
+func TestParolaDegistir(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+
+	if err := s.ParolaDegistir(u.ID, gecerliParola, yeniParola, ""); err != nil {
+		t.Fatalf("ParolaDegistir: %v", err)
+	}
+
+	if _, _, err := s.Giris("berkay", yeniParola); err != nil {
+		t.Errorf("yeni parolayla giris yapilamadi: %v", err)
+	}
+	if _, _, err := s.Giris("berkay", gecerliParola); err == nil {
+		t.Error("eski parola hala calisiyor")
+	}
+}
+
+func TestParolaDegistirYanlisEskiParolaReddedilir(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+
+	err = s.ParolaDegistir(u.ID, "yanlis-eski-parola", yeniParola, "")
+	if !errors.Is(err, ErrKimlikGecersiz) {
+		t.Fatalf("ErrKimlikGecersiz bekleniyordu, gelen: %v", err)
+	}
+
+	// Parola degismemis olmali.
+	if _, _, err := s.Giris("berkay", gecerliParola); err != nil {
+		t.Errorf("eski parola bozulmus: %v", err)
+	}
+}
+
+func TestParolaDegistirZayifYeniParolaReddedilir(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+
+	// Politika KullaniciEkle'de oldugu gibi burada da uygulanmali.
+	if err := s.ParolaDegistir(u.ID, gecerliParola, "123456", ""); err == nil {
+		t.Fatal("kisa parola kabul edildi")
+	}
+	if _, _, err := s.Giris("berkay", gecerliParola); err != nil {
+		t.Errorf("eski parola bozulmus: %v", err)
+	}
+}
+
+// Parola degisince o kullanicinin DIGER oturumlari dusmeli: parola calindiysa
+// hirsizin acik oturumu devam etmemeli. Degisikligi yapan oturum korunur,
+// yoksa kullanici kendi isleminden sonra disari atilirdi.
+func TestParolaDegistirDigerOturumlariKapatir(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+
+	benim, err := s.OturumAc(u.ID)
+	if err != nil {
+		t.Fatalf("OturumAc: %v", err)
+	}
+	digeri, err := s.OturumAc(u.ID)
+	if err != nil {
+		t.Fatalf("OturumAc: %v", err)
+	}
+
+	if err := s.ParolaDegistir(u.ID, gecerliParola, yeniParola, benim); err != nil {
+		t.Fatalf("ParolaDegistir: %v", err)
+	}
+
+	if _, err := s.Oturum(benim); err != nil {
+		t.Errorf("degisikligi yapan oturum dusmus: %v", err)
+	}
+	if _, err := s.Oturum(digeri); !errors.Is(err, ErrOturumGecersiz) {
+		t.Errorf("diger oturum kapatilmamis, gelen: %v", err)
+	}
+}
+
+func TestParolaDegistirmeUcu(t *testing.T) {
+	s, h := testSunucu(t)
+	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+
+	rec := istek(t, h, http.MethodPost, "/api/auth/giris",
+		`{"kullanici_adi":"berkay","parola":"`+gecerliParola+`"}`, nil, true)
+	cerez := oturumCerezi(t, rec)
+
+	govde := `{"parola":"` + gecerliParola + `","yeni_parola":"` + yeniParola + `"}`
+
+	// Giris yapmadan erisilememeli.
+	if rec := istek(t, h, http.MethodPost, "/api/auth/parola", govde, nil, true); rec.Code != http.StatusUnauthorized {
+		t.Errorf("cerezsiz istek icin 401 bekleniyordu, gelen %d", rec.Code)
+	}
+	// CSRF basligi zorunlu olmali.
+	if rec := istek(t, h, http.MethodPost, "/api/auth/parola", govde, cerez, false); rec.Code != http.StatusForbidden {
+		t.Errorf("CSRF basligi olmadan 403 bekleniyordu, gelen %d", rec.Code)
+	}
+
+	rec = istek(t, h, http.MethodPost, "/api/auth/parola", govde, cerez, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("parola degistirilemedi (%d): %s", rec.Code, rec.Body)
+	}
+
+	if _, _, err := s.Giris("berkay", yeniParola); err != nil {
+		t.Errorf("yeni parolayla giris yapilamadi: %v", err)
+	}
+
+	// Yanlis mevcut parola 400 dondurmeli, 401 DEGIL: oturum hala gecerli.
+	// Panelde 401 "oturumun bitti" demek ve kullaniciyi giris ekranina
+	// atiyor (app.js), o zaman hata mesajini hic goremezdi.
+	kotu := `{"parola":"yanlis-eski-parola","yeni_parola":"` + yeniParola + `"}`
+	if rec := istek(t, h, http.MethodPost, "/api/auth/parola", kotu, cerez, true); rec.Code != http.StatusBadRequest {
+		t.Errorf("yanlis mevcut parola icin 400 bekleniyordu, gelen %d", rec.Code)
+	}
+
+	// Islem denetim kaydina dusmeli.
+	kayitlar, err := s.DenetimKayitlari(50)
+	if err != nil {
+		t.Fatalf("DenetimKayitlari: %v", err)
+	}
+	var bulundu bool
+	for _, k := range kayitlar {
+		if k.Eylem == "parola_degistir" && k.Kullanici == "berkay" {
+			bulundu = true
+		}
+	}
+	if !bulundu {
+		t.Error("parola_degistir denetim kaydi yok")
 	}
 }

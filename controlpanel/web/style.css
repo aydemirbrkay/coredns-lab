@@ -393,3 +393,22 @@ button.ghost:hover { color: var(--text); }
 .giris-kutu .hata { margin: 0 0 14px; }
 
 .politika { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); line-height: 1.7; }
+
+/* Parola degistirme kutusu. Native <dialog>: odak tuzagi, Esc ile kapanma ve
+   arka planin kilitlenmesi tarayicidan hazir geliyor, JS yazmaya gerek yok. */
+dialog#parola-kutu {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 20px;
+  width: min(380px, calc(100vw - 32px));
+}
+dialog#parola-kutu::backdrop { background: rgb(0 0 0 / 45%); }
+dialog#parola-kutu h2 { margin: 0 0 14px; font-size: 14px; font-weight: 650; }
+dialog#parola-kutu form { display: flex; flex-direction: column; gap: 10px; }
+dialog#parola-kutu label {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 12px; color: var(--muted);
+}
+.dialog-dugmeler { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
