@@ -78,6 +78,129 @@ düzenlemek ve `make` ile derlemek gerekir. Windows'ta `make` olmadığı için
 
 ## 3. Kronoloji — hangi adımda ne yapıldı
 
+### Neden bu sırayla — inşa stratejisi
+
+Sıra keyfi değil. Her adım, bir sonrakinin hata ihtimallerini eleyecek şekilde
+seçildi. Projeyi anlatırken en çok sorulacak "neden buradan başladın"
+sorusunun cevabı bu bölümdür.
+
+**a) Neden kod değil, önce ortam (Faz 0).**
+
+Ortam hataları **kod hatası gibi görünür**. Somut örnek bizde yaşandı:
+güvenlik duvarı kuralı yokken telefondan gelen DNS paketi Windows tarafından
+*sessizce* düşürülür — hata mesajı yok, log'da satır yok. Üstelik loopback
+trafiği güvenlik duvarına uğramadığı için `127.0.0.1` üzerinden yaptığın
+testlerin hepsi geçer. Yani kod doğruyken bile "kodum çalışmıyor" tablosu
+oluşur.
+
+Maliyet asimetrisi kararı belirledi: ortam hazırlığı bir saat, yanlış katmanda
+hata aramak saatler. Ayrıca ortam bir kez kurulur, kod defalarca değişir.
+
+**b) Neden en küçük çalışan sistemden başlandı (M0).**
+
+M0'da kendi mantığımızdan **hiçbir şey yok** — sadece CoreDNS'i gömüp
+`forward` ile çalışan bir sunucu. İşe yaramaz gibi görünür ama uçtan uca
+çalışır: gerçek bir sorgu girer, gerçek bir cevap çıkar.
+
+Faydası şu: bundan sonraki her adımda "acaba temel mi bozuk" ihtimali elenmiş
+olur. Eğer doğrudan `querylog` yazmakla başlasaydık ve satır çıkmasaydı, hata
+CoreDNS'i gömme biçiminde mi, eklenti kaydında mı, eklenti sırasında mı,
+ağda mı — ayırt edemezdik. Önce **iskelet yürüsün**, sonra üzerine et
+koyulsun.
+
+**c) Neden ikinci adım kalıcılık değil, konsola yazmak (M1).**
+
+M1'de veritabanı yok, sadece `log.Infof` var. Görünürlük kalıcılıktan önce
+gelir: eklentinin zincire doğru yerde girip girmediğini ve cevabı yakalayıp
+yakalayamadığını **çıplak gözle** doğrulayabilmek gerekiyordu.
+
+Kalıcılık aynı anda eklenseydi, satır çıkmadığında sebep üçe bölünürdü:
+eklenti çağrılmıyor mu, cevap yakalanamıyor mu, yazma mı başarısız? Bu yüzden
+projenin en zor teknik problemi olan **recorder deseni** (bkz. bölüm 3, M1)
+en sade ortamda, tek değişkenle çözüldü.
+
+**d) Neden depolamada önce şema tasarlandı (M2).**
+
+`decision`, `rule_id`, `profile`, `service`, `base_domain`, `client_name`
+sütunları M2'de eklendi ama M4-M5'e kadar boş kalacak. "Gerektiğinde
+eklerim" denebilirdi; denmedi.
+
+Sebep: SQLite'ta sütun eklemek kolaydır ama **var olan satırları geriye dönük
+dolduramazsın**. Ölçüm verisi biriktikçe şema değişikliği ya veri kaybı ya da
+tutarsız geçmiş demek. Araştırma projesinde geçmiş veri değerlidir — bugün
+topladığın kayıt, M4'te kural motorunu kurarken referans olacak.
+
+**e) Neden performans sonradan değil, baştan mimaride.**
+
+Normalde "önce çalışsın, sonra hızlandırırız" doğru bir yaklaşımdır. Burada
+işlemez. `Sink` kuyruğu M2'nin ilk tasarımıdır, sonradan eklenen bir
+optimizasyon değil.
+
+Sebep: DNS yolunda bloklama, **ölçümün kendisini bozar**. Yazma işlemi
+`ServeDNS` içinde olsaydı, kaydettiğin `latency_ms` değeri kendi yazma
+sürenle kirlenirdi — yani ölçüm aracının kendisi ölçümü değiştirirdi. Bu
+projede performans bir hız meselesi değil, **doğruluk** meselesidir.
+
+Aynı mantık `EventBus.Publish` için de geçerli: donmuş bir tarayıcı sekmesi
+DNS yolunu yavaşlatamasın diye o da bloklamıyor.
+
+**f) Neden `internal/state` henüz tek kullanıcı varken yazıldı.**
+
+Şu an paylaşılan duruma yalnızca `querylog` erişiyor; tek eklenti için
+singleton fazladan karmaşıklık gibi durur. Ama M3 (panel) ve M4 (filtre) aynı
+veritabanına ve aynı kural setine erişecek. Her biri kendi bağlantısını
+açarsa panelden yapılan bir kural değişikliği filtre eklentisine ulaşmaz.
+
+Şimdi yapmak bedava; sonra yapmak, üç eklentinin kurulum sırasını yeniden
+düşünmek ve mevcut kodu değiştirmek demek. Karar kuralı: **ileride kesin
+gerekecek ve sonradan eklenmesi pahalı olan yapıyı şimdi kur; sadece
+"gerekebilir" olanı kurma.**
+
+**g) Neden araçlar (`dnsprobe`, `dbcheck`) erken yazıldı.**
+
+Bu ikisi kılavuzda yok, projeye sonradan eklendi — ama erken eklendi.
+
+Sebep: doğrulama aracın yoksa "çalışıyor mu" sorusuna cevap veremezsin.
+Windows'un `nslookup`'ı standart dışı portta güvenilir çalışmadı; DB Browser
+kurulu değildi. İkisi de 130 satırın altında ve o günden beri her fazda
+tekrar tekrar kullanıldı — port çakışmasını teşhis etmek, üst sunucuların
+tip-65 davranışını ölçmek, telefon kaydının diske düştüğünü kanıtlamak hep
+bunlarla yapıldı.
+
+**Test edilebilirlik bir özellik değil, ön koşuldur.**
+
+**h) Neden testler M2'de yazıldı, M1'de değil.**
+
+M1'in çıktısı konsol satırıdır — gözle doğrulanır, test yazmak katma değer
+üretmez. M2'nin çıktısı ise disk üzerindeki veri ve **eşzamanlılık
+davranışıdır**; ikisi de gözle doğrulanamaz.
+
+"Kuyruk doluyken `Push` bloklamıyor" iddiası ancak testle kanıtlanabilir ve
+bu iddia projenin temel garantisidir. Testler burada doğrulamadan çok
+**sözleşme belgesi** işlevi görüyor.
+
+**i) Katman sırası: aşağıdan yukarı, gözlem müdahaleden önce.**
+
+```
+M0-M1   DNS yolu        -> sorgu gecip cevap donuyor mu
+M2      kalicilik       -> gecen sorgu kayit altina aliniyor mu
+M3      gorunurluk      -> kayitlari insan okuyabiliyor mu
+M4+     karar/mudahale  -> davranisi degistirmeye simdi hakkimiz var
+```
+
+Her katman bir altına dayanır ve alttaki kanıtlanmadan üsttekine geçilmez.
+
+Filtrelemenin (M4) en sona bırakılmasının ayrı bir gerekçesi var: **neyi
+engelleyeceğini bilmek için önce ne olduğunu ölçmen gerekir.** Nitekim ilk
+gerçek ölçüm, trafiğin büyük kısmının kullanıcının bilinçli gezinmesi değil
+telemetri ve arka plan olduğunu gösterdi (bkz. bölüm 7). Kural setini bu
+veriye bakarak kurmak, tahminle kurmaktan farklı bir şey.
+
+Panelin (M3) filtreden (M4) önce gelmesi de aynı ilkenin devamı: panel salt
+okunur, filtre ise sistemin davranışını değiştirir. Bir kural yazıp
+beklenmedik bir şey olduğunda, paneli olmayan bir sistemde ne olduğunu
+anlayamazsın.
+
 ### M0 — İskelet
 
 **Amaç:** Çalışan bir DNS sunucusu, henüz kendi mantığı olmadan.
