@@ -13,7 +13,10 @@ CREATE TABLE IF NOT EXISTS users (
     parola_hash   TEXT NOT NULL,
     rol           TEXT NOT NULL CHECK (rol IN ('yonetici', 'izleyici')),
     olusturuldu   DATETIME NOT NULL,
-    son_giris     DATETIME
+    son_giris     DATETIME,
+    -- Parolayi YONETICI belirlediyse 1: kullanici ilk girisinde
+    -- degistirmek zorunda. Bkz. auth.go User.ParolaDegistirmeli.
+    parola_degistirmeli INTEGER NOT NULL DEFAULT 0
 );
 
 -- Oturumlar.

@@ -388,15 +388,21 @@ async function yukleKayitlar() {
 async function yukleKullanicilar() {
   const liste = await getir('/api/users');
 
-  $('kullanici-listesi').innerHTML = liste.map((u) => `<tr>
-      <td>${esc(u.kullanici_adi)}${u.id === ben.id ? ' <span class="etiket allow">sen</span>' : ''}</td>
+  $('kullanici-listesi').innerHTML = liste.map((u) => {
+    const kapsam = (u.gorebilecegi_cihazlar || []).join(', ');
+    return `<tr>
+      <td>${esc(u.kullanici_adi)}${u.id === ben.id ? ' <span class="etiket allow">sen</span>' : ''}
+        ${u.parola_degistirmeli ? ' <span class="etiket block">parola değiştirmeli</span>' : ''}</td>
       <td><span class="etiket ${u.rol === 'yonetici' ? 'bypass' : 'pasif'}">${esc(u.rol)}</span></td>
+      <td><input class="ad-giris kapsam-giris" data-id="${u.id}" value="${esc(kapsam)}"
+           placeholder="tüm cihazlar" title="Virgülle ayrılmış IP listesi. Boş bırakılırsa tüm cihazları görür."></td>
       <td>${esc(saat(u.olusturuldu, true))}</td>
       <td>${u.son_giris ? esc(saat(u.son_giris, true)) : '<span class="bosluk">hiç girmedi</span>'}</td>
       <td>${u.id === ben.id
         ? ''
         : `<button class="ghost kullanici-sil" data-id="${u.id}" data-ad="${esc(u.kullanici_adi)}">Sil</button>`}</td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 
 async function yukleDenetim() {
@@ -604,6 +610,13 @@ function olaylariBagla() {
       });
       $('parola-kutu').close();
       hata(null);
+
+      // Zorunlu degisiklikte panel henuz yuklenmedi: yenileyip normal
+      // acilisa gec.
+      if (ben.parola_degistirmeli) {
+        window.location.reload();
+        return;
+      }
       // Denetim kaydi yoneticide aciksa yeni satir hemen gorunsun.
       if (ben && ben.rol === 'yonetici') yukleDenetim().catch(() => {});
     } catch (err) {
@@ -640,6 +653,27 @@ function olaylariBagla() {
       await Promise.all([yukleKullanicilar(), yukleDenetim()]);
     } catch (err) {
       hata(err.message);
+    }
+  });
+
+  // Kapsam alani: Enter'a basinca veya alandan cikinca kaydedilir.
+  // Bos birakmak kisiti kaldirir (tum cihazlar).
+  $('kullanici-listesi').addEventListener('keydown', (e) => {
+    if (e.target.classList.contains('kapsam-giris') && e.key === 'Enter') e.target.blur();
+  });
+  $('kullanici-listesi').addEventListener('focusout', async (e) => {
+    const alan = e.target;
+    if (!alan.classList.contains('kapsam-giris')) return;
+    if (alan.value === alan.defaultValue) return;
+    const cihazlar = alan.value.split(',').map((v) => v.trim()).filter(Boolean);
+    try {
+      await yolla('PUT', '/api/users/' + alan.dataset.id + '/kapsam', { cihazlar });
+      alan.defaultValue = alan.value;
+      hata(null);
+      await yukleDenetim();
+    } catch (err) {
+      hata(err.message);
+      alan.value = alan.defaultValue;
     }
   });
 
@@ -725,6 +759,17 @@ async function basla() {
   sekmeKur();
   olaylariBagla();
   ipucuKur();
+
+  // Parolayi YONETICI belirlediyse, kullanici degistirene kadar panelin
+  // geri kalani kapali (sunucu 403 donuyor). Kutuyu hemen aciyoruz ki
+  // kullanici ne yapmasi gerektigini anlasin.
+  if (ben.parola_degistirmeli) {
+    hata('Parolanı yönetici belirledi. Devam etmek için kendi parolanı belirle.');
+    $('parola-vazgec').hidden = true;
+    $('parola-form').reset();
+    $('parola-kutu').showModal();
+    return; // veri yukleme baslatilmiyor; degisiklikten sonra sayfa yenilenecek
+  }
 
   // Aciklamalar bir kez cekilip onbellege alinir; her satir icin istek yok.
   try {

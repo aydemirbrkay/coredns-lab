@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -68,6 +69,25 @@ type User struct {
 	Rol         string     `json:"rol"`
 	Olusturuldu time.Time  `json:"olusturuldu"`
 	SonGiris    *time.Time `json:"son_giris,omitempty"`
+
+	// ParolaDegistirmeli, kullanicinin parolasini YONETICI belirledigi
+	// icin ilk girisinde degistirmesi gerektigini soyler.
+	//
+	// "Yonetici baskasinin parolasini degistiremez" ilkesi (bkz.
+	// api.go parola ucu) kullanici EKLEME yolundan sessizce deliniyordu:
+	// yonetici ilk parolayi zaten biliyor ve kullanici degistirmezse hesap
+	// kalici olarak ona acik kalirdi; denetim kaydi da yanlis kisiyi
+	// gosterirdi.
+	ParolaDegistirmeli bool `json:"parola_degistirmeli,omitempty"`
+
+	// GorebilecegiCihazlar, kullanicinin gorebilecegi istemci adresleri.
+	// BOS = kisit yok (tum cihazlar).
+	//
+	// Rol ayrimi yalnizca YAZMA islemlerindeydi: izleyici "hicbir seyi
+	// degistiremez" ama agdaki TUM cihazlarin gecmisini okuyabiliyordu.
+	// Bir gozetim sisteminde asil hassas yetki okumadir; ev icinde bu,
+	// ikinci bir hesap actigin kisiye herkesin gecmisini acmak demekti.
+	GorebilecegiCihazlar []string `json:"gorebilecegi_cihazlar,omitempty"`
 }
 
 func (u User) YoneticiMi() bool { return u.Rol == RolYonetici }
@@ -127,6 +147,10 @@ func Open(dsn string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("auth semasi uygulanamadi: %w", err)
 	}
+	if err := semaGocu(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 
 	s := &Store{db: db}
 
@@ -149,6 +173,100 @@ func Open(dsn string) (*Store, error) {
 	}
 
 	return s, nil
+}
+
+// semaGocu, var olan veritabanlarina sonradan eklenen sutunlari ekler.
+//
+// SQLite'ta "ALTER TABLE ... ADD COLUMN IF NOT EXISTS" yok, o yuzden once
+// sutunun varligina bakiyoruz. Mevcut kurulumlar bu sayede silinmeden
+// guncelleniyor.
+func semaGocu(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(users)")
+	if err != nil {
+		return fmt.Errorf("sema okunamadi: %w", err)
+	}
+	defer rows.Close()
+
+	var parolaVar, kapsamVar bool
+	for rows.Next() {
+		var (
+			cid, notnull, pk int
+			ad, tip          string
+			varsayilan       sql.NullString
+		)
+		if err := rows.Scan(&cid, &ad, &tip, &notnull, &varsayilan, &pk); err != nil {
+			return fmt.Errorf("sema satiri okunamadi: %w", err)
+		}
+		switch ad {
+		case "parola_degistirmeli":
+			parolaVar = true
+		case "gorebilecegi_cihazlar":
+			kapsamVar = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	// Var olan hesaplar icin 0: parolalarini kendileri belirlemis sayiliyor,
+	// aksi halde mevcut kullanicilar bir anda kilitlenirdi.
+	if !parolaVar {
+		if _, err := db.Exec(
+			"ALTER TABLE users ADD COLUMN parola_degistirmeli INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return fmt.Errorf("parola_degistirmeli sutunu eklenemedi: %w", err)
+		}
+	}
+	// Bos = kisit yok; mevcut hesaplar eskisi gibi her seyi gorur.
+	if !kapsamVar {
+		if _, err := db.Exec(
+			"ALTER TABLE users ADD COLUMN gorebilecegi_cihazlar TEXT NOT NULL DEFAULT ''"); err != nil {
+			return fmt.Errorf("gorebilecegi_cihazlar sutunu eklenemedi: %w", err)
+		}
+	}
+	return nil
+}
+
+// kapsamAyristir, virgulle ayrilmis adres listesini dilime cevirir.
+func kapsamAyristir(v string) []string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// KullaniciKapsamiAyarla, kullanicinin gorebilecegi cihazlari belirler.
+// Bos liste kisiti kaldirir.
+func (s *Store) KullaniciKapsamiAyarla(id int64, adresler []string) error {
+	temiz := make([]string, 0, len(adresler))
+	for _, a := range adresler {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		// Yalnizca gecerli adresler: bozuk deger kapsami sessizce bosa
+		// dusurup kisiti kaldirabilirdi.
+		if _, err := netip.ParseAddr(a); err != nil {
+			return fmt.Errorf("gecersiz istemci adresi %q", a)
+		}
+		temiz = append(temiz, a)
+	}
+
+	res, err := s.db.Exec("UPDATE users SET gorebilecegi_cihazlar = ? WHERE id = ?",
+		strings.Join(temiz, ","), id)
+	if err != nil {
+		return fmt.Errorf("kapsam yazilamadi: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrKullaniciYok
+	}
+	return nil
 }
 
 // denetimDosyaAdi, dsn'den yalnizca-ekleme denetim dosyasinin adini uretir.
@@ -202,7 +320,8 @@ func (s *Store) KullaniciEkle(ad, parola, rol string) (User, error) {
 
 	simdi := time.Now()
 	res, err := s.db.Exec(
-		"INSERT INTO users (kullanici_adi, parola_hash, rol, olusturuldu) VALUES (?,?,?,?)",
+		`INSERT INTO users (kullanici_adi, parola_hash, rol, olusturuldu, parola_degistirmeli)
+		 VALUES (?,?,?,?,1)`,
 		ad, hash, rol, simdi.UTC().Format(tsLayout))
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -212,7 +331,11 @@ func (s *Store) KullaniciEkle(ad, parola, rol string) (User, error) {
 	}
 
 	id, _ := res.LastInsertId()
-	return User{ID: id, Ad: ad, Rol: rol, Olusturuldu: simdi}, nil
+	return User{
+		ID: id, Ad: ad, Rol: rol, Olusturuldu: simdi,
+		// Parolayi yonetici belirledi: kullanici ilk girisinde degistirmeli.
+		ParolaDegistirmeli: true,
+	}, nil
 }
 
 // IlkYoneticiOlustur, YALNIZCA hesap tablosu bosken ilk yoneticiyi acar.
@@ -261,7 +384,8 @@ func (s *Store) IlkYoneticiOlustur(ad, parola string) (User, error) {
 
 // Kullanicilar, tum hesaplari doner.
 func (s *Store) Kullanicilar() ([]User, error) {
-	rows, err := s.db.Query(`SELECT id, kullanici_adi, rol, olusturuldu, son_giris
+	rows, err := s.db.Query(`SELECT id, kullanici_adi, rol, olusturuldu, son_giris,
+	                                parola_degistirmeli, gorebilecegi_cihazlar
 	                         FROM users ORDER BY olusturuldu`)
 	if err != nil {
 		return nil, fmt.Errorf("kullanicilar okunamadi: %w", err)
@@ -271,13 +395,16 @@ func (s *Store) Kullanicilar() ([]User, error) {
 	out := []User{}
 	for rows.Next() {
 		var (
-			u  User
-			ol string
-			sg sql.NullString
+			u      User
+			ol     string
+			sg     sql.NullString
+			kapsam string
 		)
-		if err := rows.Scan(&u.ID, &u.Ad, &u.Rol, &ol, &sg); err != nil {
+		if err := rows.Scan(&u.ID, &u.Ad, &u.Rol, &ol, &sg,
+			&u.ParolaDegistirmeli, &kapsam); err != nil {
 			return nil, err
 		}
+		u.GorebilecegiCihazlar = kapsamAyristir(kapsam)
 		u.Olusturuldu = parseTS(ol)
 		if sg.Valid {
 			t := parseTS(sg.String)
@@ -286,6 +413,19 @@ func (s *Store) Kullanicilar() ([]User, error) {
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// ParolaDegistirmeBayraginiDusur, kullaniciyi "parolasini degistirmis"
+// sayar.
+//
+// Yonetici bir hesabi acarken parolayi kendisi belirledigi icin bayrak
+// aciliyor; kullanici parolayi degistirince ParolaDegistir zaten dusuruyor.
+// Bu metot, hesabi baska bir yolla hazir hale getirmesi gereken cagiranlar
+// icin (kurulum betikleri, testler).
+func (s *Store) ParolaDegistirmeBayraginiDusur(ad string) error {
+	_, err := s.db.Exec(
+		"UPDATE users SET parola_degistirmeli = 0 WHERE kullanici_adi = ?", ad)
+	return err
 }
 
 // KullaniciSil, hesabi ve ona ait oturumlari siler (ON DELETE CASCADE).
@@ -357,7 +497,11 @@ func (s *Store) ParolaDegistir(id int64, eskiParola, yeniParola, korunanToken st
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec("UPDATE users SET parola_hash = ? WHERE id = ?", hash, id); err != nil {
+	// Bayrak da dusuyor: kullanici artik kendi belirledigi parolayi
+	// kullaniyor, yonetici bilmiyor.
+	if _, err := tx.Exec(
+		"UPDATE users SET parola_hash = ?, parola_degistirmeli = 0 WHERE id = ?",
+		hash, id); err != nil {
 		return fmt.Errorf("parola yazilamadi: %w", err)
 	}
 	if _, err := tx.Exec(
@@ -380,12 +524,15 @@ func (s *Store) Giris(ad, parola string) (User, string, error) {
 	ad = strings.TrimSpace(ad)
 
 	var (
-		u    User
-		hash string
+		u      User
+		hash   string
+		kapsam string
 	)
 	err := s.db.QueryRow(
-		"SELECT id, kullanici_adi, parola_hash, rol FROM users WHERE kullanici_adi = ?", ad).
-		Scan(&u.ID, &u.Ad, &hash, &u.Rol)
+		`SELECT id, kullanici_adi, parola_hash, rol, parola_degistirmeli,
+		        gorebilecegi_cihazlar
+		 FROM users WHERE kullanici_adi = ?`, ad).
+		Scan(&u.ID, &u.Ad, &hash, &u.Rol, &u.ParolaDegistirmeli, &kapsam)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		ParolaDogrula(s.sahteHash, parola) // sureyi esitle
@@ -411,6 +558,8 @@ func (s *Store) Giris(ad, parola string) (User, string, error) {
 			_, _ = s.db.Exec("UPDATE users SET parola_hash = ? WHERE id = ?", yeni, u.ID)
 		}
 	}
+
+	u.GorebilecegiCihazlar = kapsamAyristir(kapsam)
 
 	token, err := s.OturumAc(u.ID)
 	if err != nil {
@@ -461,11 +610,14 @@ func (s *Store) Oturum(token string) (User, error) {
 		u           User
 		biter       string
 		olusturuldu string
+		kapsam      string
 	)
 	err := s.db.QueryRow(`
-		SELECT u.id, u.kullanici_adi, u.rol, s.biter, s.olusturuldu
+		SELECT u.id, u.kullanici_adi, u.rol, u.parola_degistirmeli,
+		       u.gorebilecegi_cihazlar, s.biter, s.olusturuldu
 		FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = ?`, ozet).Scan(&u.ID, &u.Ad, &u.Rol, &biter, &olusturuldu)
+		WHERE s.token_hash = ?`, ozet).
+		Scan(&u.ID, &u.Ad, &u.Rol, &u.ParolaDegistirmeli, &kapsam, &biter, &olusturuldu)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrOturumGecersiz
@@ -473,6 +625,11 @@ func (s *Store) Oturum(token string) (User, error) {
 	if err != nil {
 		return User{}, fmt.Errorf("oturum okunamadi: %w", err)
 	}
+
+	// Kapsam HER ISTEKTE veritabanindan okunuyor: yonetici bir kullanicinin
+	// gorebilecegi cihazlari daralttiginda degisiklik aninda etkili olsun,
+	// oturum yenilenene kadar beklemesin.
+	u.GorebilecegiCihazlar = kapsamAyristir(kapsam)
 
 	// Iki ayri sinir: kayan pencere (biter) ve acilistan itibaren mutlak
 	// tavan. Ikisinden biri dolduysa oturum biter.

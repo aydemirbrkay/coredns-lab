@@ -58,6 +58,14 @@ type QueryFilter struct {
 	Until     time.Time
 	Limit     int
 	Offset    int
+
+	// OnlyIPs, YALNIZCA bu adreslerin gorulmesine izin verir. Bos ise
+	// kisit yok (varsayilan davranis).
+	//
+	// Kapsam SUNUCU TARAFINDA zorlaniyor: kullaniciya "gorebilecegi
+	// cihazlar" atandiginda, ClientIP filtresini elle degistirerek kapsam
+	// disina cikamamali.
+	OnlyIPs []string
 }
 
 // StatsFilter, ozet sorgusunun kapsamini belirler.
@@ -70,12 +78,28 @@ type StatsFilter struct {
 	// sunucunun kendi adreslerini gecer: 127.0.0.1 uzerinden gelen sorgular
 	// bizim test araclarimiz, gercek bir son kullanici cihazi degil.
 	ExcludeIPs []string
+
+	// OnlyIPs, YALNIZCA bu adreslerin gorulmesine izin verir. Bos ise
+	// kisit yok (varsayilan davranis).
+	//
+	// Kapsam SUNUCU TARAFINDA zorlaniyor: kullaniciya "gorebilecegi
+	// cihazlar" atandiginda, ClientIP filtresini elle degistirerek kapsam
+	// disina cikamamali.
+	OnlyIPs []string
 }
 
 // DeviceFilter, cihaz listesinin kapsamini belirler.
 type DeviceFilter struct {
 	Since      time.Time
 	ExcludeIPs []string
+
+	// OnlyIPs, YALNIZCA bu adreslerin gorulmesine izin verir. Bos ise
+	// kisit yok (varsayilan davranis).
+	//
+	// Kapsam SUNUCU TARAFINDA zorlaniyor: kullaniciya "gorebilecegi
+	// cihazlar" atandiginda, ClientIP filtresini elle degistirerek kapsam
+	// disina cikamamali.
+	OnlyIPs []string
 }
 
 // excludeClause, verilen adresleri disarida birakan SQL parcasini ve
@@ -89,6 +113,19 @@ func excludeClause(ips []string) (string, []any) {
 		args = append(args, ip)
 	}
 	return " AND client_ip NOT IN (?" + strings.Repeat(",?", len(ips)-1) + ")", args
+}
+
+// onlyClause, gorunurlugu verilen adreslerle sinirlayan SQL parcasini
+// uretir. Bos listede hicbir sey eklemez (kisit yok).
+func onlyClause(ips []string) (string, []any) {
+	if len(ips) == 0 {
+		return "", nil
+	}
+	args := make([]any, 0, len(ips))
+	for _, ip := range ips {
+		args = append(args, ip)
+	}
+	return " AND client_ip IN (?" + strings.Repeat(",?", len(ips)-1) + ")", args
 }
 
 // defaultActiveWithin, bir cihazin "aktif" sayilmasi icin son sorgusunun ne
@@ -390,6 +427,13 @@ func (s *Store) Query(f QueryFilter) ([]Event, error) {
 		where = append(where, "decision = ?")
 		args = append(args, f.Decision)
 	}
+	// Kapsam kisiti ClientIP'den SONRA ekleniyor: ikisi birlikte
+	// calisir, yani kullanici kapsam disindaki bir cihazi elle isteyerek
+	// kisiti asamaz.
+	if on, onArgs := onlyClause(f.OnlyIPs); on != "" {
+		where = append(where, strings.TrimPrefix(on, " AND "))
+		args = append(args, onArgs...)
+	}
 	if f.QNameLike != "" {
 		// ESCAPE sart: kullanicinin yazdigi % ve _ SQLite'ta joker
 		// karakterdir. Kacislanmazsa "%" aramasi her seyi buluyordu ve
@@ -469,6 +513,13 @@ func (s *Store) Devices(f DeviceFilter) ([]Device, error) {
 	if !f.Since.IsZero() {
 		where = append(where, "q.ts >= ?")
 		args = append(args, f.Since.UTC().Format(tsLayout))
+	}
+	if len(f.OnlyIPs) > 0 {
+		where = append(where,
+			"q.client_ip IN (?"+strings.Repeat(",?", len(f.OnlyIPs)-1)+")")
+		for _, ip := range f.OnlyIPs {
+			args = append(args, ip)
+		}
 	}
 	if len(f.ExcludeIPs) > 0 {
 		where = append(where,
@@ -558,6 +609,10 @@ func (s *Store) Stats(f StatsFilter) (Stats, error) {
 		where += " AND client_ip = ?"
 		args = append(args, f.ClientIP)
 	}
+	if on, onArgs := onlyClause(f.OnlyIPs); on != "" {
+		where += on
+		args = append(args, onArgs...)
+	}
 	if ex, exArgs := excludeClause(f.ExcludeIPs); ex != "" {
 		where += ex
 		args = append(args, exArgs...)
@@ -581,6 +636,10 @@ func (s *Store) Stats(f StatsFilter) (Stats, error) {
 	if f.ClientIP != "" {
 		aktifWhere += " AND client_ip = ?"
 		aktifArgs = append(aktifArgs, f.ClientIP)
+	}
+	if on, onArgs := onlyClause(f.OnlyIPs); on != "" {
+		aktifWhere += on
+		aktifArgs = append(aktifArgs, onArgs...)
 	}
 	if ex, exArgs := excludeClause(f.ExcludeIPs); ex != "" {
 		aktifWhere += ex

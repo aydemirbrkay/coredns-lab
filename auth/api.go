@@ -59,6 +59,7 @@ func (h *Handlers) Baglan(mux *http.ServeMux) {
 	mux.Handle("GET /api/users", h.YoneticiGerekir(http.HandlerFunc(h.kullanicilar)))
 	mux.Handle("POST /api/users", h.YoneticiGerekir(http.HandlerFunc(h.kullaniciEkle)))
 	mux.Handle("DELETE /api/users/{id}", h.YoneticiGerekir(http.HandlerFunc(h.kullaniciSil)))
+	mux.Handle("PUT /api/users/{id}/kapsam", h.YoneticiGerekir(http.HandlerFunc(h.kullaniciKapsam)))
 	mux.Handle("GET /api/audit", h.YoneticiGerekir(http.HandlerFunc(h.denetim)))
 }
 
@@ -116,8 +117,34 @@ func (h *Handlers) Koru(next http.Handler) http.Handler {
 			return
 		}
 
+		// Parolasini yonetici belirlemis kullanici, degistirene kadar
+		// yalnizca parola ekranini kullanabilir. Aksi halde "yonetici
+		// baskasinin parolasini degistiremez" ilkesi anlamsiz kalirdi:
+		// yonetici ilk parolayi biliyor ve hesabi kullanabilirdi.
+		if u.ParolaDegistirmeli && !parolaEkraniYolu(r.URL.Path) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				jsonYaz(w, http.StatusForbidden, map[string]string{
+					"error": "devam etmeden once parolani degistirmelisin"})
+				return
+			}
+			// Sayfa istegi: arayuz yuklensin, parola kutusunu kendisi acar.
+		}
+
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), kullaniciAnahtari{}, u)))
 	})
+}
+
+// parolaEkraniYolu, parola degistirmesi gereken kullanicinin
+// erisebilecegi yollar. Arayuzun cizilebilmesi ve parolanin
+// degistirilebilmesi icin gereken asgari kume.
+func parolaEkraniYolu(yol string) bool {
+	switch yol {
+	case "/api/auth/parola", "/api/auth/ben", "/api/auth/cikis":
+		return true
+	}
+	// Statik dosyalar: arayuz yuklenmezse kullanici parolayi hic
+	// degistiremez ve hesap kilitlenirdi.
+	return !strings.HasPrefix(yol, "/api/")
 }
 
 // hostGecerli, DNS rebinding'e karsi Host basligini dogrular.
@@ -402,6 +429,45 @@ func (h *Handlers) kullaniciSil(w http.ResponseWriter, r *http.Request) {
 
 	h.store.Denetle(yapan.Ad, "kullanici_sil", "id="+strconv.FormatInt(id, 10), istemciIP(r))
 	jsonYaz(w, http.StatusOK, map[string]bool{"tamam": true})
+}
+
+// kullaniciKapsam, bir hesabin gorebilecegi cihazlari belirler.
+//
+// Bos liste kisiti kaldirir (tum cihazlar). Rol ayrimi yalnizca yazmadaydi;
+// bu, OKUMA kapsamini daraltmayi mumkun kiliyor.
+func (h *Handlers) kullaniciKapsam(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		jsonHata(w, http.StatusBadRequest, errors.New("gecersiz kullanici numarasi"))
+		return
+	}
+
+	var govde struct {
+		Cihazlar []string `json:"cihazlar"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8192)).Decode(&govde); err != nil {
+		jsonHata(w, http.StatusBadRequest, errors.New("istek govdesi cozumlenemedi"))
+		return
+	}
+
+	if err := h.store.KullaniciKapsamiAyarla(id, govde.Cihazlar); err != nil {
+		kod := http.StatusBadRequest
+		if errors.Is(err, ErrKullaniciYok) {
+			kod = http.StatusNotFound
+		}
+		jsonHata(w, kod, err)
+		return
+	}
+
+	yapan, _ := KullaniciCtx(r.Context())
+	detay := "tum cihazlar"
+	if len(govde.Cihazlar) > 0 {
+		detay = strings.Join(govde.Cihazlar, ",")
+	}
+	h.store.Denetle(yapan.Ad, "kullanici_kapsam",
+		"id="+strconv.FormatInt(id, 10)+" -> "+detay, istemciIP(r))
+
+	jsonYaz(w, http.StatusOK, map[string]any{"id": id, "cihazlar": govde.Cihazlar})
 }
 
 func (h *Handlers) denetim(w http.ResponseWriter, r *http.Request) {

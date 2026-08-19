@@ -19,6 +19,26 @@ import (
 
 const gecerliParola = "cok-guclu-parola-42"
 
+// hazirKullanici, parolasini KENDISI belirlemis bir hesap acar.
+//
+// KullaniciEkle artik parola_degistirmeli bayragini aciyor (yonetici
+// parolayi belirledi demek) ve o bayrak acikken kullanici panelin geri
+// kalanini kullanamiyor. Rol/yetki testlerinin konusu bu degil, o yuzden
+// bayragi dusurup normal bir kullanici elde ediyoruz.
+func hazirKullanici(t *testing.T, s *Store, ad, parola, rol string) User {
+	t.Helper()
+	u, err := s.KullaniciEkle(ad, parola, rol)
+	if err != nil {
+		t.Fatalf("KullaniciEkle(%s): %v", ad, err)
+	}
+	if _, err := s.db.Exec(
+		"UPDATE users SET parola_degistirmeli = 0 WHERE id = ?", u.ID); err != nil {
+		t.Fatalf("bayrak dusurulemedi: %v", err)
+	}
+	u.ParolaDegistirmeli = false
+	return u
+}
+
 func yeniStore(t *testing.T) *Store {
 	t.Helper()
 	s, err := Open(filepath.Join(t.TempDir(), "auth.db"))
@@ -398,12 +418,8 @@ func TestIlkKullaniciYoneticiOlurSonrasiKapanir(t *testing.T) {
 func TestIzleyiciYazmaUcundan403Alir(t *testing.T) {
 	s, h := testSunucu(t)
 
-	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.KullaniciEkle("ayse", gecerliParola, RolIzleyici); err != nil {
-		t.Fatal(err)
-	}
+	hazirKullanici(t, s, "berkay", gecerliParola, RolYonetici)
+	hazirKullanici(t, s, "ayse", gecerliParola, RolIzleyici)
 
 	rec := istek(t, h, http.MethodPost, "/api/auth/giris",
 		`{"kullanici_adi":"ayse","parola":"`+gecerliParola+`"}`, nil, true)
@@ -428,9 +444,7 @@ func TestIzleyiciYazmaUcundan403Alir(t *testing.T) {
 
 func TestYoneticiYazabilirVeKullaniciEkleyebilir(t *testing.T) {
 	s, h := testSunucu(t)
-	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
-		t.Fatal(err)
-	}
+	hazirKullanici(t, s, "berkay", gecerliParola, RolYonetici)
 
 	rec := istek(t, h, http.MethodPost, "/api/auth/giris",
 		`{"kullanici_adi":"berkay","parola":"`+gecerliParola+`"}`, nil, true)
@@ -456,9 +470,7 @@ func TestYoneticiYazabilirVeKullaniciEkleyebilir(t *testing.T) {
 
 func TestDenetimKaydiGirisleriTutar(t *testing.T) {
 	s, h := testSunucu(t)
-	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
-		t.Fatal(err)
-	}
+	hazirKullanici(t, s, "berkay", gecerliParola, RolYonetici)
 
 	istek(t, h, http.MethodPost, "/api/auth/giris",
 		`{"kullanici_adi":"berkay","parola":"yanlis-parola-123"}`, nil, true)
@@ -1020,5 +1032,90 @@ func TestAuthDSNPragmalariSoruIsaretineRagmenUygulanir(t *testing.T) {
 	}
 	if fk != 1 {
 		t.Error("foreign_keys kapali, oturum CASCADE'i calismaz")
+	}
+}
+
+// ------------------------------------------- ilk giriste parola degistirme
+
+// O15: yonetici yeni kullanicinin ilk parolasini KENDISI belirliyor ve
+// degistirme zorunlulugu yoktu. "Yonetici baskasinin parolasini
+// degistiremez" ilkesi dogru, ama kullanici ekleme yolu bu ilkeyi sessizce
+// deliyordu: yonetici parolayi zaten biliyor ve kullanici degistirmezse
+// hesap kalici olarak yoneticiye acik kaliyordu. Denetim kaydi da yanlis
+// kisiyi gosterirdi.
+func TestYoneticininEkledigiKullaniciParolaDegistirmeli(t *testing.T) {
+	s := yeniStore(t)
+
+	// Ilk yonetici kendi parolasini belirledigi icin bayrak KAPALI olmali.
+	yon, err := s.IlkYoneticiOlustur("berkay", gecerliParola)
+	if err != nil {
+		t.Fatalf("IlkYoneticiOlustur: %v", err)
+	}
+	if yon.ParolaDegistirmeli {
+		t.Error("ilk yoneticide bayrak acik olmamali")
+	}
+
+	// Yoneticinin ekledigi kullanicida bayrak ACIK olmali.
+	u, err := s.KullaniciEkle("ayse", gecerliParola, RolIzleyici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+	if !u.ParolaDegistirmeli {
+		t.Fatal("yoneticinin ekledigi kullanicida bayrak acik olmali")
+	}
+
+	// Giriste de gorunmeli.
+	giren, _, err := s.Giris("ayse", gecerliParola)
+	if err != nil {
+		t.Fatalf("Giris: %v", err)
+	}
+	if !giren.ParolaDegistirmeli {
+		t.Error("giriste bayrak gorunmuyor")
+	}
+
+	// Parola degisince bayrak dusmeli.
+	if err := s.ParolaDegistir(u.ID, gecerliParola, yeniParola, ""); err != nil {
+		t.Fatalf("ParolaDegistir: %v", err)
+	}
+	sonra, _, err := s.Giris("ayse", yeniParola)
+	if err != nil {
+		t.Fatalf("Giris (yeni parola): %v", err)
+	}
+	if sonra.ParolaDegistirmeli {
+		t.Error("parola degistikten sonra bayrak hala acik")
+	}
+}
+
+// Bayrak acikken kullanici parola ucu disinda hicbir yere erisememeli.
+func TestParolaDegistirmeliKullaniciKisitli(t *testing.T) {
+	s, h := testSunucu(t)
+	if _, err := s.IlkYoneticiOlustur("berkay", gecerliParola); err != nil {
+		t.Fatalf("IlkYoneticiOlustur: %v", err)
+	}
+	if _, err := s.KullaniciEkle("ayse", gecerliParola, RolIzleyici); err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+
+	rec := istek(t, h, http.MethodPost, "/api/auth/giris",
+		`{"kullanici_adi":"ayse","parola":"`+gecerliParola+`"}`, nil, true)
+	cerez := oturumCerezi(t, rec)
+
+	// Veri ucu kapali olmali.
+	if rec := istek(t, h, http.MethodGet, "/api/veri", "", cerez, false); rec.Code != http.StatusForbidden {
+		t.Errorf("parola degistirmeli kullanici icin 403 bekleniyordu, gelen %d", rec.Code)
+	}
+
+	// Kendini tanima ve cikis calismali (arayuz bunlara ihtiyac duyar).
+	if rec := istek(t, h, http.MethodGet, "/api/auth/ben", "", cerez, false); rec.Code != http.StatusOK {
+		t.Errorf("/api/auth/ben calismali, gelen %d", rec.Code)
+	}
+
+	// Parola degistirme acik olmali ve sonrasinda kisit kalkmali.
+	govde := `{"parola":"` + gecerliParola + `","yeni_parola":"` + yeniParola + `"}`
+	if rec := istek(t, h, http.MethodPost, "/api/auth/parola", govde, cerez, true); rec.Code != http.StatusOK {
+		t.Fatalf("parola degistirilemedi (%d)", rec.Code)
+	}
+	if rec := istek(t, h, http.MethodGet, "/api/veri", "", cerez, false); rec.Code != http.StatusOK {
+		t.Errorf("parola degistikten sonra erisim acilmali, gelen %d", rec.Code)
 	}
 }

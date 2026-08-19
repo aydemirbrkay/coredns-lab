@@ -442,3 +442,60 @@ func TestQNameAramasiJokerKarakterleriKacisliyor(t *testing.T) {
 		t.Errorf("%% duz metin olarak aranmali, bulunan: %+v", bulunan)
 	}
 }
+
+// Y8: rol ayrimi yalnizca YAZMA islemlerindeydi; izleyici tum cihazlarin
+// gecmisini okuyabiliyordu. Bir gozetim sisteminde asil hassas yetki
+// okumadir. OnlyIPs, sunucu tarafinda zorlanan bir kapsam kisiti.
+func TestOnlyIPsKapsamKisiti(t *testing.T) {
+	s := newTestStore(t)
+	simdi := time.Now()
+	if _, err := s.WriteBatch([]Event{
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "a.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.2", QName: "b.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.3", QName: "c.example.com", QType: "A", Rcode: "NOERROR"},
+	}); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	// Bos liste = kisit yok (mevcut davranis korunur).
+	hepsi, err := s.Query(QueryFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(hepsi) != 3 {
+		t.Fatalf("kisitsiz sorgu %d kayit dondu, 3 olmaliydi", len(hepsi))
+	}
+
+	// Kapsam verilince yalnizca o cihazlar gorunmeli.
+	kisitli, err := s.Query(QueryFilter{OnlyIPs: []string{"10.0.0.1", "10.0.0.3"}, Limit: 10})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(kisitli) != 2 {
+		t.Fatalf("kapsamli sorgu %d kayit dondu, 2 olmaliydi", len(kisitli))
+	}
+	for _, k := range kisitli {
+		if k.ClientIP == "10.0.0.2" {
+			t.Error("kapsam disindaki cihaz gorundu")
+		}
+	}
+
+	// Kapsam, ClientIP filtresiyle birlikte de gecerli olmali: kullanici
+	// kapsam disindaki bir cihazi elle isteyemez.
+	kacak, err := s.Query(QueryFilter{ClientIP: "10.0.0.2", OnlyIPs: []string{"10.0.0.1"}, Limit: 10})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(kacak) != 0 {
+		t.Errorf("kapsam disi cihaz elle istenince %d kayit dondu, 0 olmaliydi", len(kacak))
+	}
+
+	// Cihaz listesi de kapsamli olmali.
+	cihazlar, err := s.Devices(DeviceFilter{OnlyIPs: []string{"10.0.0.1"}})
+	if err != nil {
+		t.Fatalf("Devices: %v", err)
+	}
+	if len(cihazlar) != 1 || cihazlar[0].ClientIP != "10.0.0.1" {
+		t.Errorf("cihaz listesi kapsam disina cikti: %+v", cihazlar)
+	}
+}

@@ -22,11 +22,20 @@ func gercekMux(t *testing.T) (http.Handler, *auth.Store) {
 	}
 	t.Cleanup(func() { depo.Close() })
 
-	if _, err := depo.KullaniciEkle("yonetici1", "cok-guclu-parola-42", auth.RolYonetici); err != nil {
-		t.Fatalf("yonetici: %v", err)
-	}
-	if _, err := depo.KullaniciEkle("izleyici1", "cok-guclu-parola-42", auth.RolIzleyici); err != nil {
-		t.Fatalf("izleyici: %v", err)
+	// KullaniciEkle parola_degistirmeli bayragini aciyor (parolayi yonetici
+	// belirledi demek) ve o bayrak acikken kullanici panelin geri kalanini
+	// kullanamiyor. Yetki tablosunun konusu bu degil: parolasini degistirmis
+	// normal kullanicilar kuruyoruz.
+	for _, k := range []struct{ ad, rol string }{
+		{"yonetici1", auth.RolYonetici},
+		{"izleyici1", auth.RolIzleyici},
+	} {
+		if _, err := depo.KullaniciEkle(k.ad, "cok-guclu-parola-42", k.rol); err != nil {
+			t.Fatalf("%s: %v", k.ad, err)
+		}
+		if err := depo.ParolaDegistirmeBayraginiDusur(k.ad); err != nil {
+			t.Fatalf("%s bayrak: %v", k.ad, err)
+		}
 	}
 	return buildMux(auth.NewHandlers(depo)), depo
 }
@@ -178,5 +187,50 @@ func TestCihazAdresiDogrulaniyor(t *testing.T) {
 	}
 	if rec := muxIstek(h, "PUT", "/api/devices/192.168.1.5", `{"name":"telefon"}`, cerez, true); rec.Code != http.StatusOK {
 		t.Errorf("gecerli adres reddedildi: %d", rec.Code)
+	}
+}
+
+// Y8: izleyicinin okuma kapsami sunucu tarafinda daraltilabilmeli ve
+// kullanici "client" parametresiyle kapsam disina cikamamali.
+func TestIzleyiciKapsamiSunucudaZorlaniyor(t *testing.T) {
+	h, depo := gercekMux(t)
+
+	// Kapsam yokken cihaz listesi acik.
+	cerez := cerezAl(t, depo, "izleyici1")
+	if rec := muxIstek(h, "GET", "/api/devices", "", cerez, false); rec.Code != http.StatusOK {
+		t.Fatalf("kapsamsiz istek reddedildi: %d", rec.Code)
+	}
+
+	// Kapsam daraltiliyor.
+	liste, err := depo.Kullanicilar()
+	if err != nil {
+		t.Fatalf("Kullanicilar: %v", err)
+	}
+	var id int64
+	for _, u := range liste {
+		if u.Ad == "izleyici1" {
+			id = u.ID
+		}
+	}
+	if id == 0 {
+		t.Fatal("izleyici bulunamadi")
+	}
+	if err := depo.KullaniciKapsamiAyarla(id, []string{"10.9.9.9"}); err != nil {
+		t.Fatalf("kapsam: %v", err)
+	}
+
+	// Kapsam ANINDA etkili olmali (oturum yenilenmeden).
+	yeniCerez := cerezAl(t, depo, "izleyici1")
+	rec := muxIstek(h, "GET", "/api/queries?client=192.168.1.50", "", yeniCerez, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sorgu reddedildi: %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "192.168.1.50") {
+		t.Error("kullanici kapsam disindaki cihazi client parametresiyle gordu")
+	}
+
+	// Gecersiz adres reddedilmeli: sessizce bosa dusup kisiti kaldirmasin.
+	if err := depo.KullaniciKapsamiAyarla(id, []string{"bu-ip-degil"}); err == nil {
+		t.Error("gecersiz adres kabul edildi")
 	}
 }

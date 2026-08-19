@@ -61,6 +61,7 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 		// doldurur; kartlar ve grafik birlikte suzulur.
 		ClientIP:   r.URL.Query().Get("client"),
 		ExcludeIPs: haricTutulacaklar(r),
+		OnlyIPs:    kullaniciKapsami(r),
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -109,6 +110,7 @@ func handleQueries(w http.ResponseWriter, r *http.Request) {
 		QNameLike: q.Get("q"),
 		Limit:     limit,
 		Offset:    offset,
+		OnlyIPs:   kullaniciKapsami(r),
 	}
 
 	// Zaman araligi iki bicimde verilebilir:
@@ -188,6 +190,7 @@ func handleDevices(w http.ResponseWriter, r *http.Request) {
 	devs, err := store.Devices(storage.DeviceFilter{
 		Since:      since,
 		ExcludeIPs: haricTutulacaklar(r),
+		OnlyIPs:    kullaniciKapsami(r),
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -334,6 +337,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	// dolar ve KAYITLAR DUSMEYE baslar -- yani izleyici, kendisinin
 	// izlenmesini bozabilir.
 	kullanici, _ := auth.KullaniciCtx(r.Context())
+	kapsam := kullanici.GorebilecegiCihazlar
 	if !akisYeriAl(kullanici.ID) {
 		writeErr(w, http.StatusServiceUnavailable,
 			errors.New("bu hesap icin acik canli akis sayisi doldu"))
@@ -390,6 +394,11 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		case e, open := <-ch:
 			if !open {
 				return
+			}
+			// Canli akis da kapsamli: aksi halde kullanici goremeyecegi
+			// cihazlarin sorgularini SSE uzerinden izleyebilirdi.
+			if !kapsamdaMi(kapsam, e.ClientIP) {
+				continue
 			}
 			b, err := json.Marshal(newRow(e))
 			if err != nil {
@@ -465,6 +474,33 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, govde)
+}
+
+// kullaniciKapsami, istegi yapan kullanicinin gorebilecegi cihazlar.
+// Bos donerse kisit yok.
+//
+// Kapsam SUNUCU TARAFINDA uygulaniyor: istemcinin gonderdigi "client"
+// parametresiyle degil, oturumdaki kullanicinin kaydiyla belirleniyor.
+func kullaniciKapsami(r *http.Request) []string {
+	u, ok := auth.KullaniciCtx(r.Context())
+	if !ok {
+		return nil
+	}
+	return u.GorebilecegiCihazlar
+}
+
+// kapsamdaMi, adres kullanicinin gorebilecegi kumede mi. Bos kapsam =
+// kisit yok.
+func kapsamdaMi(kapsam []string, ip string) bool {
+	if len(kapsam) == 0 {
+		return true
+	}
+	for _, k := range kapsam {
+		if k == ip {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------- canli akis sayaclari
