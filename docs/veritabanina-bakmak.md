@@ -56,6 +56,49 @@ konumu değişir.
 
 ---
 
+## `v_sorgular` — ham tablo yerine bunu aç
+
+Görüntüleyicilerin arayüzüne tooltip ekleyemeyiz (üçüncü parti araçlar), bu
+yüzden açıklamalar **veritabanının içine** kondu. Şemada iki referans tablosu
+ve bir görünüm var:
+
+| Nesne | İçeriği |
+|---|---|
+| `ref_qtype` | 13 sorgu tipinin açıklaması |
+| `ref_rcode` | 11 sonuç kodunun açıklaması |
+| `v_sorgular` | `dns_queries` + açıklamalar, okunabilir başlıklarla |
+
+Herhangi bir SQLite aracında tablo listesinden `v_sorgular`'ı seç:
+
+```sql
+SELECT * FROM v_sorgular LIMIT 50;
+```
+
+Ham tablodan farkları:
+
+- **Başlıklar açık:** `ts` → *Zaman*, `qtype` → *Tip*, `rcode` → *Sonuç*
+- **Saat yerel:** `datetime(ts, 'localtime')` ile Türkiye saati. Ham tabloda
+  UTC görünmesi tasarım gereğidir (M8 korelasyonu), burada çevrilmiş hâli var
+- **Kısaltmanın yanında anlamı:** *Tip ne demek* ve *Sonuç ne demek*
+  sütunları. `HTTPS` satırında "Tip 65 - bağlantı öncesi yetenek sorgusu…"
+  yazar
+- **Boş cevabın sebebi yazılı:** *Cevap neden boş* sütunu, hangi durumun
+  normal hangisinin gerçek kayıp olduğunu söyler:
+
+| Durum | Sütunda görünen |
+|---|---|
+| `HTTPS` / `SVCB`, cevap boş | Normal - bu tip A/AAAA kaydı taşımaz |
+| `AAAA`, cevap boş | Normal - ismin IPv6 kaydı yok (NODATA) |
+| `SERVFAIL` | Üst sunucu cevap vermedi - **gerçek kayıp** |
+| `NXDOMAIN` | İsim yok, cevaplanacak bir şey de yok |
+
+Referans tabloları şema dosyasında tanımlı
+([storage/schema.sql](../storage/schema.sql)); veritabanı her açıldığında
+tazelenir, elle bakım gerekmez. Aynı metinler M3 panelindeki `?` ipuçlarını da
+besleyecek.
+
+---
+
 ## Hangi aracı ne zaman
 
 | Araç | Kurulum | Ne zaman |
