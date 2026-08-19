@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -38,7 +39,13 @@ const (
 // Oturum omru. Panel bir izleme araci, gun boyu acik kalmasi normal; ama
 // suresiz oturum da istemiyoruz.
 const (
-	OturumOmru        = 12 * time.Hour
+	OturumOmru = 12 * time.Hour
+
+	// OturumMutlakOmru, oturumun acilisindan itibaren gecerli kalabilecegi
+	// EN UZUN sure. Kayan pencere (her kullanimda +12 saat) tek basina
+	// birakildiginda oturum fiilen suresizdi: panel 15 saniyede bir kendini
+	// tazeledigi icin acik unutulmus bir sekme aylarca gecerli kalirdi.
+	OturumMutlakOmru  = 7 * 24 * time.Hour
 	OturumUzatmaEsigi = time.Hour // son kullanimdan bu kadar gecmisse tazele
 )
 
@@ -48,6 +55,7 @@ var (
 	ErrKullaniciYok   = errors.New("kullanici bulunamadi")
 	ErrOturumGecersiz = errors.New("oturum gecersiz veya suresi dolmus")
 	ErrRolGecersiz    = errors.New("rol 'yonetici' veya 'izleyici' olmali")
+	ErrKayitKapali    = errors.New("kayit kapali, yoneticiden hesap iste")
 )
 
 // User, panele giris yapabilen hesap.
@@ -158,6 +166,50 @@ func (s *Store) KullaniciEkle(ad, parola, rol string) (User, error) {
 
 	id, _ := res.LastInsertId()
 	return User{ID: id, Ad: ad, Rol: rol, Olusturuldu: simdi}, nil
+}
+
+// IlkYoneticiOlustur, YALNIZCA hesap tablosu bosken ilk yoneticiyi acar.
+//
+// Sayim ve ekleme tek SQL ifadesinde: onceki surumde KullaniciSayisi ile
+// KullaniciEkle arasinda kilit yoktu ve es zamanli iki kayit istegi IKI
+// yonetici olusturabiliyordu. Kosul INSERT'in kendi icinde degerlendigi
+// icin yaris penceresi kalmiyor.
+func (s *Store) IlkYoneticiOlustur(ad, parola string) (User, error) {
+	ad = strings.TrimSpace(ad)
+	if err := AdPolitikasi(ad); err != nil {
+		return User{}, err
+	}
+	if err := ParolaPolitikasi(ad, parola); err != nil {
+		return User{}, err
+	}
+
+	hash, err := ParolaHashle(parola)
+	if err != nil {
+		return User{}, err
+	}
+
+	simdi := time.Now()
+	res, err := s.db.Exec(`
+		INSERT INTO users (kullanici_adi, parola_hash, rol, olusturuldu)
+		SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM users) = 0`,
+		ad, hash, RolYonetici, simdi.UTC().Format(tsLayout))
+	if err != nil {
+		return User{}, fmt.Errorf("ilk yonetici olusturulamadi: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return User{}, err
+	}
+	if n == 0 {
+		return User{}, ErrKayitKapali
+	}
+
+	id, err := res.LastInsertId()
+	if err != nil {
+		return User{}, err
+	}
+	return User{ID: id, Ad: ad, Rol: RolYonetici, Olusturuldu: simdi}, nil
 }
 
 // Kullanicilar, tum hesaplari doner.
@@ -300,6 +352,19 @@ func (s *Store) Giris(ad, parola string) (User, string, error) {
 		return User{}, "", ErrKimlikGecersiz
 	}
 
+	// Kayit eski parametrelerle uretilmisse guncelle. Parolayi yalnizca
+	// burada duz metin olarak goruyoruz, tek firsat bu.
+	//
+	// Zamanlama savunmasi buna bagli: olmayan kullanici icin uretilen sahte
+	// hash guncel parametrelerle hesaplaniyor. Eski kayitlar guncellenmezse
+	// parametreler yukseltildiginde var olan hesap ile olmayan hesap farkli
+	// surelerde cevaplanir ve sizinti TERS yonde geri gelir.
+	if !hashGuncel(hash) {
+		if yeni, herr := ParolaHashle(parola); herr == nil {
+			_, _ = s.db.Exec("UPDATE users SET parola_hash = ? WHERE id = ?", yeni, u.ID)
+		}
+	}
+
 	token, err := s.OturumAc(u.ID)
 	if err != nil {
 		return User{}, "", err
@@ -346,13 +411,14 @@ func (s *Store) Oturum(token string) (User, error) {
 	ozet := TokenOzeti(token)
 
 	var (
-		u     User
-		biter string
+		u           User
+		biter       string
+		olusturuldu string
 	)
 	err := s.db.QueryRow(`
-		SELECT u.id, u.kullanici_adi, u.rol, s.biter
+		SELECT u.id, u.kullanici_adi, u.rol, s.biter, s.olusturuldu
 		FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = ?`, ozet).Scan(&u.ID, &u.Ad, &u.Rol, &biter)
+		WHERE s.token_hash = ?`, ozet).Scan(&u.ID, &u.Ad, &u.Rol, &biter, &olusturuldu)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrOturumGecersiz
@@ -361,19 +427,26 @@ func (s *Store) Oturum(token string) (User, error) {
 		return User{}, fmt.Errorf("oturum okunamadi: %w", err)
 	}
 
-	if time.Now().After(parseTS(biter)) {
+	// Iki ayri sinir: kayan pencere (biter) ve acilistan itibaren mutlak
+	// tavan. Ikisinden biri dolduysa oturum biter.
+	mutlakSon := parseTS(olusturuldu).Add(OturumMutlakOmru)
+	simdi := time.Now()
+	if simdi.After(parseTS(biter)) || simdi.After(mutlakSon) {
 		_, _ = s.db.Exec("DELETE FROM sessions WHERE token_hash = ?", ozet)
 		return User{}, ErrOturumGecersiz
 	}
 
 	// Kullanimda olan oturumun omru uzatilir; her istekte yazmamak icin
-	// yalnizca esik asildiginda.
-	simdi := time.Now()
+	// yalnizca esik asildiginda. Uzatma mutlak tavani asamaz.
+	yeniBiter := simdi.Add(OturumOmru)
+	if yeniBiter.After(mutlakSon) {
+		yeniBiter = mutlakSon
+	}
 	_, _ = s.db.Exec(`
 		UPDATE sessions SET son_kullanim = ?, biter = ?
 		WHERE token_hash = ? AND son_kullanim < ?`,
 		simdi.UTC().Format(tsLayout),
-		simdi.Add(OturumOmru).UTC().Format(tsLayout),
+		yeniBiter.UTC().Format(tsLayout),
 		ozet,
 		simdi.Add(-OturumUzatmaEsigi).UTC().Format(tsLayout))
 
@@ -471,7 +544,47 @@ const (
 //
 // Boylece ileride parametreler guclendirildiginde eski parolalar bozulmaz --
 // dogrulama her kaydin kendi parametrelerini okur.
+// Argon2 her cagrida 64 MiB ayirir. Es zamanlilik sinirsiz olsaydi 100
+// paralel istek ~6.4 GB anlik ayirma demek olurdu; panel CoreDNS ile AYNI
+// surecte calistigi icin surecin OOM olmasi DNS'i de oldururdu ve ag
+// internetsiz kalirdi. Yani en dusuk yetkili rol (izleyici) bile tasarimda
+// olmayan bir "agi dusurme" yetkisine sahip olurdu.
+//
+// Ust sinir 4 -> en fazla ~256 MiB. Kuyruga girenler bekler, reddedilmez;
+// normal kullanimda bu bekleme hissedilmez.
+const argonEszamanlilik = 4
+
+var (
+	argonSemafor = make(chan struct{}, argonEszamanlilik)
+	argonAktif   atomic.Int32
+	argonZirve   atomic.Int32
+)
+
+// argonGir, semafordan yer alir ve gorulen zirve es zamanliligi gunceller.
+func argonGir() {
+	argonSemafor <- struct{}{}
+	aktif := argonAktif.Add(1)
+	for {
+		zirve := argonZirve.Load()
+		if aktif <= zirve || argonZirve.CompareAndSwap(zirve, aktif) {
+			break
+		}
+	}
+}
+
+func argonCik() {
+	argonAktif.Add(-1)
+	<-argonSemafor
+}
+
+// ArgonZirve, sureç boyunca gorulen en yuksek es zamanli Argon2 sayisi.
+// Panelde saglik gostergesi olarak kullanilabilir.
+func ArgonZirve() int { return int(argonZirve.Load()) }
+
 func ParolaHashle(parola string) (string, error) {
+	argonGir()
+	defer argonCik()
+
 	tuz := make([]byte, tuzUzunluk)
 	if _, err := rand.Read(tuz); err != nil {
 		return "", fmt.Errorf("tuz uretilemedi: %w", err)
@@ -483,6 +596,13 @@ func ParolaHashle(parola string) (string, error) {
 		argon2.Version, argonBellek, argonGecis, argonParalel,
 		base64.RawStdEncoding.EncodeToString(tuz),
 		base64.RawStdEncoding.EncodeToString(hash)), nil
+}
+
+// hashGuncel, kaydin su anki Argon2 parametreleriyle uretilip
+// uretilmedigini soyler.
+func hashGuncel(kayit string) bool {
+	return strings.Contains(kayit,
+		fmt.Sprintf("$m=%d,t=%d,p=%d$", argonBellek, argonGecis, argonParalel))
 }
 
 // ParolaDogrula, parolayi kayitla karsilastirir.
@@ -517,7 +637,10 @@ func ParolaDogrula(kayit, parola string) bool {
 		return false
 	}
 
+	argonGir()
 	gelen := argon2.IDKey([]byte(parola), tuz, gecis, bellek, paralel, uint32(len(beklenen)))
+	argonCik()
+
 	return subtle.ConstantTimeCompare(gelen, beklenen) == 1
 }
 

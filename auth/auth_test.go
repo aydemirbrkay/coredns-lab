@@ -1,14 +1,20 @@
 package auth
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/argon2"
 )
 
 const gecerliParola = "cok-guclu-parola-42"
@@ -307,6 +313,11 @@ func istek(t *testing.T, h http.Handler, yontem, yol, govde string, cerez *http.
 		r = httptest.NewRequest(yontem, yol, strings.NewReader(govde))
 		r.Header.Set("Content-Type", "application/json")
 	}
+	// httptest varsayilan olarak Host=example.com ve RemoteAddr=192.0.2.1
+	// veriyor; ikisi de artik reddediliyor (DNS rebinding ve uzaktan
+	// kurulum savunmalari). Panel gercekte yerelden aciliyor.
+	r.Host = "127.0.0.1:8080"
+	r.RemoteAddr = "127.0.0.1:54321"
 	if csrf {
 		r.Header.Set(csrfBaslik, "1")
 	}
@@ -476,24 +487,23 @@ func TestDenetimKaydiGirisleriTutar(t *testing.T) {
 func TestKabaKuvvetKisiti(t *testing.T) {
 	k := yeniKisit(3, 10*time.Millisecond)
 
+	// Dene hem sayar hem kontrol eder; esige kadar sifir donmeli.
 	for i := 0; i < 3; i++ {
-		k.Basarisiz("1.2.3.4")
-		if bekle := k.Kontrol("1.2.3.4"); bekle > 0 {
+		if bekle := k.Dene("1.2.3.4"); bekle > 0 {
 			t.Fatalf("esik asilmadan bekleme uygulandi (%d. deneme)", i+1)
 		}
 	}
 
-	k.Basarisiz("1.2.3.4") // esik asildi
-	if k.Kontrol("1.2.3.4") <= 0 {
+	if k.Dene("1.2.3.4") <= 0 { // esik asildi
 		t.Error("esik asildiktan sonra bekleme uygulanmadi")
 	}
 	// Baska IP etkilenmemeli.
-	if k.Kontrol("5.6.7.8") > 0 {
+	if k.Dene("5.6.7.8") > 0 {
 		t.Error("baska IP de kisitlandi")
 	}
 	// Basarili giris sayaci sifirlamali.
 	k.Basarili("1.2.3.4")
-	if k.Kontrol("1.2.3.4") > 0 {
+	if k.Dene("1.2.3.4") > 0 {
 		t.Error("basarili giristen sonra kisit surdu")
 	}
 }
@@ -638,4 +648,340 @@ func TestParolaDegistirmeUcu(t *testing.T) {
 	if !bulundu {
 		t.Error("parola_degistir denetim kaydi yok")
 	}
+}
+
+// -------------------------------------------------- kaba kuvvet ve DoS
+
+// K2: Kontrol/Basarisiz ayriminda TOCTOU yarisi vardi -- sayac ancak Argon2
+// dondukten (~100 ms) SONRA artiyordu, o pencerede gelen paralel istekler
+// sayaci hep sifir goruyordu. Dene() sayimi ve kontrolu tek kilitte yapar.
+func TestKisitParalelDenemeleriDeSayar(t *testing.T) {
+	k := yeniKisit(5, 30*time.Second)
+
+	const paralel = 60
+	var serbest atomic.Int32
+	var wg sync.WaitGroup
+	basla := make(chan struct{})
+
+	for i := 0; i < paralel; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-basla // hepsi ayni anda girsin
+			if k.Dene("192.0.2.10") == 0 {
+				serbest.Add(1)
+			}
+		}()
+	}
+	close(basla)
+	wg.Wait()
+
+	// Esik 5: en fazla 5 deneme serbest gecmeli, kalani bloklanmali.
+	if n := serbest.Load(); n > 5 {
+		t.Errorf("paralel denemelerde %d tanesi serbest gecti, en fazla 5 olmaliydi", n)
+	}
+}
+
+func TestKisitBasariliOlunkaSifirlanir(t *testing.T) {
+	k := yeniKisit(5, 30*time.Second)
+	for i := 0; i < 4; i++ {
+		k.Dene("192.0.2.11")
+	}
+	k.Basarili("192.0.2.11")
+
+	// Sayac sifirlandigina gore yeniden esik kadar deneme hakki olmali.
+	for i := 0; i < 5; i++ {
+		if bekle := k.Dene("192.0.2.11"); bekle != 0 {
+			t.Fatalf("sifirlama sonrasi %d. deneme bloklandi (%v)", i+1, bekle)
+		}
+	}
+}
+
+// O14: IPv6'da /64 icinden adres degistirmek kisiti atlatiyordu.
+func TestKisitIPv6PrefixiTekAnahtarSayar(t *testing.T) {
+	k := yeniKisit(3, time.Minute)
+
+	// Ayni /64, farkli adresler.
+	adresler := []string{
+		"2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2::3",
+		"2001:db8:1:2::4", "2001:db8:1:2::5",
+	}
+	var serbest int
+	for _, a := range adresler {
+		if k.Dene(a) == 0 {
+			serbest++
+		}
+	}
+	if serbest > 3 {
+		t.Errorf("ayni /64 icinden %d deneme serbest gecti, en fazla 3 olmaliydi", serbest)
+	}
+
+	// Baska bir /64 etkilenmemeli.
+	if bekle := k.Dene("2001:db8:9:9::1"); bekle != 0 {
+		t.Errorf("farkli /64 bloklandi: %v", bekle)
+	}
+}
+
+// D2: temizle yalnizca Basarisiz'dan cagriliyordu; Dene de budamali ki
+// harita sinirsiz buyumesin.
+func TestKisitHaritasiSinirliKalir(t *testing.T) {
+	k := yeniKisit(5, 30*time.Second)
+	for i := 0; i < kisitEnFazlaKayit+500; i++ {
+		k.Dene(fmt.Sprintf("198.51.100.%d.%d", i/256, i%256))
+	}
+	k.mu.Lock()
+	n := len(k.kayitlar)
+	k.mu.Unlock()
+
+	if n > kisitEnFazlaKayit {
+		t.Errorf("harita %d kayda ciktı, ust sinir %d", n, kisitEnFazlaKayit)
+	}
+}
+
+// K3: her Argon2 dogrulamasi 64 MiB ayiriyor. Sinir olmadan 100 paralel
+// istek ~6.4 GB demekti; panel CoreDNS ile ayni surecte oldugu icin OOM
+// DNS'i de oldururdu.
+func TestArgon2EszamanliligiSinirli(t *testing.T) {
+	hash, err := ParolaHashle(gecerliParola)
+	if err != nil {
+		t.Fatalf("ParolaHashle: %v", err)
+	}
+	argonZirve.Store(0)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 24; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ParolaDogrula(hash, gecerliParola)
+		}()
+	}
+	wg.Wait()
+
+	if zirve := argonZirve.Load(); zirve > int32(argonEszamanlilik) {
+		t.Errorf("es zamanli Argon2 sayisi %d, ust sinir %d", zirve, argonEszamanlilik)
+	}
+	if argonZirve.Load() == 0 {
+		t.Error("zirve sayaci hic artmamis, olcum calismiyor")
+	}
+}
+
+// K1: parola degistirme ucunda hic kisit yoktu; calinmis bir oturumla
+// mevcut parola sinirsiz denenebiliyordu.
+func TestParolaDegistirmeKabaKuvveteKarsiKisitli(t *testing.T) {
+	s, h := testSunucu(t)
+	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+	rec := istek(t, h, http.MethodPost, "/api/auth/giris",
+		`{"kullanici_adi":"berkay","parola":"`+gecerliParola+`"}`, nil, true)
+	cerez := oturumCerezi(t, rec)
+
+	kotu := `{"parola":"kesinlikle-yanlis-parola","yeni_parola":"` + yeniParola + `"}`
+
+	var kisitlandi bool
+	for i := 0; i < 12; i++ {
+		rec := istek(t, h, http.MethodPost, "/api/auth/parola", kotu, cerez, true)
+		if rec.Code == http.StatusTooManyRequests {
+			kisitlandi = true
+			break
+		}
+	}
+	if !kisitlandi {
+		t.Error("12 yanlis denemeden sonra bile 429 gelmedi -- kisit yok")
+	}
+}
+
+// ------------------------------------------- oturum ve kurulum sertlestirme
+
+// O1: biter her kullanimda 12 saat ileri atiliyordu ve panel 15 saniyede bir
+// kendini tazeliyor -- acik unutulmus bir sekme oturumu SURESIZ ayakta
+// tutuyordu. Mutlak tavan bunu keser.
+func TestOturumMutlakOmurTavani(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+	token, err := s.OturumAc(u.ID)
+	if err != nil {
+		t.Fatalf("OturumAc: %v", err)
+	}
+
+	// Oturumu mutlak omrun otesinde acilmis gibi geriye al.
+	eski := time.Now().Add(-OturumMutlakOmru - time.Hour).UTC().Format(tsLayout)
+	if _, err := s.db.Exec(
+		"UPDATE sessions SET olusturuldu = ?, biter = ? WHERE token_hash = ?",
+		eski, time.Now().Add(OturumOmru).UTC().Format(tsLayout), TokenOzeti(token)); err != nil {
+		t.Fatalf("guncelleme: %v", err)
+	}
+
+	// biter hala gelecekte ama mutlak omur dolmus: reddedilmeli.
+	if _, err := s.Oturum(token); !errors.Is(err, ErrOturumGecersiz) {
+		t.Errorf("mutlak omru dolan oturum kabul edildi: %v", err)
+	}
+}
+
+func TestOturumUzatmasiMutlakTavaniAsmaz(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+	token, err := s.OturumAc(u.ID)
+	if err != nil {
+		t.Fatalf("OturumAc: %v", err)
+	}
+
+	// Mutlak omrun bitmesine 1 saat kalmis bir oturum.
+	olusturuldu := time.Now().Add(-OturumMutlakOmru + time.Hour)
+	if _, err := s.db.Exec(
+		"UPDATE sessions SET olusturuldu = ?, son_kullanim = ? WHERE token_hash = ?",
+		olusturuldu.UTC().Format(tsLayout),
+		time.Now().Add(-24*time.Hour).UTC().Format(tsLayout),
+		TokenOzeti(token)); err != nil {
+		t.Fatalf("guncelleme: %v", err)
+	}
+
+	if _, err := s.Oturum(token); err != nil {
+		t.Fatalf("gecerli oturum reddedildi: %v", err)
+	}
+
+	var biter string
+	if err := s.db.QueryRow("SELECT biter FROM sessions WHERE token_hash = ?",
+		TokenOzeti(token)).Scan(&biter); err != nil {
+		t.Fatalf("biter okunamadi: %v", err)
+	}
+	// 12 saat degil, kalan 1 saat kadar uzatilmis olmali.
+	if parseTS(biter).After(olusturuldu.Add(OturumMutlakOmru).Add(time.Minute)) {
+		t.Errorf("biter mutlak tavani asti: %s", biter)
+	}
+}
+
+// O4: kotu niyetli bir site kendi alan adini 127.0.0.1'e cozdurup panele
+// ayni-koken olarak istek atabilirdi (DNS rebinding). IP olmayan Host
+// degerleri reddediliyor -- rebinding bir ALAN ADI gerektirir.
+func TestDNSRebindingReddedilir(t *testing.T) {
+	_, h := testSunucu(t)
+
+	r := httptest.NewRequest(http.MethodGet, "/api/auth/durum", nil)
+	r.Host = "kotu-site.example.com"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+
+	if rec.Code != http.StatusMisdirectedRequest {
+		t.Errorf("alan adi Host icin 421 bekleniyordu, gelen %d", rec.Code)
+	}
+
+	// IP ve localhost gecmeli.
+	for _, host := range []string{"127.0.0.1:8080", "192.168.1.5:8080", "localhost:8080"} {
+		r := httptest.NewRequest(http.MethodGet, "/api/auth/durum", nil)
+		r.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code == http.StatusMisdirectedRequest {
+			t.Errorf("%q reddedildi, kabul edilmeliydi", host)
+		}
+	}
+}
+
+// Y10: kurulum ucu oturumsuz erisilebilir. auth.db silinir/tasinirsa panel
+// sessizce kurulum moduna doner ve panele ulasan ilk kisi yonetici olur.
+func TestKurulumYalnizcaYerelden(t *testing.T) {
+	_, h := testSunucu(t)
+
+	r := httptest.NewRequest(http.MethodPost, "/api/auth/kayit",
+		strings.NewReader(`{"kullanici_adi":"saldirgan","parola":"`+gecerliParola+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set(csrfBaslik, "1")
+	r.Host = "192.168.1.5:8080"
+	r.RemoteAddr = "192.168.1.99:51234" // uzaktan
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("uzaktan kurulum icin 403 bekleniyordu, gelen %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// D1: kullanici sayimi ile ekleme arasinda kilit yoktu; es zamanli iki
+// istek iki yonetici olusturabilirdi.
+func TestIlkYoneticiYalnizcaBirKezOlusur(t *testing.T) {
+	s := yeniStore(t)
+
+	const paralel = 8
+	var basarili atomic.Int32
+	var wg sync.WaitGroup
+	basla := make(chan struct{})
+
+	for i := 0; i < paralel; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			<-basla
+			if _, err := s.IlkYoneticiOlustur(fmt.Sprintf("kullanici%d", n), gecerliParola); err == nil {
+				basarili.Add(1)
+			}
+		}(i)
+	}
+	close(basla)
+	wg.Wait()
+
+	if n := basarili.Load(); n != 1 {
+		t.Errorf("%d hesap olustu, yalnizca 1 olmaliydi", n)
+	}
+	sayi, err := s.KullaniciSayisi()
+	if err != nil {
+		t.Fatalf("KullaniciSayisi: %v", err)
+	}
+	if sayi != 1 {
+		t.Errorf("veritabaninda %d kullanici var, 1 olmaliydi", sayi)
+	}
+}
+
+// D4: sahte hash sabit parametrelerle uretiliyor. Parametreler ileride
+// guclendirilirse eski kayitlar eski, sahte hash yeni parametreyle
+// dogrulanir ve zamanlama farki TERS yonde geri gelir. Girişte tembel
+// rehash tum kayitlari guncel parametreye tasir.
+func TestGirisEskiParametreliHashiTazeler(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+
+	// Zayif parametreli bir kayit yaz (eski surumden kalmis gibi).
+	zayif := zayifHashUret(t, gecerliParola)
+	if _, err := s.db.Exec("UPDATE users SET parola_hash = ? WHERE id = ?", zayif, u.ID); err != nil {
+		t.Fatalf("guncelleme: %v", err)
+	}
+
+	if _, _, err := s.Giris("berkay", gecerliParola); err != nil {
+		t.Fatalf("eski parametreli hash ile giris yapilamadi: %v", err)
+	}
+
+	var yeniHash string
+	if err := s.db.QueryRow("SELECT parola_hash FROM users WHERE id = ?", u.ID).Scan(&yeniHash); err != nil {
+		t.Fatalf("hash okunamadi: %v", err)
+	}
+	if yeniHash == zayif {
+		t.Error("hash tazelenmemis, eski parametrelerde kalmis")
+	}
+	if !strings.Contains(yeniHash, fmt.Sprintf("m=%d,t=%d,p=%d", argonBellek, argonGecis, argonParalel)) {
+		t.Errorf("hash guncel parametrelerde degil: %q", yeniHash)
+	}
+	// Tazelendikten sonra da giris calismali.
+	if _, _, err := s.Giris("berkay", gecerliParola); err != nil {
+		t.Errorf("tazeleme sonrasi giris bozuldu: %v", err)
+	}
+}
+
+func zayifHashUret(t *testing.T, parola string) string {
+	t.Helper()
+	tuz := []byte("0123456789abcdef")
+	h := argon2.IDKey([]byte(parola), tuz, 1, 8*1024, 1, argonUzunluk)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version, 8*1024, 1, 1,
+		base64.RawStdEncoding.EncodeToString(tuz),
+		base64.RawStdEncoding.EncodeToString(h))
 }

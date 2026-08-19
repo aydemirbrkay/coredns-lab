@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,6 +82,15 @@ var serbestYollar = map[string]bool{
 // sonraki islemlerini izleyebilir.
 func (h *Handlers) Koru(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// DNS rebinding savunmasi CSRF'ten once: rebinding basarili olursa
+		// istek AYNI KOKEN sayilir ve asagidaki CSRF katmani da devre disi
+		// kalir, cunku tarayici on kontrol yapmaz.
+		if !hostGecerli(r.Host) {
+			jsonYaz(w, http.StatusMisdirectedRequest,
+				map[string]string{"error": "beklenmeyen Host basligi"})
+			return
+		}
+
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if r.Header.Get(csrfBaslik) == "" {
 				jsonYaz(w, http.StatusForbidden,
@@ -107,6 +117,39 @@ func (h *Handlers) Koru(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), kullaniciAnahtari{}, u)))
 	})
+}
+
+// hostGecerli, DNS rebinding'e karsi Host basligini dogrular.
+//
+// Kotu niyetli bir site kendi alan adini 127.0.0.1'e cozdurup panele
+// AYNI KOKEN olarak istek atabilir. O durumda ne SameSite ne de ozel
+// baslik savunmasi devreye girer -- tarayici on kontrol (preflight)
+// yapmaz, cunku istek kendi kokenine gidiyor gorunur.
+//
+// Rebinding bir ALAN ADI gerektirir: saldirganin sahibi oldugu ad, DNS
+// cevabiyla loopback'e yonlendirilir. Bu yuzden IP literalleri ve
+// "localhost" serbest, baska her ad reddediliyor. Panel hangi adrese
+// baglanirsa baglansin (127.0.0.1 ya da LAN IP'si) calismaya devam eder.
+func hostGecerli(host string) bool {
+	if host == "" {
+		return false
+	}
+	ad := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		ad = h
+	}
+	ad = strings.Trim(ad, "[]")
+	if strings.EqualFold(ad, "localhost") {
+		return true
+	}
+	_, err := netip.ParseAddr(ad)
+	return err == nil
+}
+
+// yerelIstek, istegin sunucunun kendisinden gelip gelmedigini soyler.
+func yerelIstek(r *http.Request) bool {
+	adres, err := netip.ParseAddr(istemciIP(r))
+	return err == nil && adres.IsLoopback()
 }
 
 // YoneticiGerekir, yalnizca yonetici rolune izin verir. Koru'dan SONRA
@@ -144,14 +187,13 @@ func (h *Handlers) durum(w http.ResponseWriter, r *http.Request) {
 // Sonrasinda kapanir: bir DNS izleme panelinde serbest kayit, panele
 // ulasabilen herkesin tum gezinme gecmisini gorebilmesi demek olurdu.
 func (h *Handlers) kayit(w http.ResponseWriter, r *http.Request) {
-	n, err := h.store.KullaniciSayisi()
-	if err != nil {
-		jsonHata(w, http.StatusInternalServerError, err)
-		return
-	}
-	if n > 0 {
-		jsonYaz(w, http.StatusForbidden,
-			map[string]string{"error": "kayit kapali, yoneticiden hesap iste"})
+	// Kurulum penceresi YALNIZCA yerelden acik. auth.db silinir, tasinir
+	// ya da yeni bir makineye kopyalanmazsa panel sessizce kurulum moduna
+	// doner; o anda panele ulasabilen ilk kisi kendini yonetici yapip tum
+	// DNS gecmisini devralabilirdi.
+	if !yerelIstek(r) {
+		jsonYaz(w, http.StatusForbidden, map[string]string{
+			"error": "ilk kurulum yalnizca sunucunun kendisinden yapilabilir"})
 		return
 	}
 
@@ -161,7 +203,13 @@ func (h *Handlers) kayit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, err := h.store.KullaniciEkle(g.Ad, g.Parola, RolYonetici)
+	// Sayim ve ekleme tek SQL ifadesinde; es zamanli iki istek iki yonetici
+	// olusturamaz.
+	u, err := h.store.IlkYoneticiOlustur(g.Ad, g.Parola)
+	if errors.Is(err, ErrKayitKapali) {
+		jsonYaz(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		jsonHata(w, http.StatusBadRequest, err)
 		return
@@ -186,7 +234,9 @@ func (h *Handlers) giris(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := istemciIP(r)
-	if bekle := girisKisiti.Kontrol(ip); bekle > 0 {
+	// Deneme Argon2'den ONCE sayiliyor; sonra saysaydik paralel istekler
+	// sayaci sifir gorup esigi atlardi.
+	if bekle := girisKisiti.Dene(ip); bekle > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(bekle.Seconds())+1))
 		jsonYaz(w, http.StatusTooManyRequests, map[string]string{
 			"error": "cok fazla basarisiz deneme, " + bekle.Round(time.Second).String() + " sonra tekrar dene",
@@ -196,7 +246,6 @@ func (h *Handlers) giris(w http.ResponseWriter, r *http.Request) {
 
 	u, token, err := h.store.Giris(g.Ad, g.Parola)
 	if err != nil {
-		girisKisiti.Basarisiz(ip)
 		h.store.Denetle(g.Ad, "giris", "basarisiz", ip)
 		// Sebep ayrintisi VERILMEZ: "kullanici yok" ile "parola yanlis"
 		// ayrimi hangi hesaplarin var oldugunu ele verir.
@@ -242,6 +291,18 @@ func (h *Handlers) parola(w http.ResponseWriter, r *http.Request) {
 
 	ip := istemciIP(r)
 
+	// Mevcut parola burada da denenebiliyor, yani bu uc de bir kaba kuvvet
+	// yuzeyi. Kullanici basina kisitliyoruz.
+	kisitAnahtar := "kullanici:" + strconv.FormatInt(u.ID, 10)
+	if bekle := parolaKisiti.Dene(kisitAnahtar); bekle > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(bekle.Seconds())+1))
+		h.store.Denetle(u.Ad, "parola_degistir", "kisitlandi: cok fazla deneme", ip)
+		jsonYaz(w, http.StatusTooManyRequests, map[string]string{
+			"error": "cok fazla basarisiz deneme, " + bekle.Round(time.Second).String() + " sonra tekrar dene",
+		})
+		return
+	}
+
 	// Kendi oturumumuz korunuyor, digerleri kapatiliyor.
 	err = h.store.ParolaDegistir(u.ID, g.Parola, g.YeniParola, cerezOku(r))
 	switch {
@@ -260,6 +321,7 @@ func (h *Handlers) parola(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	parolaKisiti.Basarili(kisitAnahtar)
 	h.store.Denetle(u.Ad, "parola_degistir", "diger oturumlar kapatildi", ip)
 	jsonYaz(w, http.StatusOK, map[string]bool{"tamam": true})
 }
@@ -347,6 +409,16 @@ func (h *Handlers) denetim(w http.ResponseWriter, r *http.Request) {
 // kullanicinin hesabini bilerek kilitleyip hizmet disi birakmasina izin
 // verirdi. Gecikme yalnizca saldirganin kendi IP'sini yavaslatir.
 var girisKisiti = yeniKisit(5, 30*time.Second)
+
+// parolaKisiti, parola degistirme denemelerini KULLANICI basina sinirlar.
+//
+// IP degil kullanici anahtarlaniyor: bu uca ancak oturumu olan biri
+// erisebiliyor, yani kimlik zaten belli. Calinmis bir oturumla farkli
+// IP'lerden denemek de kisiti atlatmasin.
+var parolaKisiti = yeniKisit(5, 30*time.Second)
+
+// kisitEnFazlaKayit, kisit haritasinin ust siniri.
+const kisitEnFazlaKayit = 4096
 
 // ---------------------------------------------------------------- yardimci
 
@@ -445,32 +517,34 @@ func yeniKisit(esik int, temel time.Duration) *kisit {
 	}
 }
 
-// Kontrol, bu IP'nin ne kadar beklemesi gerektigini doner. Sifir ise serbest.
-func (k *kisit) Kontrol(ip string) time.Duration {
+// Dene, bir denemeyi KAYDEDER ve gerekiyorsa beklenmesi gereken sureyi
+// doner. Sifir ise deneme serbest.
+//
+// Sayim ve kontrol TEK kilitte yapiliyor. Onceki surumde Kontrol ve
+// Basarisiz ayri cagrilardi; sayac ancak Argon2 dondukten (~100 ms) SONRA
+// artiyordu ve o pencerede paralel gelen denemelerin hepsi sayaci sifir
+// gorup esigi tamamen atliyordu. Denemeleri seri degil paralel gonderen
+// bir betik icin kisit fiilen yoktu.
+func (k *kisit) Dene(ip string) time.Duration {
+	anahtar := kisitAnahtari(ip)
+
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.temizle()
 
-	kayit, varmi := k.kayitlar[ip]
+	kayit, varmi := k.kayitlar[anahtar]
 	if !varmi {
-		return 0
+		if len(k.kayitlar) >= kisitEnFazlaKayit {
+			k.enEskileriAt()
+		}
+		kayit = &kisitKaydi{}
+		k.kayitlar[anahtar] = kayit
 	}
+
 	if kalan := time.Until(kayit.acilir); kalan > 0 {
 		return kalan
 	}
-	return 0
-}
 
-func (k *kisit) Basarisiz(ip string) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-
-	k.temizle()
-
-	kayit, varmi := k.kayitlar[ip]
-	if !varmi {
-		kayit = &kisitKaydi{}
-		k.kayitlar[ip] = kayit
-	}
 	kayit.basarisiz++
 	kayit.sonDeneme = time.Now()
 
@@ -480,14 +554,60 @@ func (k *kisit) Basarisiz(ip string) {
 			bekleme = k.enFazla
 		}
 		kayit.acilir = time.Now().Add(bekleme)
+		return bekleme
 	}
+	return 0
 }
 
 // Basarili, sayaci sifirlar: dogru parolayi bilen kullanici cezalandirilmaz.
 func (k *kisit) Basarili(ip string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	delete(k.kayitlar, ip)
+	delete(k.kayitlar, kisitAnahtari(ip))
+}
+
+// kisitAnahtari, IP'yi kisit anahtarina cevirir.
+//
+// IPv6'da tam adres DEGIL /64 prefixi kullaniliyor: saglayicilar tek
+// aboneye en az bir /64 verir, yani ayni kisi her denemede o blok icinden
+// yeni bir adresle gelebilir. Tam adres anahtarlansaydi kisit IPv6
+// uzerinden hic devreye girmezdi.
+func kisitAnahtari(ip string) string {
+	adres, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip // ayristirilamayan degeri oldugu gibi anahtarla
+	}
+	if adres.Is6() && !adres.Is4In6() {
+		if p, err := adres.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return adres.String()
+}
+
+// enEskileriAt, harita tavana dayandiginda en eski %10'u atar.
+//
+// Ust sinir olmasaydi cok sayida farkli kaynak adresi (ozellikle IPv6)
+// haritayi sinirsiz buyutebilirdi. temizle() zaten once calistigi icin
+// suresi dolmus kayitlar bu noktaya gelmez.
+func (k *kisit) enEskileriAt() {
+	atilacak := len(k.kayitlar) / 10
+	if atilacak < 1 {
+		atilacak = 1
+	}
+	for i := 0; i < atilacak; i++ {
+		var enEski string
+		var enEskiZaman time.Time
+		for anahtar, kayit := range k.kayitlar {
+			if enEski == "" || kayit.sonDeneme.Before(enEskiZaman) {
+				enEski, enEskiZaman = anahtar, kayit.sonDeneme
+			}
+		}
+		if enEski == "" {
+			return
+		}
+		delete(k.kayitlar, enEski)
+	}
 }
 
 // temizle, uzun suredir dokunulmamis kayitlari atar. Kilit zaten tutuluyor.
