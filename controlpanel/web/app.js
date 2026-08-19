@@ -46,7 +46,11 @@ async function getir(yol) {
   return cevap.json();
 }
 
-const pencere = () => $('range').value;
+// Iki sekmenin zaman penceresi AYRIDIR: Panel kendi grafiginin yanindaki
+// seciciyi, Kayitlar kendi filtre cubugundakini kullanir. Boylece bir sekmede
+// yapilan degisiklik digerinin gorunumunu bozmaz.
+const pencere = () => $('range').value;        // Panel sekmesi
+const kayitPencere = () => $('f-range').value; // Kayitlar sekmesi
 const secilenCihaz = () => $('cihaz').value;
 
 // Panel sorgularinin ortak parametreleri: pencere + cihaz suzgeci.
@@ -322,11 +326,7 @@ async function yukleKayitlar() {
   if ($('f-q').value.trim()) p.set('q', $('f-q').value.trim());
   if ($('f-decision').value) p.set('decision', $('f-decision').value);
 
-  // Serbest tarih araligi verilmisse ust bardaki hazir pencereyi ezer.
-  const bas = $('f-since').value, bit = $('f-until').value;
-  if (bas) p.set('since', bas);
-  if (bit) p.set('until', bit);
-  if (!bas && !bit) p.set('range', pencere());
+  p.set('range', kayitPencere());
   p.set('limit', limit);
   p.set('offset', sayfa * limit);
 
@@ -439,13 +439,41 @@ function olaylariBagla() {
     if (dugme) cihazaOdaklan(dugme.dataset.ip);
   });
   $('f-limit').addEventListener('change', () => { sayfa = 0; yukleKayitlar().catch((e) => hata(e.message)); });
+  $('f-range').addEventListener('change', () => { sayfa = 0; yukleKayitlar().catch((e) => hata(e.message)); });
+
+  // "En cok sorulan alan adlari" listesini elle tazele. Otomatik yenileme
+  // 15 saniyede bir zaten calisiyor; bu dugme beklemeden gormek icin.
+  $('td-yenile').addEventListener('click', async (e) => {
+    const dugme = e.currentTarget;
+    dugme.disabled = true;
+    dugme.textContent = 'Yenileniyor…';
+    try {
+      await yukleOzet();
+      hata(null);
+    } catch (err) {
+      hata(err.message);
+    } finally {
+      dugme.disabled = false;
+      dugme.textContent = 'Yenile';
+    }
+  });
+
+  // Aktif cihaz kartina tiklayinca alttaki cihaz listesine kaydir.
+  const kartaBas = () => {
+    $('cihazlar-bolum').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('cihazlar-bolum').classList.add('vurgu');
+    setTimeout(() => $('cihazlar-bolum').classList.remove('vurgu'), 1200);
+  };
+  $('kart-aktif').addEventListener('click', kartaBas);
+  $('kart-aktif').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); kartaBas(); }
+  });
 
   $('f-sifirla').addEventListener('click', () => {
     $('f-client').value = '';
     $('f-q').value = '';
     $('f-decision').value = '';
-    $('f-since').value = '';
-    $('f-until').value = '';
+    $('f-range').value = '24h';
     sayfa = 0;
     yukleKayitlar().catch((e) => hata(e.message));
   });

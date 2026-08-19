@@ -348,3 +348,17 @@ button.ghost:hover { color: var(--text); }
 
 /* Serbest metin cihaz kutusu: hem IP hem isim kabul eder. */
 #f-client { min-width: 210px; }
+
+/* Panel basliklarindaki arac grubu (kova bilgisi + pencere secici). */
+.head-araclar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+/* Aktif cihaz karti tiklanabilir: alttaki cihaz listesine goturur. */
+.card.tiklanir { cursor: pointer; transition: border-color 0.15s, transform 0.15s; }
+.card.tiklanir:hover { border-color: var(--accent); transform: translateY(-1px); }
+.card.tiklanir:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Karttan gelindiginde cihaz bolumu kisa sure vurgulanir. */
+.vurgu { animation: vurgula 1.2s ease-out; }
+@keyframes vurgula {
+  from { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+}
