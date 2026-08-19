@@ -1,0 +1,48 @@
+name: CI
+
+# Amac: cgo'suz derlemenin bozulmadigini ve testlerin gectigini her
+# degisiklikte dogrulamak.
+#
+# Neden gerekli: gelistirme makinesinde gcc kurulu oldugu icin, yanlislikla
+# cgo gerektiren bir bagimlilik eklenirse orada SESSIZCE derlenir ama temiz
+# bir Windows'ta bozulur. CGO_ENABLED=0 ile derlemek bunu hemen yakalar.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  dogrula:
+    # Proje Windows'ta gelistiriliyor ve calisiyor; CI de orada kosmali.
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Bicimlendirme
+        shell: bash
+        run: |
+          bicimsiz=$(gofmt -l .)
+          if [ -n "$bicimsiz" ]; then
+            echo "gofmt uygulanmamis dosyalar:"
+            echo "$bicimsiz"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: cgo'suz derleme
+        env:
+          CGO_ENABLED: 0
+        run: go build ./...
+
+      - name: Testler (yaris dedektoru ile)
+        run: go test -race -count=1 ./...

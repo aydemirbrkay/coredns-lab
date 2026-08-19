@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -146,6 +147,12 @@ func bucketFor(window time.Duration) time.Duration {
 
 type Store struct {
 	db *sql.DB
+
+	// Toplu yazimda kullanilan hazirlanmis ifade. Tembel uretiliyor ve
+	// Store omru boyunca korunuyor.
+	stmtOnce sync.Once
+	stmt     *sql.Stmt
+	stmtErr  error
 }
 
 // Open, veritabanini acar ve semayi uygular.
@@ -210,6 +217,17 @@ func withPragmas(dsn string) string {
 // ihtiyaca ozel dar bir metot eklenmeli (ornegin InsertSNIBatch).
 func (s *Store) DB() *sql.DB { return s.db }
 
+// insertStmt, toplu yazim icin hazirlanmis ifadeyi doner (tembel, tek kez).
+func (s *Store) insertStmt() (*sql.Stmt, error) {
+	s.stmtOnce.Do(func() {
+		s.stmt, s.stmtErr = s.db.Prepare(insertSQL)
+	})
+	if s.stmtErr != nil {
+		return nil, fmt.Errorf("insert hazirlanamadi: %w", s.stmtErr)
+	}
+	return s.stmt, nil
+}
+
 // likeKacis, LIKE kalibinda joker anlami tasiyan karakterleri kacislar.
 func likeKacis(v string) string {
 	r := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
@@ -265,6 +283,9 @@ func (s *Store) CihazGecmisiniSil(clientIP string) (int64, error) {
 }
 
 func (s *Store) Close() error {
+	if s.stmt != nil {
+		_ = s.stmt.Close()
+	}
 	if s == nil || s.db == nil {
 		return nil
 	}
@@ -319,10 +340,14 @@ func (s *Store) writeTx(events []Event) error {
 	}
 	defer tx.Rollback() // Commit basariliysa etkisiz.
 
-	stmt, err := tx.Prepare(insertSQL)
+	// Hazirlanmis ifade Store omru boyunca bir kez uretiliyor; onceden her
+	// batch'te (saniyede ~2 kez) yeniden hazirlaniyordu. tx.Stmt onu bu
+	// transaction'a baglar.
+	hazir, err := s.insertStmt()
 	if err != nil {
-		return fmt.Errorf("insert hazirlanamadi: %w", err)
+		return err
 	}
+	stmt := tx.Stmt(hazir)
 	defer stmt.Close()
 
 	for _, e := range events {

@@ -63,6 +63,10 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	// sonuc mesajin kendisinde.
 	if rec.msg != nil {
 		rcode = rec.msg.Rcode
+	} else if rec.hamYazildi {
+		// Cevap ham bayt olarak yazilmis: rcode ve cevaplar bu kayitta
+		// eksik. Sessizce yanlis veri yazmak yerine durumu bildiriyoruz.
+		log.Warningf("cevap ham yazildi, kayit eksik olabilir: %s", st.Name())
 	}
 
 	qname := strings.TrimSuffix(st.Name(), ".")
@@ -97,9 +101,26 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 type recorder struct {
 	dns.ResponseWriter
 	msg *dns.Msg
+
+	// hamYazildi, cevabin WriteMsg yerine ham Write ile gonderildigini
+	// isaretler. Bkz. Write.
+	hamYazildi bool
 }
 
 func (rc *recorder) WriteMsg(m *dns.Msg) error {
 	rc.msg = m
 	return rc.ResponseWriter.WriteMsg(m)
+}
+
+// Write, cevabi ham bayt olarak yazan eklentileri yakalar.
+//
+// Mevcut zincirde (forward + cache + template + errors) hicbiri bu yolu
+// kullanmiyor. Ama M4'te eklenecek bir engelleme/yonlendirme eklentisi ham
+// yazarsa WriteMsg hic cagrilmaz, rc.msg nil kalir ve kayitlar SESSIZCE
+// eksik olurdu -- cevap ve gercek rcode goruntuye girmezdi. Baytlari
+// ayristirmayi denemiyoruz (maliyetli ve kirilgan), yalnizca durumu
+// isaretliyoruz ki eksiklik gorunur olsun.
+func (rc *recorder) Write(b []byte) (int, error) {
+	rc.hamYazildi = true
+	return rc.ResponseWriter.Write(b)
 }
