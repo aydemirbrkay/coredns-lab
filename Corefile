@@ -1,5 +1,10 @@
 .:53 {
-    bind 0.0.0.0
+    # Joker (0.0.0.0) yerine adres adres baglaniyoruz. Sebep: Windows'ta ICS
+    # (SharedAccess) servisi de 0.0.0.0:53'u tutabiliyor ve iki joker soket
+    # varken paketin hangisine dusecegi garanti degil -- telefon cevap alir
+    # ama log bos kalir. Belirli adrese bagli soket, jokerden onceliklidir.
+    # Wi-Fi adresi degisirse CoreDNS aciliste sesli sekilde hata verir.
+    bind 10.38.0.13 127.0.0.1
 
     querylog {
         dsn     querylog.db

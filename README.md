@@ -59,8 +59,12 @@ go run ./tools/dbcheck -db test.db
 
 ## Faz 0'dan sonra doğrulama sırası
 
-1. **Port 53 boş mu:** `netstat -ano -p UDP | findstr ":53 "` → çıktı boş olmalı
-2. `coredns.exe -conf Corefile` çalıştır
+1. **Port 53:** `netstat -ano -p UDP | findstr /C:":53 "` → ideal olarak boş.
+   Windows'ta ICS (`SharedAccess`) servisi `0.0.0.0:53`'ü tutuyorsa servisi
+   durdurmak **gerekmiyor**: `bind` ile joker yerine PC'nin kendi adresine
+   bağlan, belirli adrese bağlı soket jokerden öncelikli olduğu için paketler
+   bize düşer. (`findstr` boşluğu ayrı arama terimi sayar, `/C:` şart.)
+2. `coredns.exe -conf Corefile` çalıştır → `.:53 on <PC-IP>` satırını gör
 3. Yeni terminalde: `nslookup instagram.com 127.0.0.1` → IP dönmeli
 4. CoreDNS penceresinde `[INFO] plugin/querylog: ...` satırı akmalı
 5. Telefondan bir site aç → satırlar telefonun IP'siyle akmalı (M1 bitti kriteri)
@@ -79,7 +83,7 @@ SELECT * FROM dns_queries ORDER BY ts DESC LIMIT 20;
 
 ```
 .:53 {
-    bind 0.0.0.0
+    bind <PC-Wi-Fi-IP> 127.0.0.1   # joker degil: ICS ile cakismayi onler
 
     querylog {
         dsn     querylog.db   # veritabanı dosyası
@@ -167,6 +171,7 @@ Kapsanan davranışlar:
 |---|---|
 | `go run ./tools/dnsprobe -server 127.0.0.1:53 <alan-adi>` | Port belirterek sorgu atar; `-n`/`-c` ile yük testi ve gecikme özeti |
 | `go run ./tools/dbcheck -db querylog.db` | Veritabanını komut satırından okur (DB Browser alternatifi) |
+| `go run ./tools/dbcheck -checkpoint` | WAL'ı ana dosyaya işler — harici görüntüleyicilerle bakmadan önce çalıştır (bkz. [docs/veritabanina-bakmak.md](docs/veritabanina-bakmak.md)) |
 
 Ölçülen (127.0.0.1:15353, 8 eşzamanlı, 300 sorgu):
 `602 sorgu/sn, ortanca 12.7 ms, p95 15.3 ms, 0 kayıt düşürüldü` —
