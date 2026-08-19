@@ -33,6 +33,39 @@
     # uzerinde acik gider.
     controlpanel 127.0.0.1:8080
 
-    forward . 1.1.1.1 8.8.8.8
+    # Firefox'un DoH kanaryasi. Bu ada olumlu cevap donerse TRR'si acik
+    # Firefox kendi sifreli cozumleyicisine gecer ve o cihazin TUM gezinmesi
+    # kayitlardan kaybolur -- panelde hicbir hata gorunmeden. Bir izleme
+    # sisteminin en sinsi basarisizlik kipi bu. NXDOMAIN "bu agda DoH
+    # kullanma" demektir.
+    template ANY ANY use-application-dns.net {
+        rcode NXDOMAIN
+    }
+
+    # Onbellek. Iki isi birden yapiyor:
+    #   - Gecikme: ayni ad ikinci kez sorulunca ust akisa hic gidilmez
+    #     (olcum: 200 ms -> 0.5 ms).
+    #   - Dayaniklilik: ust akis gecici olarak erisilemezse TTL suresince
+    #     cevap vermeye devam eder.
+    #
+    # Kayitlari BOZMAZ: main.go querylog'u cache'ten ONCE zincire koyuyor,
+    # bu yuzden onbellekten karsilanan sorgular da kaydediliyor. Dogrulandi.
+    cache 300
+
+    # Ust akisa TLS ile gidiliyor (DoT, 853 portu).
+    #
+    # Sebep: aksi halde sistem aile mahremiyetini korumak icin kayit tutarken
+    # ayni sorgulari ACIK METIN olarak ISS'e ve yol uzerindeki herkese
+    # sizdiriyordu. Ayrica cevaplar dogrulanmadigi icin yerel bir saldirgan
+    # cevabi tahrif ederse kayit da sahte cevabi "gercek" diye yazardi.
+    #
+    # 853 portunu engelleyen bir agda (bazi kurumsal aglar, bazi hotspot'lar)
+    # cozumleme durur. O durumda gecici olarak duz DNS'e don:
+    #     forward . 1.1.1.1 8.8.8.8
+    forward . tls://1.1.1.1 tls://1.0.0.1 {
+        tls_servername cloudflare-dns.com
+        health_check 5s
+    }
+
     errors
 }
