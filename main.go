@@ -40,10 +40,24 @@ var ourPlugins = map[string][]string{
 
 func init() {
 	out := make([]string, 0, len(dnsserver.Directives)+2)
+	var bulundu bool
 	for _, d := range dnsserver.Directives {
+		if _, varmi := ourPlugins[d]; varmi {
+			bulundu = true
+		}
 		out = append(out, ourPlugins[d]...)
 		out = append(out, d)
 	}
+
+	// Bagli oldugumuz direktif upstream'de yeniden adlandirilir veya
+	// kaldirilirsa eklentilerimiz listeye HIC girmez; Corefile o zaman
+	// "unknown directive 'querylog'" ile reddedilir ve CoreDNS baslamaz.
+	// Hata mesaji gercek sebebe isaret etmedigi icin burada acikca soyluyoruz.
+	if !bulundu {
+		panic("coredns-lab: dnsserver.Directives icinde beklenen direktif yok " +
+			"(CoreDNS surumu degismis olabilir); ourPlugins anahtarlarini guncelle")
+	}
+
 	dnsserver.Directives = out
 }
 

@@ -53,7 +53,7 @@ func TestWriteBatchRoundTrip(t *testing.T) {
 		Decision:  "allow",
 		LatencyMS: 42.5,
 	}
-	if err := s.WriteBatch([]Event{in}); err != nil {
+	if _, err := s.WriteBatch([]Event{in}); err != nil {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
@@ -84,7 +84,7 @@ func TestWriteBatchRoundTrip(t *testing.T) {
 
 func TestWriteBatchEmptyIsNoop(t *testing.T) {
 	s := newTestStore(t)
-	if err := s.WriteBatch(nil); err != nil {
+	if _, err := s.WriteBatch(nil); err != nil {
 		t.Fatalf("bos batch hata verdi: %v", err)
 	}
 }
@@ -98,7 +98,7 @@ func TestQueryFilters(t *testing.T) {
 		{TS: base.Add(time.Minute), ClientIP: "192.168.1.50", QName: "instagram.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
 		{TS: base.Add(2 * time.Minute), ClientIP: "192.168.1.10", QName: "github.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
 	}
-	if err := s.WriteBatch(events); err != nil {
+	if _, err := s.WriteBatch(events); err != nil {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
@@ -149,7 +149,7 @@ func TestStatsAndDevices(t *testing.T) {
 		// Pencerenin disinda kalmali.
 		{TS: now.Add(-48 * time.Hour), ClientIP: "192.168.1.99", QName: "eski.com", Decision: "allow"},
 	}
-	if err := s.WriteBatch(events); err != nil {
+	if _, err := s.WriteBatch(events); err != nil {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
@@ -236,7 +236,7 @@ func TestStatsAktifCihazVeCihazFiltresi(t *testing.T) {
 		// AKTIF sayilmamali. Onceki surumdeki hata tam olarak buydu.
 		{TS: now.Add(-2 * time.Hour), ClientIP: "192.168.1.99", QName: "eski.com", Decision: "allow"},
 	}
-	if err := s.WriteBatch(events); err != nil {
+	if _, err := s.WriteBatch(events); err != nil {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
@@ -287,5 +287,75 @@ func TestBucketForPencereyeGoreSecer(t *testing.T) {
 		if got := bucketFor(c.pencere); got != c.istenen {
 			t.Errorf("bucketFor(%v) = %v, %v bekleniyordu", c.pencere, got, c.istenen)
 		}
+	}
+}
+
+// O8: toplu yazim hata alinca defer tx.Rollback() tum batch'i geri aliyordu
+// ve sink 256 kaydin hepsini kayip sayiyordu. Kalici bir sebep (sema
+// uyusmazligi, disk dolu) varsa akis hic kendini toparlamiyordu. Artik
+// toplu yazim basarisiz olursa kayitlar tek tek yaziliyor.
+func TestWriteBatchTekHataliKayitYuzundenHepsiniKaybetmez(t *testing.T) {
+	s := newTestStore(t)
+
+	// Tek bir kaydi reddeden tetikleyici: gercek hayattaki bozuk kaydin
+	// yerine gecer.
+	if _, err := s.DB().Exec(`
+		CREATE TRIGGER test_reddet BEFORE INSERT ON dns_queries
+		WHEN NEW.qname = 'reddet.example.com'
+		BEGIN SELECT RAISE(ABORT, 'test amacli red'); END;`); err != nil {
+		t.Fatalf("tetikleyici: %v", err)
+	}
+
+	simdi := time.Now()
+	events := []Event{
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "iyi1.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.2", QName: "reddet.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.3", QName: "iyi2.example.com", QType: "A", Rcode: "NOERROR"},
+	}
+
+	yazilan, err := s.WriteBatch(events)
+	if err == nil {
+		t.Error("hatali kayit icin hata beklenirdi")
+	}
+	if yazilan != 2 {
+		t.Errorf("2 saglam kayit yazilmaliydi, yazilan: %d", yazilan)
+	}
+
+	kayitlar, err := s.Query(QueryFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(kayitlar) != 2 {
+		t.Errorf("veritabaninda %d kayit var, 2 olmaliydi", len(kayitlar))
+	}
+}
+
+func TestWriteBatchSaglamBatchiToplcaYazar(t *testing.T) {
+	s := newTestStore(t)
+	simdi := time.Now()
+	events := []Event{
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "a.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.2", QName: "b.example.com", QType: "A", Rcode: "NOERROR"},
+	}
+	yazilan, err := s.WriteBatch(events)
+	if err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+	if yazilan != 2 {
+		t.Errorf("yazilan %d, 2 olmaliydi", yazilan)
+	}
+}
+
+// D10: auth.db foreign_keys'i aciyordu ama querylog.db acmiyordu. Bugun
+// semada FK yok, ama M4/M5'te profil ve kural tablolari FK ile gelirse
+// kisitlar SESSIZCE uygulanmaz ve yetim satirlar olusur.
+func TestQuerylogVeritabaniForeignKeysAcik(t *testing.T) {
+	s := newTestStore(t)
+	var acik int
+	if err := s.DB().QueryRow("PRAGMA foreign_keys").Scan(&acik); err != nil {
+		t.Fatalf("pragma okunamadi: %v", err)
+	}
+	if acik != 1 {
+		t.Error("foreign_keys kapali")
 	}
 }

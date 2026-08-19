@@ -85,11 +85,21 @@ type Store struct {
 func Open(dsn string) (*Store, error) {
 	// foreign_keys ON: kullanici silindiginde oturumlari da silinsin.
 	// SQLite'ta bu pragma varsayilan olarak KAPALIDIR ve baglanti bazlidir.
-	full := dsn + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)" +
+	//
+	// Pragma listesi TEK yerde duruyor ve yalnizca ayrac degisiyor. Onceki
+	// surumde dsn zaten '?' iceriyorsa yalnizca foreign_keys ekleniyordu ve
+	// journal_mode ile busy_timeout SESSIZCE dusuyordu: journal_mode=delete
+	// + busy_timeout=0, yani es zamanli panel istekleri aninda SQLITE_BUSY
+	// aliyordu. Corefile'daki auth_dsn ayariyla tetiklenebiliyordu.
+	const pragmalar = "_pragma=journal_mode(WAL)" +
+		"&_pragma=busy_timeout(5000)" +
 		"&_pragma=foreign_keys(1)"
+
+	ayrac := "?"
 	if strings.Contains(dsn, "?") {
-		full = dsn + "&_pragma=foreign_keys(1)"
+		ayrac = "&"
 	}
+	full := dsn + ayrac + pragmalar
 
 	db, err := sql.Open("sqlite", full)
 	if err != nil {

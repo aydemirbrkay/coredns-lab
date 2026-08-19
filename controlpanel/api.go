@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
@@ -211,14 +212,12 @@ func handleSetDeviceName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if denetle != nil {
-		u, _ := auth.KullaniciCtx(r.Context())
-		ad := strings.TrimSpace(govde.Name)
-		if ad == "" {
-			ad = "(ad kaldirildi)"
-		}
-		denetle(u.Ad, "cihaz_adi", ip+" -> "+ad, istemciIP(r))
+	u, _ := auth.KullaniciCtx(r.Context())
+	ad := strings.TrimSpace(govde.Name)
+	if ad == "" {
+		ad = "(ad kaldirildi)"
 	}
+	denetle(u.Ad, "cihaz_adi", ip+" -> "+ad, istemciIP(r))
 
 	writeJSON(w, map[string]string{
 		"client_ip": ip,
@@ -226,9 +225,26 @@ func handleSetDeviceName(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// denetle, denetim kaydina yazan fonksiyon. setup asamasinda auth deposuna
-// baglanir; nil kalirsa (testlerde) sessizce atlanir.
-var denetle func(kullanici, eylem, detay, ip string)
+// DenetimYazici, denetim kaydina yazan fonksiyonun tipi.
+type DenetimYazici func(kullanici, eylem, detay, ip string)
+
+// denetimYazici, setup asamasinda auth deposuna baglanir; baglanmadiysa
+// (testlerde) yazma sessizce atlanir.
+//
+// atomic.Pointer: setup reload goroutine'inden YAZIYOR, HTTP handler'lari
+// ayri goroutine'lerden OKUYOR. Duz bir fonksiyon degiskeninde bu klasik
+// bir veri yarisiydi; reload sirasinda ucusta bir istek varsa yarim
+// okunmus fonksiyon degeri handler'da panige yol acabilirdi.
+var denetimYazici atomic.Pointer[DenetimYazici]
+
+// DenetimYaziciAyarla, denetim kaydi hedefini baglar.
+func DenetimYaziciAyarla(f DenetimYazici) { denetimYazici.Store(&f) }
+
+func denetle(kullanici, eylem, detay, ip string) {
+	if f := denetimYazici.Load(); f != nil {
+		(*f)(kullanici, eylem, detay, ip)
+	}
+}
 
 func istemciIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

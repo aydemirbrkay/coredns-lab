@@ -985,3 +985,40 @@ func zayifHashUret(t *testing.T, parola string) string {
 		base64.RawStdEncoding.EncodeToString(tuz),
 		base64.RawStdEncoding.EncodeToString(h))
 }
+
+// Y3: dsn icinde '?' varsa WAL ve busy_timeout pragma'lari SESSIZCE
+// dusuyordu; geriye yalnizca foreign_keys kaliyordu. Sonucu:
+// journal_mode=delete + busy_timeout=0, yani es zamanli panel istekleri
+// aninda SQLITE_BUSY aliyordu.
+func TestAuthDSNPragmalariSoruIsaretineRagmenUygulanir(t *testing.T) {
+	yol := filepath.Join(t.TempDir(), "auth.db") + "?_pragma=cache_size(-2000)"
+	s, err := Open(yol)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	var mode string
+	if err := s.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
+		t.Fatalf("journal_mode: %v", err)
+	}
+	if !strings.EqualFold(mode, "wal") {
+		t.Errorf("journal_mode = %q, wal olmaliydi", mode)
+	}
+
+	var timeout int
+	if err := s.db.QueryRow("PRAGMA busy_timeout").Scan(&timeout); err != nil {
+		t.Fatalf("busy_timeout: %v", err)
+	}
+	if timeout == 0 {
+		t.Error("busy_timeout 0, es zamanli istekler aninda SQLITE_BUSY alir")
+	}
+
+	var fk int
+	if err := s.db.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatalf("foreign_keys: %v", err)
+	}
+	if fk != 1 {
+		t.Error("foreign_keys kapali, oturum CASCADE'i calismaz")
+	}
+}

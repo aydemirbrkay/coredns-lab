@@ -123,3 +123,35 @@ func TestNilSinkIsSafe(t *testing.T) {
 	s.Start()
 	s.Close()
 }
+
+// K5: Go'da bir goroutine'deki kurtarilmamis panik TUM sureci oldurur.
+// CoreDNS'in kendi recover'i yalnizca ServeDNS cagri yiginini korur, ayri
+// goroutine'leri korumaz -- yani sink'teki bir panik evin DNS'ini
+// dusururdu.
+func TestGuvenliCalistirPanigiYutar(t *testing.T) {
+	paniklendi := guvenliCalistir("test", func() {
+		panic("kasitli panik")
+	})
+	if !paniklendi {
+		t.Error("panik bildirilmedi")
+	}
+
+	// Panik yutuldugu icin buraya ulasabiliyoruz; ulasamasaydik surec
+	// coktan olmustu.
+	if p := guvenliCalistir("test", func() {}); p {
+		t.Error("paniklemeyen fonksiyon icin panik bildirildi")
+	}
+}
+
+// K4: veritabani acilamazsa querylog artik plugin.Error dondurmuyor, sink
+// nil kaliyor. Nil sink uzerindeki her cagri guvenli olmali, yoksa DNS
+// yolunda panik olur.
+func TestNilSinkGuvenli(t *testing.T) {
+	var s *Sink
+	s.Start()
+	s.Push(storage.Event{QName: "ornek.com"})
+	s.Close()
+	if w, d, f := s.Stats(); w != 0 || d != 0 || f != 0 {
+		t.Errorf("nil sink sayaclari sifir olmaliydi: %d %d %d", w, d, f)
+	}
+}

@@ -186,9 +186,14 @@ func Open(dsn string) (*Store, error) {
 
 // withPragmas, DSN'e modernc surucusunun anladigi pragma parametrelerini ekler.
 func withPragmas(dsn string) string {
+	// foreign_keys: bugun semada FK kisiti yok, ama M4/M5'te profil ve kural
+	// tablolari FK ile gelecek. Simdi acmak bedava; sonra acmak once veri
+	// temizligi gerektirir, cunku kisitlar o ana kadar SESSIZCE uygulanmamis
+	// olur ve yetim satirlar birikir.
 	const pragmas = "_pragma=journal_mode(WAL)" +
 		"&_pragma=busy_timeout(5000)" +
-		"&_pragma=synchronous(NORMAL)"
+		"&_pragma=synchronous(NORMAL)" +
+		"&_pragma=foreign_keys(1)"
 
 	if strings.Contains(dsn, "?") {
 		return dsn + "&" + pragmas
@@ -216,11 +221,38 @@ const insertSQL = `INSERT INTO dns_queries
 // Tek tek INSERT yerine toplu yazmanin sebebi: SQLite her transaction sonunda
 // diske fsync eder. 256 kaydi tek transaction'da yazmak, 256 ayri
 // transaction'dan iki-uc kat hizlidir.
-func (s *Store) WriteBatch(events []Event) error {
+// Donen deger, DISKE YAZILAN kayit sayisi. Toplu yazim basarisiz olursa
+// kayitlar tek tek denenir: onceki surumde tek bir bozuk kayit defer
+// tx.Rollback() ile tum batch'i geri aliyordu ve cagiran 256 kaydin
+// hepsini kayip sayiyordu. Kalici bir sebep (sema uyusmazligi, disk dolu)
+// varsa akis hic kendini toparlamiyordu.
+func (s *Store) WriteBatch(events []Event) (int, error) {
 	if len(events) == 0 {
-		return nil
+		return 0, nil
 	}
 
+	if err := s.writeTx(events); err == nil {
+		return len(events), nil
+	} else {
+		// Toplu yazim dustu: saglam kayitlari kurtar.
+		var yazilan int
+		for _, e := range events {
+			if s.writeTx([]Event{e}) == nil {
+				yazilan++
+			}
+		}
+		if yazilan == len(events) {
+			// Toplu yazim gecici bir sebeple dusmus (ornegin kilit), tek
+			// tek hepsi gecti.
+			return yazilan, nil
+		}
+		return yazilan, fmt.Errorf("%d/%d kayit yazilamadi: %w",
+			len(events)-yazilan, len(events), err)
+	}
+}
+
+// writeTx, verilen kayitlari tek transaction'da yazar.
+func (s *Store) writeTx(events []Event) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("transaction acilamadi: %w", err)

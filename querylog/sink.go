@@ -1,6 +1,7 @@
 package querylog
 
 import (
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,7 +31,7 @@ type Sink struct {
 	stop     chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
-	started  bool
+	started  atomic.Bool
 }
 
 // NewSink, yazici tamponunu kurar. Start cagrilmadan yazma baslamaz.
@@ -47,10 +48,13 @@ func NewSink(store *storage.Store, bus *state.EventBus, buffer, batchSize int, f
 }
 
 func (s *Sink) Start() {
-	if s == nil || s.started {
+	// atomic: Start OnStartup'tan, Close OnShutdown'dan cagriliyor ve
+	// bunlar farkli goroutine'ler. Duz bool'da Close yaris kazanip
+	// started=false gorurse drenaj YAPMADAN doner ve tamponda bekleyen
+	// binlerce kayit sessizce kaybolur.
+	if s == nil || !s.started.CompareAndSwap(false, true) {
 		return
 	}
-	s.started = true
 	go s.run()
 }
 
@@ -68,20 +72,55 @@ func (s *Sink) Push(e storage.Event) {
 
 // Close, kalan kayitlari yazip arka plan goroutine'ini durdurur.
 func (s *Sink) Close() {
-	if s == nil || !s.started {
+	if s == nil || !s.started.Load() {
 		return
 	}
 	s.stopOnce.Do(func() { close(s.stop) })
 	<-s.done
 }
 
-// Stats, tanilama sayaclari. M3'te panelde gosterilebilir.
+// Stats, tanilama sayaclari.
+//
+// nil alici guvenli: veritabani acilamadiysa sink hic olusturulmuyor
+// (bkz. setup.go) ama panel saglik ucundan yine sorulabilir.
 func (s *Sink) Stats() (written, dropped, failed uint64) {
+	if s == nil {
+		return 0, 0, 0
+	}
 	return s.written.Load(), s.dropped.Load(), s.failed.Load()
+}
+
+// guvenliCalistir, f'yi calistirir ve paniklerse sureci oldurmek yerine
+// loglar. Donen deger: panik olustu mu.
+//
+// Neden gerekli: Go'da bir goroutine'deki kurtarilmamis panik TUM sureci
+// oldurur. CoreDNS'in kendi recover'i yalnizca Server.ServeDNS cagri
+// yigininda calisir, ayri goroutine'leri KORUMAZ. Yani sink'te (bozuk DB
+// sayfasi, disk hatasi, surucu kusuru) olusacak bir panik evin DNS'ini
+// tamamen dusururdu: kayit tutma hatasi internet kesintisine donusurdu.
+func guvenliCalistir(ad string, f func()) (paniklendi bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			paniklendi = true
+			log.Errorf("%s paniklendi, kurtarildi: %v", ad, r)
+			log.Errorf("yigin izi: %s", debug.Stack())
+		}
+	}()
+	f()
+	return false
 }
 
 func (s *Sink) run() {
 	defer close(s.done)
+
+	// Panik olursa DNS'i dusurmek yerine yazmayi durduruyoruz. Sorgular
+	// cozulmeye devam eder, yalnizca kayit tutulmaz -- dogru oncelik.
+	if guvenliCalistir("querylog yazici", s.dongu) {
+		log.Errorf("kayit tutma durduruldu; DNS calismaya devam ediyor")
+	}
+}
+
+func (s *Sink) dongu() {
 
 	batch := make([]storage.Event, 0, s.batchSize)
 	ticker := time.NewTicker(s.flush)
@@ -138,11 +177,15 @@ func (s *Sink) writeBatch(batch []storage.Event) []storage.Event {
 		return batch[:0]
 	}
 
-	if err := s.store.WriteBatch(batch); err != nil {
-		s.failed.Add(uint64(len(batch)))
-		log.Errorf("toplu yazma basarisiz (%d kayit): %v", len(batch), err)
-	} else {
-		s.written.Add(uint64(len(batch)))
+	// WriteBatch toplu yazim dustugunde kayitlari tek tek deniyor ve
+	// GERCEKTEN yazilani donuyor; artik tek bozuk kayit yuzunden 256'sini
+	// birden kayip saymiyoruz.
+	yazilan, err := s.store.WriteBatch(batch)
+	s.written.Add(uint64(yazilan))
+	if err != nil {
+		s.failed.Add(uint64(len(batch) - yazilan))
+		log.Errorf("yazma hatasi (%d/%d kayit kayboldu): %v",
+			len(batch)-yazilan, len(batch), err)
 	}
 	return batch[:0]
 }

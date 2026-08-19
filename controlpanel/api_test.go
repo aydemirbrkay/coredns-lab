@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 func ornekKayitlar(t *testing.T) {
 	t.Helper()
 	now := time.Now()
-	err := state.Store().WriteBatch([]storage.Event{
+	_, err := state.Store().WriteBatch([]storage.Event{
 		{TS: now.Add(-2 * time.Minute), ClientIP: "192.168.1.50", QName: "instagram.com",
 			QType: "A", Rcode: "NOERROR", Answers: []string{"1.2.3.4"}, Decision: "allow", LatencyMS: 12},
 		{TS: now.Add(-1 * time.Minute), ClientIP: "192.168.1.50", QName: "instagram.com",

@@ -43,23 +43,50 @@ func setup(c *caddy.Controller) error {
 
 	// Paylasilan durumu kur. Birden fazla eklenti cagirsa da sync.Once
 	// sayesinde tek veritabani baglantisi acilir.
+	// Hata DONDURULMUYOR: plugin.Error dondurursek CoreDNS HIC BASLAMAZ ve
+	// evin tamami DNS'siz kalir. Oysa querylog yardimci bir ozellik --
+	// kayit tutamamak internet kesintisine donusmemeli. Sebep sirandan
+	// olabilir: dosya kilitli, disk dolu, .exe salt-okunur klasorde.
+	// Panel ayni durumda zaten dogrusunu yapiyor (controlpanel/setup.go).
 	if err := state.Init(cfg.dsn); err != nil {
-		return plugin.Error("querylog", err)
+		log.Errorf("kayit veritabani acilamadi (%s): %v", cfg.dsn, err)
+		log.Errorf("DNS calismaya devam ediyor, kayit TUTULMAYACAK")
 	}
 
-	sink := NewSink(state.Store(), state.Bus(), cfg.buffer, cfg.batch, cfg.flush)
+	// state hazir degilse sink nil kalir; Sink metotlari nil alicida guvenli.
+	var sink *Sink
+	if state.Ready() {
+		sink = NewSink(state.Store(), state.Bus(), cfg.buffer, cfg.batch, cfg.flush)
+	}
 
 	c.OnStartup(func() error {
+		if sink == nil {
+			return nil
+		}
 		sink.Start()
+		// Gercekten acilan dosyayi yaziyoruz: reload'da Corefile'daki dsn
+		// degistirilse bile ilk acilan dosya kullanilmaya devam eder ve
+		// onceki surumde log yeni adi yazip yanlis bilgi veriyordu.
+		acilan := state.KurulanDSN()
+		if acilan != cfg.dsn {
+			log.Warningf("dsn %q olarak ayarli ama veritabani %q ile acik; "+
+				"degisiklik icin CoreDNS'i yeniden baslat", cfg.dsn, acilan)
+		}
 		log.Infof("kayit acik: dsn=%s buffer=%d batch=%d flush=%s",
-			cfg.dsn, cfg.buffer, cfg.batch, cfg.flush)
+			acilan, cfg.buffer, cfg.batch, cfg.flush)
 		return nil
 	})
 
-	// Kalan kayitlari diske dok. Veritabanini KAPATMIYORUZ: CoreDNS yeniden
-	// yuklendiginde (SIGUSR1 / dosya degisikligi) ayni baglanti kullanilacak.
+	// Kalan kayitlari diske dok, sonra WAL'i isleyip baglantiyi kapat.
+	//
+	// Sira onemli: once drenaj, sonra checkpoint. state.Close() onceki
+	// surumde uretimde hic cagrilmiyordu ve -wal dosyasi megabaytlarca
+	// sisiyordu.
 	c.OnShutdown(func() error {
 		sink.Close()
+		if err := state.Close(); err != nil {
+			log.Errorf("veritabani kapatilamadi: %v", err)
+		}
 		return nil
 	})
 

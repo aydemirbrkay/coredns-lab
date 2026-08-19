@@ -8,47 +8,101 @@
 package state
 
 import (
+	"log"
 	"sync"
 
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
 var (
-	once    sync.Once
-	initErr error
-	store   *storage.Store
-	bus     *EventBus
+	mu         sync.RWMutex
+	store      *storage.Store
+	bus        *EventBus
+	kurulanDSN string
 )
 
 // Init, paylasilan durumu bir kez kurar. Birden fazla eklenti setup'i
-// cagirabilir; sync.Once sayesinde yalnizca ilki is yapar.
+// cagirabilir; yalnizca ilk BASARILI cagri is yapar.
+//
+// sync.Once KULLANILMIYOR: Once, basarisiz denemeyi de "yapildi" sayar ve
+// hatayi kalici olarak onbellekler. Veritabani gecici bir sebeple (dosya
+// kilitli, disk dolu) acilamadiysa reload ile duzeltme sansi kalmazdi.
 func Init(dsn string) error {
-	once.Do(func() {
-		store, initErr = storage.Open(dsn)
-		if initErr != nil {
-			return
-		}
-		bus = NewEventBus()
-	})
-	return initErr
+	mu.Lock()
+	defer mu.Unlock()
+
+	if store != nil {
+		return nil // zaten kurulu
+	}
+
+	s, err := storage.Open(dsn)
+	if err != nil {
+		return err // yeniden denenebilir
+	}
+	store, bus, kurulanDSN = s, NewEventBus(), dsn
+	return nil
 }
 
 // Store, paylasilan SQLite katmanini doner. Init cagrilmadiysa nil.
-func Store() *storage.Store { return store }
+func Store() *storage.Store {
+	mu.RLock()
+	defer mu.RUnlock()
+	return store
+}
 
 // Bus, olay yayin hattini doner. Init cagrilmadiysa nil.
-func Bus() *EventBus { return bus }
+func Bus() *EventBus {
+	mu.RLock()
+	defer mu.RUnlock()
+	return bus
+}
 
 // Ready, Init'in basariyla tamamlanip tamamlanmadigini soyler.
-func Ready() bool { return store != nil && bus != nil }
+func Ready() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return store != nil && bus != nil
+}
 
-// Close, kapanista veritabanini kapatir.
+// KurulanDSN, veritabaninin GERCEKTEN hangi dosyayla acildigini doner.
+//
+// Reload'da Corefile'daki dsn degistirilse bile ilk acilan dosya
+// kullanilmaya devam eder. Cagiranlar bunu kendi ayarlariyla karsilastirip
+// uyarabilsin diye disari veriliyor -- onceki surumde log yeni dsn'i
+// yaziyordu ama yazma eski dosyaya gidiyordu.
+func KurulanDSN() string {
+	mu.RLock()
+	defer mu.RUnlock()
+	return kurulanDSN
+}
+
+// Close, kapanista WAL'i ana dosyaya isleyip veritabanini kapatir.
+//
+// Onceki surumde bu fonksiyon URETIMDE HIC CAGRILMIYORDU (yalnizca bir
+// testte): baglanti kapanmiyor, WAL hic checkpoint edilmiyordu. Sonucu
+// megabaytlarca sisen -wal dosyasi ve ham okuyan harici araclarda eksik
+// gorunen veriydi.
 func Close() error {
+	mu.Lock()
+	defer mu.Unlock()
+
 	if bus != nil {
 		bus.Close()
+		bus = nil
 	}
-	if store != nil {
-		return store.Close()
+	if store == nil {
+		return nil
 	}
-	return nil
+
+	// TRUNCATE kipi WAL'i ana dosyaya isler ve -wal dosyasini sifirlar.
+	// Hata kritik degil: kapanisi engellememeli.
+	var busy, walSayfa, tasinan int
+	if err := store.DB().QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").
+		Scan(&busy, &walSayfa, &tasinan); err != nil {
+		log.Printf("wal checkpoint yapilamadi: %v", err)
+	}
+
+	err := store.Close()
+	store, kurulanDSN = nil, ""
+	return err
 }

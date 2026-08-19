@@ -92,6 +92,14 @@ func setup(c *caddy.Controller) error {
 	if err := state.Init(cfg.dsn); err != nil {
 		return plugin.Error("controlpanel", err)
 	}
+	// Bu bloktaki dsn ayari pratikte olu: main.go querylog'u once yukluyor,
+	// yani veritabanini her zaman o aciyor. Sessizce yok saymak yerine
+	// uyariyoruz.
+	if acilan := state.KurulanDSN(); acilan != cfg.dsn {
+		log.Warningf("controlpanel dsn %q olarak ayarli ama veritabani %q "+
+			"ile acik; querylog once yuklendigi icin onun ayari gecerli",
+			cfg.dsn, acilan)
+	}
 
 	authStore, err := auth.Open(cfg.authDSN)
 	if err != nil {
@@ -105,7 +113,7 @@ func setup(c *caddy.Controller) error {
 	// Cihaz adi degisikligi de denetim kaydina dussun. Fonksiyon olarak
 	// baglaniyoruz ki controlpanel paketi auth deposunu tasimak zorunda
 	// kalmasin; tek ihtiyaci olan sey bu cagri.
-	denetle = authStore.Denetle
+	DenetimYaziciAyarla(authStore.Denetle)
 
 	srv := &http.Server{
 		Handler: buildMux(kimlik),
