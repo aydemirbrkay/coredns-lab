@@ -17,6 +17,11 @@
         console on
     }
 
+    # Panel DNS zincirine girmez, yalnizca bir HTTP sunucusu baslatir.
+    # Varsayilan olarak sadece bu makineden erisilebilir: panelde henuz
+    # kimlik dogrulamasi yok, aga acmak tum DNS gecmisini herkese acmak olur.
+    controlpanel 127.0.0.1:8080
+
     forward . 1.1.1.1 8.8.8.8
     errors
 }

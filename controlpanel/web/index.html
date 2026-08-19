@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coredns-lab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="dot"></span>
+    <h1>coredns-lab</h1>
+  </div>
+  <div class="topbar-right">
+    <label class="range">
+      Cihaz
+      <select id="cihaz"><option value="">tüm cihazlar</option></select>
+    </label>
+    <label class="range">
+      Pencere
+      <select id="range">
+        <option value="1h">Son 1 saat</option>
+        <option value="6h">Son 6 saat</option>
+        <option value="24h" selected>Son 24 saat</option>
+        <option value="168h">Son 7 gün</option>
+      </select>
+    </label>
+    <span id="conn" class="conn" data-state="baglaniyor">bağlanıyor…</span>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button class="tab is-active" data-tab="panel" role="tab">Panel</button>
+  <button class="tab" data-tab="kayitlar" role="tab">Kayıtlar</button>
+</nav>
+
+<div id="hata" class="hata" hidden></div>
+
+<!-- ------------------------------------------------------ PANEL -->
+<main id="tab-panel" class="tabpane">
+
+  <section class="cards" aria-label="Özet metrikler">
+    <article class="card">
+      <span class="card-label">Sorgu</span>
+      <span class="card-value" id="m-total">–</span>
+      <span class="card-note" id="m-range">son 24 saat</span>
+    </article>
+    <article class="card">
+      <span class="card-label">Engellenen</span>
+      <span class="card-value" id="m-blocked">–</span>
+      <span class="card-note">karar = block</span>
+    </article>
+    <article class="card">
+      <span class="card-label">Bypass denemesi</span>
+      <span class="card-value" id="m-bypass">–</span>
+      <span class="card-note">kural = bypass</span>
+    </article>
+    <article class="card">
+      <span class="card-label">Aktif cihaz</span>
+      <span class="card-value" id="m-active">–</span>
+      <span class="card-note" id="m-devices-note">son 5 dakikada sorgu atan</span>
+    </article>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Zaman içinde sorgu</h2>
+      <span class="kova" id="kova-bilgi"></span>
+    </div>
+    <div id="chart" class="chart"></div>
+  </section>
+
+  <section class="panelbox">
+    <h2>En çok sorulan alan adları</h2>
+    <div id="topdomains" class="topdomains"></div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Canlı akış</h2>
+      <button id="temizle" class="ghost">Temizle</button>
+    </div>
+    <div class="tablewrap uzun">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Zaman</th>
+            <th>Cihaz</th>
+            <th>Tip</th>
+            <th>Alan adı</th>
+            <th>Sonuç</th>
+            <th>Cevap IP</th>
+            <th class="num">Süre</th>
+            <th>Karar</th>
+          </tr>
+        </thead>
+        <tbody id="canli">
+          <tr class="bos"><td colspan="8">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Cihazlar</h2>
+      <span class="kova">sunucunun kendi sorguları listede yok</span>
+    </div>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr><th>Durum</th><th>İstemci IP</th><th>Ad</th><th class="num">Sorgu</th><th>Son görülme</th></tr>
+        </thead>
+        <tbody id="cihazlar"></tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<!-- --------------------------------------------------- KAYITLAR -->
+<main id="tab-kayitlar" class="tabpane" hidden>
+
+  <section class="filtreler">
+    <label>Cihaz
+      <input id="f-client" type="search" list="cihaz-listesi"
+             placeholder="IP veya isim…" autocomplete="off">
+      <datalist id="cihaz-listesi"></datalist>
+    </label>
+    <label>Alan adı
+      <input id="f-q" type="search" placeholder="örn. instagram" autocomplete="off">
+    </label>
+    <label>Karar
+      <select id="f-decision">
+        <option value="">hepsi</option>
+        <option value="allow">izin</option>
+        <option value="block">engel</option>
+      </select>
+    </label>
+    <label>Başlangıç
+      <input id="f-since" type="datetime-local">
+    </label>
+    <label>Bitiş
+      <input id="f-until" type="datetime-local">
+    </label>
+    <label>Sayfa boyutu
+      <select id="f-limit">
+        <option>50</option>
+        <option selected>100</option>
+        <option>250</option>
+      </select>
+    </label>
+    <button id="f-uygula">Uygula</button>
+    <button id="f-sifirla" class="ghost">Sıfırla</button>
+  </section>
+
+  <div class="tablewrap uzun">
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>Zaman</th>
+          <th>Cihaz</th>
+          <th>Tip</th>
+          <th>Alan adı</th>
+          <th>Sonuç</th>
+          <th>Cevap IP</th>
+          <th class="num">Süre</th>
+          <th>Karar</th>
+        </tr>
+      </thead>
+      <tbody id="kayitlar"></tbody>
+    </table>
+  </div>
+
+  <div class="sayfalama">
+    <button id="p-onceki" disabled>← Önceki</button>
+    <span id="p-durum">–</span>
+    <button id="p-sonraki" disabled>Sonraki →</button>
+  </div>
+
+</main>
+
+<div id="ipucu" class="ipucu" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

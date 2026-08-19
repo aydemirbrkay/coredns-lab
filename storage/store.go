@@ -58,25 +58,89 @@ type QueryFilter struct {
 	Offset    int
 }
 
-// Stats, panelin metrik kartlari icin ozet.
+// StatsFilter, ozet sorgusunun kapsamini belirler.
+type StatsFilter struct {
+	Since        time.Time     // pencerenin baslangici
+	ClientIP     string        // bos ise tum cihazlar
+	ActiveWithin time.Duration // "aktif" sayilma esigi; 0 ise varsayilan
+
+	// ExcludeIPs, sayimin disinda tutulacak istemci adresleri. Panel buraya
+	// sunucunun kendi adreslerini gecer: 127.0.0.1 uzerinden gelen sorgular
+	// bizim test araclarimiz, gercek bir son kullanici cihazi degil.
+	ExcludeIPs []string
+}
+
+// DeviceFilter, cihaz listesinin kapsamini belirler.
+type DeviceFilter struct {
+	Since      time.Time
+	ExcludeIPs []string
+}
+
+// excludeClause, verilen adresleri disarida birakan SQL parcasini ve
+// parametrelerini uretir. Bos listede hicbir sey eklemez.
+func excludeClause(ips []string) (string, []any) {
+	if len(ips) == 0 {
+		return "", nil
+	}
+	args := make([]any, 0, len(ips))
+	for _, ip := range ips {
+		args = append(args, ip)
+	}
+	return " AND client_ip NOT IN (?" + strings.Repeat(",?", len(ips)-1) + ")", args
+}
+
+// defaultActiveWithin, bir cihazin "aktif" sayilmasi icin son sorgusunun ne
+// kadar yeni olmasi gerektigi.
+//
+// DNS'te iyi bir olcut: bagli bir cihaz hicbir sey yapmasa da arka planda
+// surekli sorgu uretir (olcumde gorundu). Sorgu kesildiyse cihaz agdan
+// ayrilmis demektir. 5 dakika, uyku modundaki telefonu kacirmayacak kadar
+// genis, ayrilmis cihazi aktif saymayacak kadar dar.
+const defaultActiveWithin = 5 * time.Minute
+
+// Stats, panelin metrik kartlari ve grafikleri icin ozet.
 type Stats struct {
-	Since      time.Time     `json:"since"`
-	Total      int64         `json:"total"`
-	Blocked    int64         `json:"blocked"`
-	Bypass     int64         `json:"bypass"`
-	Devices    int64         `json:"devices"`
-	Hourly     []HourBucket  `json:"hourly"`
+	Since  time.Time `json:"since"`
+	Bucket string    `json:"bucket"` // kova genisligi, "1h" gibi
+
+	Total   int64 `json:"total"`
+	Blocked int64 `json:"blocked"`
+	Bypass  int64 `json:"bypass"`
+
+	// Devices, pencere boyunca GORULMUS cihaz sayisi.
+	Devices int64 `json:"devices"`
+	// Active, su anda bagli sayilan cihaz sayisi. Pencereden bagimsizdir.
+	Active int64 `json:"active"`
+
+	Buckets    []Bucket      `json:"buckets"`
 	TopDomains []DomainCount `json:"top_domains"`
 }
 
-type HourBucket struct {
-	Hour  string `json:"hour"`
-	Count int64  `json:"count"`
+// Bucket, zaman serisindeki tek bir dilim.
+type Bucket struct {
+	Start time.Time `json:"start"`
+	Count int64     `json:"count"`
 }
 
 type DomainCount struct {
 	Domain string `json:"domain"`
 	Count  int64  `json:"count"`
+}
+
+// bucketFor, pencere genisligine gore kova boyutunu secer. Amac her pencerede
+// benzer sayida cubuk uretmek (12-28 arasi): daha azi bilgi kaybi, daha cogu
+// okunmaz kalabalik olur.
+func bucketFor(window time.Duration) time.Duration {
+	switch {
+	case window <= time.Hour:
+		return 5 * time.Minute // 12 kova
+	case window <= 6*time.Hour:
+		return 15 * time.Minute // 24 kova
+	case window <= 24*time.Hour:
+		return time.Hour // 24 kova
+	default:
+		return 6 * time.Hour // 7 gun -> 28 kova
+	}
 }
 
 type Store struct {
@@ -265,17 +329,38 @@ type Device struct {
 	ClientName string    `json:"client_name,omitempty"`
 	Queries    int64     `json:"queries"`
 	LastSeen   time.Time `json:"last_seen"`
+
+	// Active, cihazin su anda agda oldugunu soyler. Esik burada hesaplanir ki
+	// "aktif" tanimi tek yerde kalsin -- panel kendi esigini tutmaz.
+	Active bool `json:"active"`
 }
 
-func (s *Store) Devices(since time.Time) ([]Device, error) {
-	q := `SELECT client_ip, COALESCE(MAX(client_name), ''), COUNT(*), MAX(ts)
-	      FROM dns_queries`
-	var args []any
-	if !since.IsZero() {
-		q += " WHERE ts >= ?"
-		args = append(args, since.UTC().Format(tsLayout))
+func (s *Store) Devices(f DeviceFilter) ([]Device, error) {
+	// Isim device_names tablosundan geliyor, dns_queries'ten degil: cihaza
+	// sonradan isim verilince gecmis kayitlari yeniden yazmak gerekmesin.
+	q := `SELECT q.client_ip, COALESCE(n.name, ''), COUNT(*), MAX(q.ts)
+	      FROM dns_queries q
+	      LEFT JOIN device_names n ON n.client_ip = q.client_ip`
+
+	var (
+		where []string
+		args  []any
+	)
+	if !f.Since.IsZero() {
+		where = append(where, "q.ts >= ?")
+		args = append(args, f.Since.UTC().Format(tsLayout))
 	}
-	q += " GROUP BY client_ip ORDER BY COUNT(*) DESC"
+	if len(f.ExcludeIPs) > 0 {
+		where = append(where,
+			"q.client_ip NOT IN (?"+strings.Repeat(",?", len(f.ExcludeIPs)-1)+")")
+		for _, ip := range f.ExcludeIPs {
+			args = append(args, ip)
+		}
+	}
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " GROUP BY q.client_ip ORDER BY COUNT(*) DESC"
 
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -293,49 +378,110 @@ func (s *Store) Devices(since time.Time) ([]Device, error) {
 			return nil, err
 		}
 		d.LastSeen = parseTS(ts)
+		d.Active = time.Since(d.LastSeen) <= defaultActiveWithin
 		out = append(out, d)
 	}
 	return out, rows.Err()
 }
 
-// Stats, panelin metrik kartlari icin ozet uretir.
-func (s *Store) Stats(since time.Time) (Stats, error) {
-	st := Stats{Since: since}
-	sinceStr := since.UTC().Format(tsLayout)
+// SetDeviceName, bir istemci adresine okunabilir bir ad atar. Bos ad, kaydi
+// siler -- "ismi kaldir" ayri bir uc gerektirmesin.
+func (s *Store) SetDeviceName(clientIP, name string) error {
+	clientIP = strings.TrimSpace(clientIP)
+	name = strings.TrimSpace(name)
+	if clientIP == "" {
+		return fmt.Errorf("istemci adresi bos")
+	}
+
+	if name == "" {
+		_, err := s.db.Exec("DELETE FROM device_names WHERE client_ip = ?", clientIP)
+		return err
+	}
+	if len(name) > 64 {
+		return fmt.Errorf("ad en fazla 64 karakter olabilir")
+	}
+
+	_, err := s.db.Exec(`
+		INSERT INTO device_names (client_ip, name, updated) VALUES (?,?,?)
+		ON CONFLICT(client_ip) DO UPDATE SET name = excluded.name, updated = excluded.updated`,
+		clientIP, name, time.Now().UTC().Format(tsLayout))
+	if err != nil {
+		return fmt.Errorf("cihaz adi yazilamadi: %w", err)
+	}
+	return nil
+}
+
+// Stats, panelin metrik kartlari ve grafikleri icin ozet uretir.
+func (s *Store) Stats(f StatsFilter) (Stats, error) {
+	now := time.Now()
+
+	if f.ActiveWithin <= 0 {
+		f.ActiveWithin = defaultActiveWithin
+	}
+	// Pencereyi dakikaya yuvarliyoruz: cagiran "son 24 saat" derken
+	// now.Add(-24h) hesaplar, buraya gelene kadar birkac milisaniye gecer ve
+	// ham fark 24 saati birkac ms asar. Yuvarlamazsak esik degerler bir ust
+	// dilime kayar (24 saatlik pencere 6 saatlik kovaya duserdi).
+	window := now.Sub(f.Since).Round(time.Minute)
+	if window <= 0 {
+		window = 24 * time.Hour
+		f.Since = now.Add(-window)
+	}
+	bucket := bucketFor(window)
+
+	st := Stats{Since: f.Since, Bucket: bucket.String()}
+
+	// Pencere kosulu ve parametreleri tum alt sorgularda ortak.
+	where := "ts >= ?"
+	args := []any{f.Since.UTC().Format(tsLayout)}
+	if f.ClientIP != "" {
+		where += " AND client_ip = ?"
+		args = append(args, f.ClientIP)
+	}
+	if ex, exArgs := excludeClause(f.ExcludeIPs); ex != "" {
+		where += ex
+		args = append(args, exArgs...)
+	}
 
 	row := s.db.QueryRow(`
 		SELECT COUNT(*),
 		       COALESCE(SUM(CASE WHEN decision = 'block'  THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN rule_id  = 'bypass' THEN 1 ELSE 0 END), 0),
 		       COUNT(DISTINCT client_ip)
-		FROM dns_queries WHERE ts >= ?`, sinceStr)
+		FROM dns_queries WHERE `+where, args...)
 	if err := row.Scan(&st.Total, &st.Blocked, &st.Bypass, &st.Devices); err != nil {
 		return st, fmt.Errorf("ozet: %w", err)
 	}
 
-	hRows, err := s.db.Query(`
-		SELECT strftime('%Y-%m-%d %H:00', ts) AS h, COUNT(*)
-		FROM dns_queries WHERE ts >= ?
-		GROUP BY h ORDER BY h`, sinceStr)
+	// Aktif cihaz sayimi secili pencereden BAGIMSIZDIR: "son 24 saatte
+	// gorulmus" ile "su an bagli" ayri seylerdir. Telefon sabah sorgu attiysa
+	// aksam hala aktif gorunmemeli.
+	aktifWhere := "ts >= ?"
+	aktifArgs := []any{now.Add(-f.ActiveWithin).UTC().Format(tsLayout)}
+	if f.ClientIP != "" {
+		aktifWhere += " AND client_ip = ?"
+		aktifArgs = append(aktifArgs, f.ClientIP)
+	}
+	if ex, exArgs := excludeClause(f.ExcludeIPs); ex != "" {
+		aktifWhere += ex
+		aktifArgs = append(aktifArgs, exArgs...)
+	}
+	if err := s.db.QueryRow(
+		"SELECT COUNT(DISTINCT client_ip) FROM dns_queries WHERE "+aktifWhere,
+		aktifArgs...).Scan(&st.Active); err != nil {
+		return st, fmt.Errorf("aktif cihaz: %w", err)
+	}
+
+	buckets, err := s.timeline(f.Since, now, bucket, f.ClientIP, f.ExcludeIPs)
 	if err != nil {
-		return st, fmt.Errorf("saatlik dagilim: %w", err)
-	}
-	defer hRows.Close()
-	for hRows.Next() {
-		var b HourBucket
-		if err := hRows.Scan(&b.Hour, &b.Count); err != nil {
-			return st, err
-		}
-		st.Hourly = append(st.Hourly, b)
-	}
-	if err := hRows.Err(); err != nil {
 		return st, err
 	}
+	st.Buckets = buckets
 
 	dRows, err := s.db.Query(`
 		SELECT COALESCE(NULLIF(base_domain, ''), qname) AS d, COUNT(*) AS c
-		FROM dns_queries WHERE ts >= ?
-		GROUP BY d ORDER BY c DESC LIMIT 10`, sinceStr)
+		FROM dns_queries WHERE `+where+`
+		GROUP BY d ORDER BY c DESC LIMIT 10`, args...)
 	if err != nil {
 		return st, fmt.Errorf("top alan adlari: %w", err)
 	}
@@ -348,6 +494,111 @@ func (s *Store) Stats(since time.Time) (Stats, error) {
 		st.TopDomains = append(st.TopDomains, d)
 	}
 	return st, dRows.Err()
+}
+
+// timeline, [since, now] araligini esit kovalara boler ve her kovadaki sorgu
+// sayisini doner.
+//
+// Bos kovalar 0 degeriyle listede KALIR. Onceki surumde SQL dogrudan
+// strftime ile gruplayip yalnizca dolu saatleri donduruyordu; grafikte
+// "13, 08, 10" gibi kopuk saatler cikiyor ve zaman ekseni yaniltici sekilde
+// sikisiyordu. Trafigin olmadigi saat de bir bulgudur, gosterilmeli.
+func (s *Store) timeline(since, until time.Time, bucket time.Duration, clientIP string, excludeIPs []string) ([]Bucket, error) {
+	// Kova sinirlarini saat basina hizala ki cubuklar takvim saatleriyle
+	// ortussun.
+	start := since.Truncate(bucket)
+	n := int(until.Sub(start)/bucket) + 1
+	if n < 1 {
+		return []Bucket{}, nil
+	}
+	if n > 512 {
+		return nil, fmt.Errorf("kova sayisi cok yuksek (%d)", n)
+	}
+
+	out := make([]Bucket, n)
+	for i := range out {
+		out[i] = Bucket{Start: start.Add(time.Duration(i) * bucket)}
+	}
+
+	// Kova indeksini SQL'de hesapliyoruz: (kaydin epoch'u - baslangic) / genislik.
+	// ts UTC saklandigi icin strftime('%s') dogru mutlak zamani verir.
+	q := `SELECT CAST((strftime('%s', ts) - ?) / ? AS INTEGER) AS kova, COUNT(*)
+	      FROM dns_queries WHERE ts >= ?`
+	args := []any{start.Unix(), int64(bucket.Seconds()), start.UTC().Format(tsLayout)}
+	if clientIP != "" {
+		q += " AND client_ip = ?"
+		args = append(args, clientIP)
+	}
+	if ex, exArgs := excludeClause(excludeIPs); ex != "" {
+		q += ex
+		args = append(args, exArgs...)
+	}
+	q += " GROUP BY kova"
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("zaman serisi: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var idx int
+		var c int64
+		if err := rows.Scan(&idx, &c); err != nil {
+			return nil, err
+		}
+		if idx >= 0 && idx < len(out) {
+			out[idx].Count = c
+		}
+	}
+	return out, rows.Err()
+}
+
+// Reference, sema dosyasindaki aciklama tablolarinin bellek karsiligi.
+// Panel bunlari sorgu tipi ve sonuc kodu hucrelerinin yanindaki "?" ipucunda
+// gosterir. Metinler JavaScript'e gomulmuyor: tek kaynak schema.sql, boylece
+// ham veritabanina bakan da panele bakan da ayni aciklamayi goruyor.
+type Reference struct {
+	QType map[string]string `json:"qtype"`
+	Rcode map[string]string `json:"rcode"`
+}
+
+func (s *Store) Reference() (Reference, error) {
+	ref := Reference{
+		QType: make(map[string]string),
+		Rcode: make(map[string]string),
+	}
+
+	tables := []struct {
+		name string
+		key  string
+		dst  map[string]string
+	}{
+		{"ref_qtype", "qtype", ref.QType},
+		{"ref_rcode", "rcode", ref.Rcode},
+	}
+
+	for _, t := range tables {
+		// Tablo ve sutun adlari sabit; kullanici girdisi degil.
+		rows, err := s.db.Query("SELECT " + t.key + ", aciklama FROM " + t.name)
+		if err != nil {
+			return ref, fmt.Errorf("%s okunamadi: %w", t.name, err)
+		}
+		for rows.Next() {
+			var k, v string
+			if err := rows.Scan(&k, &v); err != nil {
+				rows.Close()
+				return ref, fmt.Errorf("%s satiri okunamadi: %w", t.name, err)
+			}
+			t.dst[k] = v
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return ref, err
+		}
+	}
+
+	return ref, nil
 }
 
 // scanner, *sql.Row ve *sql.Rows'un ortak yuzu.

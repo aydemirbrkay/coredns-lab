@@ -1,0 +1,288 @@
+package controlpanel
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aydemirbrkay/coredns-lab/internal/state"
+	"github.com/aydemirbrkay/coredns-lab/storage"
+)
+
+// state paketi sync.Once ile tek ornek tuttugu icin veritabanini test
+// binary'si basina bir kez kuruyoruz.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "controlpanel-test-*")
+	if err != nil {
+		panic(err)
+	}
+	if err := state.Init(filepath.Join(dir, "test.db")); err != nil {
+		panic(err)
+	}
+
+	kod := m.Run()
+
+	state.Close()
+	os.RemoveAll(dir)
+	os.Exit(kod)
+}
+
+func ornekKayitlar(t *testing.T) {
+	t.Helper()
+	now := time.Now()
+	err := state.Store().WriteBatch([]storage.Event{
+		{TS: now.Add(-2 * time.Minute), ClientIP: "192.168.1.50", QName: "instagram.com",
+			QType: "A", Rcode: "NOERROR", Answers: []string{"1.2.3.4"}, Decision: "allow", LatencyMS: 12},
+		{TS: now.Add(-1 * time.Minute), ClientIP: "192.168.1.50", QName: "instagram.com",
+			QType: "HTTPS", Rcode: "NOERROR", Decision: "allow", LatencyMS: 2013},
+		{TS: now, ClientIP: "192.168.1.10", QName: "github.com",
+			QType: "A", Rcode: "NOERROR", Answers: []string{"5.6.7.8"}, Decision: "allow", LatencyMS: 11},
+	})
+	if err != nil {
+		t.Fatalf("ornek kayitlar yazilamadi: %v", err)
+	}
+}
+
+func istek(t *testing.T, h http.HandlerFunc, yol string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, yol, nil))
+	return rec
+}
+
+func TestReferenceUcuAciklamalariDoner(t *testing.T) {
+	rec := istek(t, handleReference, "/api/reference")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+
+	var ref storage.Reference
+	if err := json.Unmarshal(rec.Body.Bytes(), &ref); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+
+	// Aciklamalar schema.sql'den gelir; panel bunlari JS'e gommez.
+	if !strings.Contains(ref.QType["HTTPS"], "65") {
+		t.Errorf("HTTPS aciklamasi tip numarasini icermeli, gelen: %q", ref.QType["HTTPS"])
+	}
+	if ref.Rcode["NXDOMAIN"] == "" {
+		t.Error("NXDOMAIN aciklamasi bos")
+	}
+}
+
+func TestQueriesUcuFiltreyiAktarir(t *testing.T) {
+	ornekKayitlar(t)
+
+	rec := istek(t, handleQueries, "/api/queries?client=192.168.1.10&range=1h&limit=50")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+
+	var cevap queriesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &cevap); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	if len(cevap.Rows) == 0 {
+		t.Fatal("kayit bekleniyordu, hic gelmedi")
+	}
+	for _, r := range cevap.Rows {
+		if r.ClientIP != "192.168.1.10" {
+			t.Errorf("filtre uygulanmamis: %s", r.ClientIP)
+		}
+	}
+}
+
+func TestQueriesUcuAramaFiltresi(t *testing.T) {
+	ornekKayitlar(t)
+
+	rec := istek(t, handleQueries, "/api/queries?q=instagram&range=1h")
+	var cevap queriesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &cevap); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	if len(cevap.Rows) == 0 {
+		t.Fatal("instagram kaydi bekleniyordu")
+	}
+	for _, r := range cevap.Rows {
+		if !strings.Contains(r.QName, "instagram") {
+			t.Errorf("alan adi filtresi uygulanmamis: %s", r.QName)
+		}
+	}
+}
+
+func TestQueriesUcuBozukParametreyeHataDoner(t *testing.T) {
+	rec := istek(t, handleQueries, "/api/queries?limit=abc")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("beklenen 400, gelen %d", rec.Code)
+	}
+}
+
+func TestStatsUcuOzetDoner(t *testing.T) {
+	ornekKayitlar(t)
+
+	rec := istek(t, handleStats, "/api/stats?range=1h")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+
+	var st storage.Stats
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	if st.Total == 0 {
+		t.Error("toplam sorgu 0 gelmemeli")
+	}
+	if st.Devices < 2 {
+		t.Errorf("en az 2 cihaz bekleniyordu, gelen %d", st.Devices)
+	}
+}
+
+func TestDevicesUcuBosDaOlsaDiziDoner(t *testing.T) {
+	// Cok dar bir pencere: hicbir kayit dusmemeli ama JSON "null" degil "[]"
+	// olmali, yoksa arayuzde .map patlar.
+	rec := istek(t, handleDevices, "/api/devices?range=1ns")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("beklenen 200, gelen %d", rec.Code)
+	}
+	if govde := strings.TrimSpace(rec.Body.String()); govde != "[]" {
+		t.Errorf("bos dizi bekleniyordu, gelen: %s", govde)
+	}
+}
+
+func TestStreamUcuYayinlananOlayiGonderir(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/stream", nil)
+
+	ctx, iptal := context.WithCancel(req.Context())
+	req = req.WithContext(ctx)
+
+	bitti := make(chan struct{})
+	go func() {
+		handleStream(rec, req)
+		close(bitti)
+	}()
+
+	// Abonelik kurulana kadar kisa bir bekleme; sonra olay yayinla.
+	var gonderildi bool
+	for i := 0; i < 50 && !gonderildi; i++ {
+		time.Sleep(10 * time.Millisecond)
+		if state.Bus().Subscribers() > 0 {
+			state.Bus().Publish(storage.Event{
+				TS: time.Now(), ClientIP: "192.168.1.50", QName: "test.example",
+				QType: "A", Rcode: "NOERROR", Decision: "allow",
+			})
+			gonderildi = true
+		}
+	}
+	if !gonderildi {
+		iptal()
+		<-bitti
+		t.Fatal("abone kaydi olusmadi")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	iptal()
+	<-bitti
+
+	govde := rec.Body.String()
+	if !strings.Contains(govde, "data: ") {
+		t.Fatalf("SSE olayi bekleniyordu, gelen: %q", govde)
+	}
+	if !strings.Contains(govde, "test.example") {
+		t.Errorf("yayinlanan alan adi akista yok: %q", govde)
+	}
+}
+
+func TestEmptyReasonAyrimi(t *testing.T) {
+	// Bu ayrim schema.sql'deki v_sorgular gorunumuyle ayni olmali.
+	testler := []struct {
+		ad       string
+		olay     storage.Event
+		iceriyor string
+	}{
+		{"cevap varsa bos", storage.Event{QType: "A", Rcode: "NOERROR",
+			Answers: []string{"1.2.3.4"}}, ""},
+		{"servfail gercek kayip", storage.Event{QType: "HTTPS", Rcode: "SERVFAIL"},
+			"gercek kayip"},
+		{"https normal", storage.Event{QType: "HTTPS", Rcode: "NOERROR"}, "Normal"},
+		{"aaaa nodata", storage.Event{QType: "AAAA", Rcode: "NOERROR"}, "IPv6"},
+		{"nxdomain", storage.Event{QType: "PTR", Rcode: "NXDOMAIN"}, "Isim yok"},
+	}
+
+	for _, tt := range testler {
+		t.Run(tt.ad, func(t *testing.T) {
+			gelen := emptyReason(tt.olay)
+			if tt.iceriyor == "" {
+				if gelen != "" {
+					t.Errorf("bos bekleniyordu, gelen %q", gelen)
+				}
+				return
+			}
+			if !strings.Contains(gelen, tt.iceriyor) {
+				t.Errorf("%q icermeliydi, gelen %q", tt.iceriyor, gelen)
+			}
+		})
+	}
+}
+
+func TestParseIntVarsayilanVeHata(t *testing.T) {
+	if n, err := parseInt("", 100); err != nil || n != 100 {
+		t.Errorf("bos deger varsayilani dondurmeli: %d %v", n, err)
+	}
+	if _, err := parseInt("-5", 100); err == nil {
+		t.Error("negatif deger hata vermeli")
+	}
+	if _, err := parseInt("xyz", 100); err == nil {
+		t.Error("sayi olmayan deger hata vermeli")
+	}
+}
+
+func TestQueriesUcuSerbestTarihAraligi(t *testing.T) {
+	ornekKayitlar(t)
+
+	bas := time.Now().Add(-90 * time.Second).Format("2006-01-02T15:04:05")
+	rec := istek(t, handleQueries, "/api/queries?since="+bas)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+	var cevap queriesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &cevap); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	for _, r := range cevap.Rows {
+		if r.TS.Before(time.Now().Add(-95 * time.Second)) {
+			t.Errorf("araligin disindaki kayit dondu: %s", r.TS)
+		}
+	}
+}
+
+func TestQueriesUcuTersAraligiReddeder(t *testing.T) {
+	bas := time.Now().Format("2006-01-02T15:04:05")
+	bit := time.Now().Add(-time.Hour).Format("2006-01-02T15:04:05")
+	rec := istek(t, handleQueries, "/api/queries?since="+bas+"&until="+bit)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("beklenen 400, gelen %d: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestParseZamanBicimleri(t *testing.T) {
+	for _, v := range []string{
+		"2026-08-19T13:45",     // datetime-local
+		"2026-08-19T13:45:30",  // saniyeli
+		"2026-08-19",           // yalniz tarih
+		"2026-08-19T13:45:30Z", // RFC3339
+	} {
+		if _, err := parseZaman(v); err != nil {
+			t.Errorf("parseZaman(%q) hata verdi: %v", v, err)
+		}
+	}
+	if _, err := parseZaman("dun"); err == nil {
+		t.Error("gecersiz tarih hata vermeliydi")
+	}
+}

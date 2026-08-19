@@ -3,7 +3,7 @@
 DNS tabanlı ağ izleme / filtreleme platformu. `proje-kilavuzu.md` dosyasındaki
 adımları izler.
 
-**Bu klasörde tamamlanan fazlar: M0, M1, M2.**
+**Bu klasörde tamamlanan fazlar: M0, M1, M2, M3.**
 Faz 0 (ortam hazırlığı) senin yapacağın kısım — aşağıda test yolu var.
 
 | Faz | Durum | Ne yapar |
@@ -11,7 +11,8 @@ Faz 0 (ortam hazırlığı) senin yapacağın kısım — aşağıda test yolu v
 | M0 — İskelet | ✅ | CoreDNS sarmalayıcı, `forward` ile çalışan DNS sunucusu |
 | M1 — querylog | ✅ | Kendi eklentin zincirde, her sorgu konsola |
 | M2 — Depolama | ✅ | SQLite'a bloklamayan toplu yazma, paylaşılan durum + olay yayını |
-| M3 — Kontrol paneli | ⬜ | sıradaki |
+| M3 — Kontrol paneli | ✅ | `http://127.0.0.1:8080` — kartlar, zaman grafiği, canlı akış (SSE), filtreli kayıtlar |
+| M3.5 — Kimlik doğrulama | ⬜ | sıradaki |
 
 ---
 
@@ -178,9 +179,30 @@ gecikme tamamen üst sunucuya (1.1.1.1) gitme süresi, yazma katmanı eklemiyor.
 
 ---
 
-## Sıradaki: M3
+## Kontrol paneli
 
-`controlpanel` eklentisi (DNS zincirine girmez, sadece HTTP sunucusu başlatır),
-`/api/stats`, `/api/queries`, `/api/devices`, `/api/stream` (SSE) ve `web/`
-altında düz HTML/JS panel. Gereken alt yapı hazır: `state.Store()` sorguları,
-`state.Bus()` canlı akışı besleyecek.
+Sunucu çalışırken **http://127.0.0.1:8080** adresini aç.
+
+Varsayılan olarak yalnızca bu makineden erişilebilir: panelde henüz kimlik
+doğrulaması yok, ağa açmak tüm DNS geçmişini aynı ağdaki herkese açmak olurdu.
+Adresi `Corefile`'daki `controlpanel` satırından değiştirebilirsin — ama önce
+`withAuth` ara katmanının içi doldurulmalı.
+
+- **Panel sekmesi:** dört metrik kartı, zaman içinde sorgu grafiği (pencereye
+  göre 5dk/15dk/1s/6s dilimler), en çok sorulan alan adları, canlı akış (SSE),
+  cihaz listesi
+- **Kayıtlar sekmesi:** cihaz (IP veya ad), alan adı araması, karar ve serbest
+  tarih aralığı filtreleri, sayfalama
+- Cihazlara ad verilebilir; tablodaki cihaz hücresine tıklamak o cihaza süzer
+- `Tip` ve `Sonuç` sütunlarındaki `?` işaretleri açıklamayı gösterir; metinler
+  `schema.sql`'deki referans tablolarından gelir
+
+Ayrıntı: [docs/m2-m3.md](docs/m2-m3.md)
+
+## Sıradaki: M3.5 — kimlik doğrulama
+
+Ayrı bir veritabanı, kayıt ve giriş ekranları, rol kontrolü. Ara katman
+(`controlpanel/setup.go` içindeki `withAuth`) hazır bekliyor.
+
+**Not:** parola saklamada SHA-256 kullanılmayacak — hızlı ve tuzsuz olduğu için
+uygun değil. `bcrypt` veya `Argon2id` kullanılacak.

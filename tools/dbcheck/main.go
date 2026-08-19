@@ -67,15 +67,15 @@ func main() {
 
 	since := time.Now().Add(-*window)
 
-	st, err := store.Stats(since)
+	st, err := store.Stats(storage.StatsFilter{Since: since, ClientIP: *client})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ozet alinamadi:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("son %s: %d sorgu, %d engel, %d bypass, %d cihaz\n\n",
-		*window, st.Total, st.Blocked, st.Bypass, st.Devices)
+	fmt.Printf("son %s: %d sorgu, %d engel, %d bypass, %d cihaz (%d aktif)\n\n",
+		*window, st.Total, st.Blocked, st.Bypass, st.Devices, st.Active)
 
-	devs, err := store.Devices(since)
+	devs, err := store.Devices(storage.DeviceFilter{Since: since})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cihazlar alinamadi:", err)
 		os.Exit(1)

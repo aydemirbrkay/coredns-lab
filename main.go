@@ -11,6 +11,7 @@ import (
 	// Alt cizgili import: tek amaci paketin init() fonksiyonunun calisip
 	// plugin.Register'i tetiklemesi. Modul adiyla basladigi icin Go
 	// internete cikmaz, .\querylog\ klasorune bakar.
+	_ "github.com/aydemirbrkay/coredns-lab/controlpanel"
 	_ "github.com/aydemirbrkay/coredns-lab/querylog"
 )
 
@@ -25,18 +26,22 @@ import (
 // istegi asagi hic gondermez. querylog sonra gelseydi onbellekten karsilanan
 // sorgulari hic gormezdik.
 //
+// controlpanel DNS zincirine hic katilmiyor, bu yuzden zincirdeki yeri
+// onemsiz. Ama listedeki SIRASI onemli: CoreDNS setup fonksiyonlarini bu
+// sirayla cagiriyor ve paylasilan veritabanini ilk cagiran aciyor
+// (state.Init + sync.Once). querylog'u once koyuyoruz ki Corefile'daki
+// querylog blogunda verilen dsn gecerli olsun.
+//
 // (Normalde bunun icin CoreDNS'i fork'layip plugin.cfg duzenlemek ve make
 // ile derlemek gerekir. Windows'ta make olmadigi icin init() yontemi.)
-var ourPlugins = map[string]string{
-	"cache": "querylog",
+var ourPlugins = map[string][]string{
+	"cache": {"querylog", "controlpanel"},
 }
 
 func init() {
-	out := make([]string, 0, len(dnsserver.Directives)+len(ourPlugins))
+	out := make([]string, 0, len(dnsserver.Directives)+2)
 	for _, d := range dnsserver.Directives {
-		if mine, ok := ourPlugins[d]; ok {
-			out = append(out, mine)
-		}
+		out = append(out, ourPlugins[d]...)
 		out = append(out, d)
 	}
 	dnsserver.Directives = out

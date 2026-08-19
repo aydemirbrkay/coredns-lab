@@ -24,6 +24,18 @@ CREATE INDEX IF NOT EXISTS idx_q_client_ts ON dns_queries(client_ip, ts);
 CREATE INDEX IF NOT EXISTS idx_q_decision  ON dns_queries(decision);
 CREATE INDEX IF NOT EXISTS idx_q_base      ON dns_queries(base_domain);
 
+-- Cihaz adlari. "bu adres kimindi?" sorusunu cozer.
+--
+-- Neden ayri tablo: isim, kaydin degil CIHAZIN ozelligi. dns_queries.client_name
+-- sutununa yazsaydik, bir cihaza sonradan isim verildiginde gecmis 780 satiri
+-- yeniden yazmak gerekirdi. Burada isim tek satirda durur, okuma aninda
+-- birlestirilir; isim degisince gecmis kendiliginden guncel olur.
+CREATE TABLE IF NOT EXISTS device_names (
+    client_ip TEXT PRIMARY KEY,
+    name      TEXT NOT NULL,
+    updated   DATETIME NOT NULL
+);
+
 -- Referans tablolari: ham tabloya bakarken "bu kisaltma ne demek" sorusunun
 -- cevabi veritabaninin icinde dursun. Harici goruntuleyicilerde (DB Browser,
 -- VS Code eklentisi) tooltip yazamadigimiz icin aciklama veri olarak duruyor.

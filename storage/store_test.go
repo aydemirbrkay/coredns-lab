@@ -153,7 +153,7 @@ func TestStatsAndDevices(t *testing.T) {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
-	st, err := s.Stats(now.Add(-24 * time.Hour))
+	st, err := s.Stats(StatsFilter{Since: now.Add(-24 * time.Hour)})
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
@@ -169,14 +169,36 @@ func TestStatsAndDevices(t *testing.T) {
 	if st.Devices != 2 {
 		t.Errorf("Devices = %d, 2 bekleniyordu", st.Devices)
 	}
-	if len(st.Hourly) == 0 {
-		t.Error("saatlik dagilim bos")
+	// 24 saatlik pencere saatlik kovaya bolunur; bos saatler de listede
+	// kalmali, aksi halde grafikte zaman ekseni sikisir.
+	if len(st.Buckets) < 24 {
+		t.Errorf("24 saatlik pencerede en az 24 kova bekleniyordu, gelen %d", len(st.Buckets))
+	}
+	var bosVar bool
+	for _, b := range st.Buckets {
+		if b.Count == 0 {
+			bosVar = true
+			break
+		}
+	}
+	if !bosVar {
+		t.Error("bos kovalar listeden dusurulmus; sifir degerli kova kalmali")
+	}
+	if st.Bucket != "1h0m0s" {
+		t.Errorf("24 saatlik pencerede kova 1h olmali, gelen %q", st.Bucket)
+	}
+
+	// Aktif cihaz penceredeki cihaz sayisindan farkli olmali: en son sorgu
+	// 5 dakika once atildi, esik de 5 dakika -- sinirda kalmasin diye yalnizca
+	// "gorulen"den kucuk ya da esit oldugunu dogruluyoruz.
+	if st.Active > st.Devices {
+		t.Errorf("aktif cihaz (%d) gorulen cihazdan (%d) fazla olamaz", st.Active, st.Devices)
 	}
 	if len(st.TopDomains) != 4 {
 		t.Errorf("TopDomains = %d, 4 bekleniyordu", len(st.TopDomains))
 	}
 
-	devs, err := s.Devices(now.Add(-24 * time.Hour))
+	devs, err := s.Devices(DeviceFilter{Since: now.Add(-24 * time.Hour)})
 	if err != nil {
 		t.Fatalf("Devices: %v", err)
 	}
@@ -198,6 +220,72 @@ func TestWithPragmas(t *testing.T) {
 		got := withPragmas(in)
 		if len(got) < len(wantPrefix) || got[:len(wantPrefix)] != wantPrefix {
 			t.Errorf("withPragmas(%q) = %q, %q ile baslamaliydi", in, got, wantPrefix)
+		}
+	}
+}
+
+func TestStatsAktifCihazVeCihazFiltresi(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now()
+
+	events := []Event{
+		// Su an konusan cihaz: aktif sayilmali.
+		{TS: now.Add(-30 * time.Second), ClientIP: "192.168.1.50", QName: "a.com", Decision: "allow"},
+		{TS: now.Add(-1 * time.Minute), ClientIP: "192.168.1.50", QName: "b.com", Decision: "allow"},
+		// Iki saat once ayrilmis cihaz: penceredeki listede kalmali ama
+		// AKTIF sayilmamali. Onceki surumdeki hata tam olarak buydu.
+		{TS: now.Add(-2 * time.Hour), ClientIP: "192.168.1.99", QName: "eski.com", Decision: "allow"},
+	}
+	if err := s.WriteBatch(events); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	st, err := s.Stats(StatsFilter{Since: now.Add(-24 * time.Hour)})
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if st.Devices != 2 {
+		t.Errorf("gorulen cihaz = %d, 2 bekleniyordu", st.Devices)
+	}
+	if st.Active != 1 {
+		t.Errorf("aktif cihaz = %d, 1 bekleniyordu (2 saat once ayrilan aktif sayilmamali)", st.Active)
+	}
+
+	// Cihaz filtresi: yalnizca o istemcinin kayitlari sayilmali.
+	tek, err := s.Stats(StatsFilter{Since: now.Add(-24 * time.Hour), ClientIP: "192.168.1.50"})
+	if err != nil {
+		t.Fatalf("Stats(filtreli): %v", err)
+	}
+	if tek.Total != 2 {
+		t.Errorf("filtreli toplam = %d, 2 bekleniyordu", tek.Total)
+	}
+	if tek.Devices != 1 {
+		t.Errorf("filtreli cihaz = %d, 1 bekleniyordu", tek.Devices)
+	}
+
+	// Zaman serisi de filtreye uymali.
+	var toplam int64
+	for _, b := range tek.Buckets {
+		toplam += b.Count
+	}
+	if toplam != 2 {
+		t.Errorf("filtreli kovalarin toplami = %d, 2 bekleniyordu", toplam)
+	}
+}
+
+func TestBucketForPencereyeGoreSecer(t *testing.T) {
+	cases := []struct {
+		pencere time.Duration
+		istenen time.Duration
+	}{
+		{time.Hour, 5 * time.Minute},
+		{6 * time.Hour, 15 * time.Minute},
+		{24 * time.Hour, time.Hour},
+		{7 * 24 * time.Hour, 6 * time.Hour},
+	}
+	for _, c := range cases {
+		if got := bucketFor(c.pencere); got != c.istenen {
+			t.Errorf("bucketFor(%v) = %v, %v bekleniyordu", c.pencere, got, c.istenen)
 		}
 	}
 }

@@ -1,6 +1,9 @@
 # Derleme ciktisi
 coredns.exe
 *.exe
+# Windows, hedef .exe calisir durumdayken derlemede bu gecici dosyayi birakir.
+# 109 MB oldugu icin GitHub'in 100 MB sinirina takilip push'u reddettirmisti.
+*.exe~
 
 # Veritabani ve WAL dosyalari
 *.db

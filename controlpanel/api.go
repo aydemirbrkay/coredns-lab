@@ -1,0 +1,438 @@
+package controlpanel
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/aydemirbrkay/coredns-lab/internal/state"
+	"github.com/aydemirbrkay/coredns-lab/storage"
+)
+
+// defaultRange, "range" parametresi verilmediginde kullanilan pencere.
+const defaultRange = 24 * time.Hour
+
+// maxLimit, tek istekte donulecek en fazla kayit. Tarayiciyi bogmamak icin.
+const maxLimit = 500
+
+var errNotReady = errors.New("veritabani henuz hazir degil")
+
+// ---------------------------------------------------------------- uclar
+
+// handleStats, metrik kartlarini ve saatlik dagilim grafigini besler.
+func handleStats(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	since, err := parseRange(r, defaultRange)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	st, err := store.Stats(storage.StatsFilter{
+		Since: since,
+		// Bos ise tum cihazlar. Panelin ust barindaki cihaz secici bunu
+		// doldurur; kartlar ve grafik birlikte suzulur.
+		ClientIP:   r.URL.Query().Get("client"),
+		ExcludeIPs: haricTutulacaklar(r),
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, st)
+}
+
+// handleQueries, filtreli kayit listesini doner.
+//
+// Filtreleme motoru burada yazilmiyor: storage.Store.Query() cihaz, karar,
+// alan adi aramasi ve tarih araligini zaten destekliyor. Bu ucun tek isi URL
+// parametrelerini QueryFilter yapisina cevirmek.
+func handleQueries(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	q := r.URL.Query()
+
+	limit, err := parseInt(q.Get("limit"), 100)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("limit: %w", err))
+		return
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+
+	offset, err := parseInt(q.Get("offset"), 0)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("offset: %w", err))
+		return
+	}
+
+	filter := storage.QueryFilter{
+		ClientIP:  q.Get("client"),
+		Decision:  q.Get("decision"),
+		QNameLike: q.Get("q"),
+		Limit:     limit,
+		Offset:    offset,
+	}
+
+	// Zaman araligi iki bicimde verilebilir:
+	//   range=24h            hazir pencere
+	//   since=...&until=...  serbest aralik (tarih secicilerden)
+	// Serbest aralik verilmisse hazir pencereyi ezer; ikisi ayni anda
+	// uygulanirsa kullanici hangi kisitin gecerli oldugunu bilemez.
+	serbest := false
+	if v := q.Get("since"); v != "" {
+		t, err := parseZaman(v)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("baslangic: %w", err))
+			return
+		}
+		filter.Since = t
+		serbest = true
+	}
+	if v := q.Get("until"); v != "" {
+		t, err := parseZaman(v)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("bitis: %w", err))
+			return
+		}
+		filter.Until = t
+		serbest = true
+	}
+	if !filter.Since.IsZero() && !filter.Until.IsZero() && filter.Until.Before(filter.Since) {
+		writeErr(w, http.StatusBadRequest,
+			errors.New("bitis tarihi baslangictan once olamaz"))
+		return
+	}
+
+	if !serbest && q.Get("range") != "" {
+		since, err := parseRange(r, defaultRange)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		filter.Since = since
+	}
+
+	events, err := store.Query(filter)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	rows := make([]row, 0, len(events))
+	for _, e := range events {
+		rows = append(rows, newRow(e))
+	}
+
+	writeJSON(w, queriesResponse{
+		Rows: rows,
+		// Donen kayit sayisi limite esitse muhtemelen devami var. Ayri bir
+		// COUNT sorgusu calistirmaktansa sayfalamayi buna gore yonetiyoruz.
+		More:   len(events) == limit,
+		Offset: offset,
+		Limit:  limit,
+	})
+}
+
+// handleDevices, kayit birakmis istemcileri doner.
+func handleDevices(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	since, err := parseRange(r, defaultRange)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	devs, err := store.Devices(storage.DeviceFilter{
+		Since:      since,
+		ExcludeIPs: haricTutulacaklar(r),
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if devs == nil {
+		devs = []storage.Device{}
+	}
+	writeJSON(w, devs)
+}
+
+// handleSetDeviceName, bir istemci adresine okunabilir ad atar.
+//
+// Panelin tek yazma ucu. "bu adres kimindi?" sorusunu cozuyor; ad ayri bir
+// tabloda tutuldugu icin gecmis kayitlar yeniden yazilmiyor, okuma aninda
+// birlestiriliyor.
+func handleSetDeviceName(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	ip := r.PathValue("ip")
+	if ip == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("istemci adresi verilmedi"))
+		return
+	}
+
+	var govde struct {
+		Name string `json:"name"`
+	}
+	// Govde kucuk; sinir koyup okuyoruz ki bozuk bir istek bellek sismesine
+	// yol acmasin.
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&govde); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("govde cozulemedi: %w", err))
+		return
+	}
+
+	if err := store.SetDeviceName(ip, govde.Name); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, map[string]string{
+		"client_ip": ip,
+		"name":      strings.TrimSpace(govde.Name),
+	})
+}
+
+// haricTutulacaklar, sayimlarin ve cihaz listesinin disinda tutulacak
+// adresleri doner: varsayilan olarak sunucunun kendi adresleri.
+// "?self=1" ile suzgec kapatilir.
+func haricTutulacaklar(r *http.Request) []string {
+	if r.URL.Query().Get("self") == "1" {
+		return nil
+	}
+	return sunucuAdresleri
+}
+
+// handleReference, qtype/rcode aciklamalarini doner. Sayfa acilisinda bir kez
+// cekilir ve onbellege alinir; her satir icin istek atilmaz.
+func handleReference(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	ref, err := store.Reference()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, ref)
+}
+
+// handleStream, canli akisi Server-Sent Events ile yayinlar.
+//
+// WebSocket yerine SSE: tek yonlu bir akis icin yeterli, kutuphane
+// gerektirmiyor ve tarayici tarafinda EventSource kopan baglantiyi
+// kendiliginden yeniden kuruyor.
+func handleStream(w http.ResponseWriter, r *http.Request) {
+	if !state.Ready() {
+		writeErr(w, http.StatusServiceUnavailable, errNotReady)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError,
+			errors.New("akis desteklenmiyor"))
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ch := state.Bus().Subscribe()
+	defer state.Bus().Unsubscribe(ch)
+
+	// Ara katmanlar sessiz baglantiyi kesebilir; duzenli bir yorum satiri
+	// baglantiyi canli tutar. Yorumlar istemcide olay olarak gorunmez.
+	ping := time.NewTicker(25 * time.Second)
+	defer ping.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+
+		case <-ping.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+
+		case e, open := <-ch:
+			if !open {
+				return
+			}
+			b, err := json.Marshal(newRow(e))
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+// ------------------------------------------------------------- veri bicimi
+
+// row, arayuzun bekledigi kayit bicimi. storage.Event'i dogrudan
+// gondermiyoruz cunku panel iki ek alana ihtiyac duyuyor: bos cevabin sebebi
+// ve gosterime hazir cevap listesi.
+type row struct {
+	TS        time.Time `json:"ts"`
+	ClientIP  string    `json:"client_ip"`
+	QName     string    `json:"qname"`
+	QType     string    `json:"qtype"`
+	Rcode     string    `json:"rcode"`
+	Answers   []string  `json:"answers"`
+	Decision  string    `json:"decision"`
+	RuleID    string    `json:"rule_id,omitempty"`
+	LatencyMS float64   `json:"latency_ms"`
+
+	// EmptyReason, cevap listesi bos oldugunda sebebini soyler. Bos string
+	// "cevap var" demektir.
+	EmptyReason string `json:"empty_reason,omitempty"`
+}
+
+func newRow(e storage.Event) row {
+	answers := e.Answers
+	if answers == nil {
+		answers = []string{}
+	}
+	return row{
+		TS:          e.TS,
+		ClientIP:    e.ClientIP,
+		QName:       e.QName,
+		QType:       e.QType,
+		Rcode:       e.Rcode,
+		Answers:     answers,
+		Decision:    e.Decision,
+		RuleID:      e.RuleID,
+		LatencyMS:   e.LatencyMS,
+		EmptyReason: emptyReason(e),
+	}
+}
+
+// emptyReason, bos cevap hucresinin yanina yazilacak aciklamayi uretir.
+// Ayrimin kendisi schema.sql'deki v_sorgular gorunumunde de tanimli; ikisi
+// ayni mantigi kullanmali, aksi halde ham tabloya bakan ile panele bakan
+// farkli sey gorur.
+func emptyReason(e storage.Event) string {
+	if len(e.Answers) > 0 {
+		return ""
+	}
+	switch {
+	case e.Rcode == "SERVFAIL":
+		return "Ust sunucu cevap vermedi - gercek kayip"
+	case e.Rcode == "NXDOMAIN":
+		return "Isim yok, cevaplanacak bir sey de yok"
+	case e.QType == "HTTPS" || e.QType == "SVCB":
+		return "Normal - bu tip A/AAAA kaydi tasimaz"
+	case e.QType == "AAAA":
+		return "Normal - ismin IPv6 kaydi yok (NODATA)"
+	default:
+		return "Bu tipte IP dondurulmez"
+	}
+}
+
+type queriesResponse struct {
+	Rows   []row `json:"rows"`
+	More   bool  `json:"more"`
+	Offset int   `json:"offset"`
+	Limit  int   `json:"limit"`
+}
+
+// --------------------------------------------------------------- yardimcilar
+
+func readyStore() (*storage.Store, error) {
+	if !state.Ready() {
+		return nil, errNotReady
+	}
+	return state.Store(), nil
+}
+
+// parseRange, "range=24h" bicimindeki pencereyi baslangic zamanina cevirir.
+func parseRange(r *http.Request, def time.Duration) (time.Time, error) {
+	d := def
+	if v := r.URL.Query().Get("range"); v != "" {
+		parsed, err := time.ParseDuration(v)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("range cozumlenemedi %q: %w", v, err)
+		}
+		if parsed <= 0 {
+			return time.Time{}, fmt.Errorf("range pozitif olmali")
+		}
+		d = parsed
+	}
+	return time.Now().Add(-d), nil
+}
+
+// parseZaman, tarih secicilerinden gelen degeri cozer.
+//
+// Tarayicinin <input type="datetime-local"> alani "2026-08-19T13:45" bicimini
+// gonderir; saat dilimi tasimaz ve KULLANICININ YEREL saatini kasteder. O
+// yuzden time.Local ile ayristiriyoruz -- UTC varsayarsak secilen aralik saat
+// farki kadar kayar. Tam RFC3339 gonderilirse o da kabul edilir.
+func parseZaman(v string) (time.Time, error) {
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, v, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("tarih cozumlenemedi %q", v)
+}
+
+func parseInt(v string, def int) (int, error) {
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, fmt.Errorf("sayi bekleniyordu, %q geldi", v)
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("negatif olamaz")
+	}
+	return n, nil
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Errorf("json yazilamadi: %v", err)
+	}
+}
+
+func writeErr(w http.ResponseWriter, code int, err error) {
+	log.Errorf("istek basarisiz (%d): %v", code, err)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
