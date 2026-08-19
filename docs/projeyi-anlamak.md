@@ -232,7 +232,7 @@ yolunun dışındadır.
 
 ---
 
-## 5. Dosya dosya
+## 5. Dosya dosya — ve hangi satıra bakmalısın
 
 | Dosya | Görevi |
 |---|---|
@@ -249,21 +249,127 @@ yolunun dışındadır.
 | [tools/dnsprobe](../tools/dnsprobe) | Port belirterek sorgu atar, yük testi ve gecikme ölçümü |
 | [tools/dbcheck](../tools/dbcheck) | Veritabanını komut satırından okur, `-checkpoint` |
 
+### Kodu okuma sırası
+
+Dosyaları rastgele açma. Aşağıdaki sıra, bir sorgunun izlediği yolu takip
+eder; her turun sonunda o katmanı anlamış olursun.
+
+**Tur 1 — Program nasıl ayağa kalkıyor**
+
+| Satır | Ne göreceksin |
+|---|---|
+| [main.go:14](../main.go#L14) | Alt çizgili import. Tek amacı paketin `init()`'ini tetiklemek |
+| [main.go:30-32](../main.go#L30-L32) | `ourPlugins` haritası: hangi yerleşik eklentiden **önce** ekleneceğiz |
+| [main.go:34-43](../main.go#L34-L43) | `init()` — `dnsserver.Directives` listesini yeniden kuruyor. Zincir sırasının belirlendiği yer |
+| [main.go:45-47](../main.go#L45-L47) | `coremain.Run()` — buradan sonrası CoreDNS'in kendi kodu |
+| [Corefile:10](../Corefile#L10) | `bind Wi-Fi 127.0.0.1` ve üstündeki gerekçe yorumu |
+| [Corefile:12-18](../Corefile#L12-L18) | `querylog` bloğu — ayarların Corefile karşılığı |
+| [querylog/setup.go:16](../querylog/setup.go#L16) | `plugin.Register` — eklentinin CoreDNS'e tanıtıldığı tek satır |
+
+**Tur 2 — Bir sorgu nasıl işleniyor (en önemli tur)**
+
+| Satır | Ne göreceksin |
+|---|---|
+| [querylog.go:36-45](../querylog/querylog.go#L36-L45) | `ServeDNS` başlangıcı: sayaç, `recorder` sarmalama, `NextOrFailure` ile zinciri aşağı çağırma |
+| [querylog.go:97-105](../querylog/querylog.go#L97-L105) | **Recorder deseni.** Gömülü `dns.ResponseWriter` sayesinde tüm metotlar devralınıyor, yalnızca `WriteMsg` ezilip cevabın kopyası saklanıyor |
+| [querylog.go:48](../querylog/querylog.go#L48) | Gecikme hesabı — zincir döndükten sonra |
+| [querylog.go:50-60](../querylog/querylog.go#L50-L60) | Cevaptan IP çıkarma. **Yalnızca `A` ve `AAAA`** okunuyor; `HTTPS` satırlarının neden boş göründüğünün cevabı burada |
+| [querylog.go:64-66](../querylog/querylog.go#L64-L66) | Gerçek `rcode` mesajdan okunuyor — bazı eklentiler cevabı yazıp yine de "başarılı" döndürür |
+| [querylog.go:76-89](../querylog/querylog.go#L76-L89) | `Sink.Push` — DNS yolunda `db.Exec` **yok**, sadece kuyruğa bırakma |
+
+**Tur 3 — Kayıt DNS'i neden yavaşlatmıyor**
+
+| Satır | Ne göreceksin |
+|---|---|
+| [sink.go:18-34](../querylog/sink.go#L18-L34) | `Sink` yapısı ve tanılama sayaçları (`dropped`, `written`, `failed`) |
+| [sink.go:57-67](../querylog/sink.go#L57-L67) | **Projenin altın kuralı.** `select` + `default`: kuyruk doluysa kayıt düşer, ama asla bloklanmaz |
+| [sink.go:83-101](../querylog/sink.go#L83-L101) | Arka plan döngüsü: batch dolunca veya ticker atınca yaz |
+| [sink.go:107-127](../querylog/sink.go#L107-L127) | Kapanışta kuyruğu boşaltma (`drain`) — Ctrl+C'de kayıt kaybolmamasının sebebi |
+| [sink.go:133-148](../querylog/sink.go#L133-L148) | `writeBatch` — hata olsa bile tampon sıfırlanıyor, birikip taşmıyor |
+
+**Tur 4 — Veri nereye yazılıyor**
+
+| Satır | Ne göreceksin |
+|---|---|
+| [schema.sql:5-20](../storage/schema.sql#L5-L20) | Ana tablo. Boş duran sütunlar (`decision`, `rule_id`, `profile`…) sonraki fazlar için |
+| [schema.sql:22-25](../storage/schema.sql#L22-L25) | İndeksler — hangi sorguların hızlı olacağını söyler |
+| [store.go:91-121](../storage/store.go#L91-L121) | `Open`: havuz ayarları, WAL açma, şemayı uygulama |
+| [store.go:124-133](../storage/store.go#L124-L133) | `withPragmas` — PRAGMA bağlantı bazlıdır, o yüzden DSN'e gömülüyor |
+| [store.go:155-194](../storage/store.go#L155-L194) | `WriteBatch` — tek transaction, `defer tx.Rollback()` deseni |
+| [store.go:24-28](../storage/store.go#L24-L28) | UTC saklama kararının gerekçesi |
+| [store.go:384-391](../storage/store.go#L384-L391) | `parseTS` — okurken yerel saate çevirme |
+| [store.go:393-400](../storage/store.go#L393-L400) | `nullable` — boş string yerine SQL NULL yazma tercihi |
+
+**Tur 5 — Okuma tarafı (M3 panelinin temeli)**
+
+| Satır | Ne göreceksin |
+|---|---|
+| [store.go:49-59](../storage/store.go#L49-L59) | `QueryFilter` — panelin filtre çubuğu birebir bunu dolduracak |
+| [store.go:198-260](../storage/store.go#L198-L260) | `Query` — WHERE cümlesinin parça parça kurulması, parametre bağlama |
+| [store.go:302-351](../storage/store.go#L302-L351) | `Stats` — metrik kartlarını besleyecek sayımlar |
+| [store.go:270-299](../storage/store.go#L270-L299) | `Devices` — cihaz listesi |
+| [schema.sql:40-66](../storage/schema.sql#L40-L66) | `ref_qtype` / `ref_rcode` — `?` ipuçlarının metin kaynağı |
+| [schema.sql:72-97](../storage/schema.sql#L72-L97) | `v_sorgular` görünümü — okunabilir başlıklar, yerel saat, "cevap neden boş" mantığı |
+
+**Tur 6 — Paylaşılan durum ve canlı akış**
+
+| Satır | Ne göreceksin |
+|---|---|
+| [state.go:1-7](../internal/state/state.go#L1-L7) | Paketin neden var olduğu, paket yorumunda yazılı |
+| [state.go:25-34](../internal/state/state.go#L25-L34) | `sync.Once` — kaç eklenti çağırırsa çağırsın tek bağlantı |
+| [bus.go:14-27](../internal/state/bus.go#L14-L27) | `EventBus` yapısı. Kütüphane kullanılmadı, 90 satırlık kendi çözümümüz |
+| [bus.go:56-67](../internal/state/bus.go#L56-L67) | `Publish` — yine `select` + `default`. Donmuş bir tarayıcı sekmesi DNS'i yavaşlatamaz |
+| [bus.go:31-52](../internal/state/bus.go#L31-L52) | `Subscribe` / `Unsubscribe` — kanal sızıntısını önleyen sözleşme |
+
+**Tur 7 — Corefile nasıl ayrıştırılıyor**
+
+| Satır | Ne göreceksin |
+|---|---|
+| [setup.go:38-71](../querylog/setup.go#L38-L71) | `setup`: `OnStartup` / `OnShutdown` kancaları ve `AddPlugin` ile zincire girme |
+| [setup.go:84-165](../querylog/setup.go#L84-L165) | `parse` — her Corefile ayarının okunduğu yer |
+| [setup.go:94-105](../querylog/setup.go#L94-L105) | `RemainingArgs` neden çıplak `NextArg` yerine kullanılıyor (tuzak yorumda anlatılmış) |
+| [setup.go:59-64](../querylog/setup.go#L59-L64) | Kapanışta veritabanının **bilerek kapatılmaması** |
+
+**Tur 8 — Testler: davranışın kanıtı**
+
+| Dosya | Ne kanıtlıyor |
+|---|---|
+| [querylog/sink_test.go](../querylog/sink_test.go) | `Push` kuyruk doluyken bloklamıyor; kapanışta kalanlar diske dökülüyor |
+| [storage/store_test.go](../storage/store_test.go) | Şema kuruluyor, WAL etkin, yazılan kayıt aynen geri okunuyor (zaman dilimi dahil), filtreler ve sayımlar doğru |
+
+Testler sadece doğrulama değil, **belgelendirme**: bir fonksiyonun ne
+garanti ettiğini en net testinden okursun.
+
+### En kritik üç yer
+
+Sadece üç şeye bakacak vaktin varsa:
+
+1. **[querylog.go:97-105](../querylog/querylog.go#L97-L105)** — recorder deseni.
+   Eklentinin cevabı nasıl gördüğü. Projenin en öğretici teknik parçası.
+2. **[sink.go:57-67](../querylog/sink.go#L57-L67)** — bloklamayan `Push`.
+   "DNS'i yavaşlatma" ilkesinin kodda karşılığı.
+3. **[main.go:34-43](../main.go#L34-L43)** — `Directives` düzenlemesi.
+   Eklentinin zincirde neden `cache`'ten önce durduğu.
+
 ---
 
 ## 6. Kritik tasarım kararları — tek bakışta
 
-| Karar | Neden |
-|---|---|
-| `ServeDNS` içinde asla `db.Exec` | DNS gecikmeye duyarlı; yazma onlarca ms sürebilir |
-| `Push` asla bloklamaz, gerekirse kayıt düşürür | Birkaç kayıt kaybetmek DNS'i yavaşlatmaktan iyi |
-| Toplu yazma (256 / 500 ms) | SQLite her transaction'da `fsync` eder |
-| `querylog` zincirde `cache`'ten önce | Önbellekten karşılanan sorgular da kaydedilsin |
-| Zaman damgaları UTC | M8'deki SNI korelasyonu aynı zaman eksenini gerektiriyor |
-| Şema baştan geniş | Sonradan migration yazmamak için |
-| `bind` jokerle değil arayüz adıyla | ICS çakışması + taşınabilirlik + gizlilik |
-| Açıklamalar veritabanında (`ref_*`) | Tek kaynak: hem ham tablo hem panel aynı metni kullansın |
-| Kapanışta veritabanı **kapatılmıyor** | CoreDNS yeniden yüklendiğinde aynı bağlantı kullanılacak |
+| Karar | Neden | Kodda nerede |
+|---|---|---|
+| `ServeDNS` içinde asla `db.Exec` | DNS gecikmeye duyarlı; yazma onlarca ms sürebilir | [querylog.go:76-89](../querylog/querylog.go#L76-L89) |
+| `Push` asla bloklamaz, gerekirse kayıt düşürür | Birkaç kayıt kaybetmek DNS'i yavaşlatmaktan iyi | [sink.go:57-67](../querylog/sink.go#L57-L67) |
+| Toplu yazma (256 / 500 ms) | SQLite her transaction'da `fsync` eder | [sink.go:83-101](../querylog/sink.go#L83-L101), [store.go:155-194](../storage/store.go#L155-L194) |
+| `querylog` zincirde `cache`'ten önce | Önbellekten karşılanan sorgular da kaydedilsin | [main.go:30-43](../main.go#L30-L43) |
+| Zaman damgaları UTC | M8'deki SNI korelasyonu aynı zaman eksenini gerektiriyor | [store.go:24-28](../storage/store.go#L24-L28), [store.go:384-391](../storage/store.go#L384-L391) |
+| Şema baştan geniş | Sonradan migration yazmamak için | [schema.sql:1-20](../storage/schema.sql#L1-L20) |
+| WAL modu | Yazma okumayı bloklamasın; panel canlı akarken kilitlenme olmasın | [store.go:107-113](../storage/store.go#L107-L113) |
+| Cevabı görmek için sarmalayıcı | Eklentinin elinde sadece soru var; cevabı `forward` yazıyor | [querylog.go:97-105](../querylog/querylog.go#L97-L105) |
+| `bind` jokerle değil arayüz adıyla | ICS çakışması + taşınabilirlik + gizlilik | [Corefile:2-10](../Corefile#L2-L10) |
+| Açıklamalar veritabanında (`ref_*`) | Tek kaynak: hem ham tablo hem panel aynı metni kullansın | [schema.sql:27-97](../storage/schema.sql#L27-L97) |
+| Tek örnekli paylaşılan durum | Panelden yapılan değişiklik filtre eklentisine ulaşsın | [state.go:25-34](../internal/state/state.go#L25-L34) |
+| Yayın hattı da bloklamaz | Donmuş bir tarayıcı sekmesi DNS yolunu yavaşlatmasın | [bus.go:56-67](../internal/state/bus.go#L56-L67) |
+| Kapanışta veritabanı **kapatılmıyor** | CoreDNS yeniden yüklendiğinde aynı bağlantı kullanılacak | [setup.go:59-64](../querylog/setup.go#L59-L64) |
 
 ---
 
