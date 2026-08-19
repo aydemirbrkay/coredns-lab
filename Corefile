@@ -18,8 +18,10 @@
     }
 
     # Panel DNS zincirine girmez, yalnizca bir HTTP sunucusu baslatir.
-    # Varsayilan olarak sadece bu makineden erisilebilir: panelde henuz
-    # kimlik dogrulamasi yok, aga acmak tum DNS gecmisini herkese acmak olur.
+    #
+    # Sadece bu makineden erisilebilir. Panelde kimlik dogrulamasi VAR (M3.5)
+    # ama tasima duz HTTP: aga acmadan once TLS gerekir, yoksa parolalar ag
+    # uzerinde acik gider.
     controlpanel 127.0.0.1:8080
 
     forward . 1.1.1.1 8.8.8.8

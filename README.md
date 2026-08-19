@@ -154,7 +154,9 @@ aralığı kadar kayıt kaybolabilir — veritabanı bozulmaz, WAL kurtarır.
 go test ./...
 ```
 
-Kapsanan davranışlar:
+51 test, beş pakette. Kapsanan davranışlar:
+
+**Depolama ve ölçüm** (`storage`, `querylog`, `internal/state` — 17 test)
 
 - Şema oluşuyor, WAL etkinleşiyor
 - Yazılan kayıt aynı şekilde geri okunuyor (zaman dilimi dahil)
@@ -163,6 +165,22 @@ Kapsanan davranışlar:
 - **`Push` kuyruk doluyken bloklamıyor** (DNS yolunun kilitlenmemesi)
 - **`EventBus.Publish` yavaş abone yüzünden bloklamıyor**
 - Kapanışta kalan kayıtlar diske dökülüyor
+
+**Panel uçları** (`controlpanel` — 13 test)
+
+- Filtreler, sayfalama, cihaz adı atama, SSE akışı, hazır olmayan veritabanı
+
+**Kimlik doğrulama** (`auth` — 21 test)
+
+- Argon2id doğrulaması, aynı parolanın farklı hash üretmesi (tuz)
+- Parola ve kullanıcı adı politikaları
+- Kullanıcı yaşam döngüsü, son yöneticinin silinememesi
+- Oturum yaşam döngüsü, süresi dolmuş oturumun reddi, kullanıcı silinince
+  oturumlarının da silinmesi
+- CSRF başlığı olmadan yazma reddi, rol kontrolü, denetim kaydı, kaba kuvvet
+  kısıtı
+- **Parola değiştirme:** yanlış mevcut parola reddi, politika uygulanması,
+  diğer oturumların kapanıp değişikliği yapan oturumun korunması
 
 ---
 
@@ -184,10 +202,10 @@ gecikme tamamen üst sunucuya (1.1.1.1) gitme süresi, yazma katmanı eklemiyor.
 
 Sunucu çalışırken **http://127.0.0.1:8080** adresini aç.
 
-Varsayılan olarak yalnızca bu makineden erişilebilir: panelde henüz kimlik
-doğrulaması yok, ağa açmak tüm DNS geçmişini aynı ağdaki herkese açmak olurdu.
-Adresi `Corefile`'daki `controlpanel` satırından değiştirebilirsin — ama önce
-`withAuth` ara katmanının içi doldurulmalı.
+Panel kimlik doğrulaması ister (M3.5), ama varsayılan olarak yine de yalnızca
+bu makineden erişilebilir. Adresi `Corefile`'daki `controlpanel` satırından
+değiştirebilirsin — **ama önce TLS gerekir:** panel düz HTTP konuşuyor, ağa
+açarsan parolalar ağ üzerinde açık gider.
 
 - **Panel sekmesi:** dört metrik kartı, zaman içinde sorgu grafiği (pencereye
   göre 5dk/15dk/1s/6s dilimler), en çok sorulan alan adları, canlı akış (SSE),
@@ -214,8 +232,18 @@ yönetici olur. Sonrasında serbest kayıt kapanır, yeni kullanıcıları panel
 Parolalar **Argon2id** ile saklanır (64 MB bellek, 3 geçiş, rastgele tuz).
 Kimlik bilgileri `auth.db` dosyasında, ölçüm veritabanından ayrı durur.
 
-Parolanı unutursan `auth.db` dosyasını sil — panel yeniden kurulum ekranıyla
-açılır. Ölçüm verisi etkilenmez.
+Parolanı değiştirmek için başlık çubuğundaki **Parola** düğmesini kullan; her
+rol kendi parolasını değiştirebilir. Mevcut parola sorulur ve değişiklikten
+sonra **diğer cihazlardaki oturumların kapanır** — işlemi yaptığın oturum açık
+kalır.
+
+Yönetici başkasının parolasını değiştiremez; bu bilinçli bir sınır. Böyle bir
+yetki, yöneticinin bir hesabı devralıp o kişinin adıyla işlem yapmasına izin
+verirdi ve denetim kaydı yanlış kişiyi gösterirdi.
+
+Parolanı tamamen unutursan `auth.db` dosyasını sil — panel yeniden kurulum
+ekranıyla açılır. Ölçüm verisi etkilenmez, ama tüm hesaplar ve denetim kaydı
+gider.
 
 Ayrıntı: [docs/m3-m35.md](docs/m3-m35.md)
 
