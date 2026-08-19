@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aydemirbrkay/coredns-lab/auth"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
@@ -208,10 +210,32 @@ func handleSetDeviceName(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+
+	if denetle != nil {
+		u, _ := auth.KullaniciCtx(r.Context())
+		ad := strings.TrimSpace(govde.Name)
+		if ad == "" {
+			ad = "(ad kaldirildi)"
+		}
+		denetle(u.Ad, "cihaz_adi", ip+" -> "+ad, istemciIP(r))
+	}
+
 	writeJSON(w, map[string]string{
 		"client_ip": ip,
 		"name":      strings.TrimSpace(govde.Name),
 	})
+}
+
+// denetle, denetim kaydina yazan fonksiyon. setup asamasinda auth deposuna
+// baglanir; nil kalirsa (testlerde) sessizce atlanir.
+var denetle func(kullanici, eylem, detay, ip string)
+
+func istemciIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 // haricTutulacaklar, sayimlarin ve cihaz listesinin disinda tutulacak

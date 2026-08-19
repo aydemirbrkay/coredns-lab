@@ -7,9 +7,15 @@
 const CANLI_SINIR = 200;   // canli akista tutulacak en fazla satir
 const YENILE_MS   = 15000; // kartlarin, grafiklerin ve cihaz listesinin tazelenme araligi
 
+// Durum degistiren her istek bu basligi tasir. Baska bir siteden gonderilen
+// form bu basligi ekleyemez (tarayici once CORS on kontrolu ister ve sunucu
+// buna izin vermez) -- CSRF savunmasinin panel tarafi.
+const CSRF_BASLIK = 'X-Panel-Istek';
+
 let referans = { qtype: {}, rcode: {} }; // "?" ipuclarinin metinleri
 let sayfa = 0;                            // kayitlar sekmesindeki ofset sayaci
 let cihazDizini = [];                     // {ip, name} -- isimden IP cozmek icin
+let ben = null;                           // giris yapmis kullanici
 
 // --------------------------------------------------------------- yardimcilar
 
@@ -38,6 +44,11 @@ function hata(mesaj) {
 
 async function getir(yol) {
   const cevap = await fetch(yol);
+  // Oturum suresi dolduysa panelde kalmanin anlami yok; giris ekranina don.
+  if (cevap.status === 401) {
+    window.location.href = '/giris.html';
+    throw new Error('oturum sona erdi');
+  }
   if (!cevap.ok) {
     let detay = cevap.statusText;
     try { detay = (await cevap.json()).error || detay; } catch (_) {}
@@ -45,6 +56,32 @@ async function getir(yol) {
   }
   return cevap.json();
 }
+
+// Durum degistiren istekler: CSRF basligi eklenir, 401'de giris ekranina donulur.
+async function yolla(yontem, yol, govde) {
+  const secenekler = {
+    method: yontem,
+    headers: { [CSRF_BASLIK]: '1' },
+  };
+  if (govde !== undefined) {
+    secenekler.headers['Content-Type'] = 'application/json';
+    secenekler.body = JSON.stringify(govde);
+  }
+
+  const cevap = await fetch(yol, secenekler);
+  if (cevap.status === 401) {
+    window.location.href = '/giris.html';
+    throw new Error('oturum sona erdi');
+  }
+  if (!cevap.ok) {
+    let detay = cevap.statusText;
+    try { detay = (await cevap.json()).error || detay; } catch (_) {}
+    throw new Error(detay);
+  }
+  return cevap.json().catch(() => ({}));
+}
+
+const yoneticiMi = () => ben && ben.rol === 'yonetici';
 
 // Iki sekmenin zaman penceresi AYRIDIR: Panel kendi grafiginin yanindaki
 // seciciyi, Kayitlar kendi filtre cubugundakini kullanir. Boylece bir sekmede
@@ -280,7 +317,8 @@ async function yukleCihazlar() {
           <td>${esc(d.client_ip)}</td>
           <td><input class="ad-giris" data-ip="${esc(d.client_ip)}"
                      value="${esc(d.client_name || '')}"
-                     placeholder="isim ver…" maxlength="64"></td>
+                     placeholder="${yoneticiMi() ? 'isim ver…' : '–'}"
+                     maxlength="64" ${yoneticiMi() ? '' : 'readonly'}></td>
           <td class="num">${d.queries}</td>
           <td>${esc(saat(d.last_seen, true))}</td>
         </tr>`).join('')
@@ -303,17 +341,12 @@ async function yukleCihazlar() {
     .map((d) => `<option value="${esc(cihazEtiketi(d))}"></option>`).join('');
 }
 
-// Cihaz adini kaydeder. Bos ad ismi kaldirir.
+// Cihaz adini kaydeder. Bos ad ismi kaldirir. Yonetici yetkisi ister.
 async function isimKaydet(ip, ad) {
-  const cevap = await fetch('/api/devices/' + encodeURIComponent(ip), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: ad }),
-  });
-  if (!cevap.ok) {
-    let detay = cevap.statusText;
-    try { detay = (await cevap.json()).error || detay; } catch (_) {}
-    throw new Error('İsim kaydedilemedi: ' + detay);
+  try {
+    await yolla('PUT', '/api/devices/' + encodeURIComponent(ip), { name: ad });
+  } catch (e) {
+    throw new Error('İsim kaydedilemedi: ' + e.message);
   }
 }
 
@@ -340,6 +373,36 @@ async function yukleKayitlar() {
   $('p-durum').textContent = `${ilk}–${sonuc.offset + sonuc.rows.length}`;
   $('p-onceki').disabled = sayfa === 0;
   $('p-sonraki').disabled = !sonuc.more;
+}
+
+// ------------------------------------------------------ kullanici yonetimi
+
+async function yukleKullanicilar() {
+  const liste = await getir('/api/users');
+
+  $('kullanici-listesi').innerHTML = liste.map((u) => `<tr>
+      <td>${esc(u.kullanici_adi)}${u.id === ben.id ? ' <span class="etiket allow">sen</span>' : ''}</td>
+      <td><span class="etiket ${u.rol === 'yonetici' ? 'bypass' : 'pasif'}">${esc(u.rol)}</span></td>
+      <td>${esc(saat(u.olusturuldu, true))}</td>
+      <td>${u.son_giris ? esc(saat(u.son_giris, true)) : '<span class="bosluk">hiç girmedi</span>'}</td>
+      <td>${u.id === ben.id
+        ? ''
+        : `<button class="ghost kullanici-sil" data-id="${u.id}" data-ad="${esc(u.kullanici_adi)}">Sil</button>`}</td>
+    </tr>`).join('');
+}
+
+async function yukleDenetim() {
+  const kayitlar = await getir('/api/audit?limit=200');
+
+  $('denetim-listesi').innerHTML = kayitlar.length
+    ? kayitlar.map((k) => `<tr>
+        <td>${esc(saat(k.ts, true))}</td>
+        <td>${esc(k.kullanici || '–')}</td>
+        <td>${esc(k.eylem)}</td>
+        <td>${esc(k.detay || '')}</td>
+        <td>${esc(k.ip || '')}</td>
+      </tr>`).join('')
+    : '<tr class="bos"><td colspan="5">Kayıt yok.</td></tr>';
 }
 
 // -------------------------------------------------------------- canli akis
@@ -407,9 +470,15 @@ function sekmeKur() {
     dugme.addEventListener('click', () => {
       document.querySelectorAll('.tab').forEach((d) => d.classList.remove('is-active'));
       dugme.classList.add('is-active');
-      $('tab-panel').hidden    = dugme.dataset.tab !== 'panel';
-      $('tab-kayitlar').hidden = dugme.dataset.tab !== 'kayitlar';
-      if (dugme.dataset.tab === 'kayitlar') yukleKayitlar().catch((e) => hata(e.message));
+      $('tab-panel').hidden        = dugme.dataset.tab !== 'panel';
+      $('tab-kayitlar').hidden     = dugme.dataset.tab !== 'kayitlar';
+      $('tab-kullanicilar').hidden = dugme.dataset.tab !== 'kullanicilar';
+
+      if (dugme.dataset.tab === 'kayitlar') {
+        yukleKayitlar().catch((e) => hata(e.message));
+      } else if (dugme.dataset.tab === 'kullanicilar') {
+        Promise.all([yukleKullanicilar(), yukleDenetim()]).catch((e) => hata(e.message));
+      }
     });
   });
 }
@@ -456,6 +525,47 @@ function olaylariBagla() {
       dugme.disabled = false;
       dugme.textContent = 'Yenile';
     }
+  });
+
+  $('cikis').addEventListener('click', async () => {
+    try {
+      await yolla('POST', '/api/auth/cikis');
+    } catch (_) { /* zaten cikmis olabilir */ }
+    window.location.href = '/giris.html';
+  });
+
+  $('kullanici-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await yolla('POST', '/api/users', {
+        kullanici_adi: $('k-ad').value.trim(),
+        parola: $('k-parola').value,
+        rol: $('k-rol').value,
+      });
+      $('k-ad').value = '';
+      $('k-parola').value = '';
+      hata(null);
+      await Promise.all([yukleKullanicilar(), yukleDenetim()]);
+    } catch (err) {
+      hata(err.message);
+    }
+  });
+
+  $('kullanici-listesi').addEventListener('click', async (e) => {
+    const dugme = e.target.closest('.kullanici-sil');
+    if (!dugme) return;
+    if (!confirm(`"${dugme.dataset.ad}" hesabı silinsin mi? Açık oturumları da kapanır.`)) return;
+    try {
+      await yolla('DELETE', '/api/users/' + dugme.dataset.id);
+      hata(null);
+      await Promise.all([yukleKullanicilar(), yukleDenetim()]);
+    } catch (err) {
+      hata(err.message);
+    }
+  });
+
+  $('denetim-yenile').addEventListener('click', () => {
+    yukleDenetim().catch((e) => hata(e.message));
   });
 
   // Aktif cihaz kartina tiklayinca alttaki cihaz listesine kaydir.
@@ -520,6 +630,19 @@ async function tazele() {
 }
 
 async function basla() {
+  // Once kim oldugumuzu ogren. Oturum yoksa getir() zaten giris ekranina
+  // yonlendirir; panel hic cizilmez.
+  try {
+    ben = await getir('/api/auth/ben');
+  } catch (_) {
+    return;
+  }
+
+  $('kim').textContent = `${ben.kullanici_adi} · ${ben.rol}`;
+  if (yoneticiMi()) {
+    $('tab-kullanicilar-dugme').hidden = false;
+  }
+
   sekmeKur();
   olaylariBagla();
   ipucuKur();

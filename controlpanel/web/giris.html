@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coredns-lab — giriş</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="giris-sayfa">
+
+<main class="giris-kutu">
+  <div class="brand">
+    <span class="dot"></span>
+    <h1>coredns-lab</h1>
+  </div>
+
+  <h2 id="baslik">Giriş</h2>
+  <p id="aciklama" class="giris-aciklama"></p>
+
+  <div id="hata" class="hata" hidden></div>
+
+  <form id="form" autocomplete="on">
+    <label>
+      Kullanıcı adı
+      <input id="ad" name="username" type="text" autocomplete="username"
+             required autofocus maxlength="32">
+    </label>
+
+    <label>
+      Parola
+      <input id="parola" name="password" type="password"
+             autocomplete="current-password" required maxlength="256">
+    </label>
+
+    <label id="tekrar-alan" hidden>
+      Parola (tekrar)
+      <input id="tekrar" type="password" autocomplete="new-password" maxlength="256">
+    </label>
+
+    <ul id="politika" class="politika" hidden>
+      <li>En az 12 karakter</li>
+      <li>Yalnızca harf veya yalnızca rakam olamaz</li>
+      <li>Kullanıcı adıyla aynı olamaz</li>
+    </ul>
+
+    <button id="gonder" type="submit">Giriş yap</button>
+  </form>
+</main>
+
+<script src="giris.js"></script>
+</body>
+</html>

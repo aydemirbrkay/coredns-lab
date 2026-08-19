@@ -19,12 +19,17 @@
       <select id="cihaz"><option value="">tüm cihazlar</option></select>
     </label>
     <span id="conn" class="conn" data-state="baglaniyor">bağlanıyor…</span>
+    <span class="kullanici">
+      <span id="kim">–</span>
+      <button id="cikis" class="ghost">Çıkış</button>
+    </span>
   </div>
 </header>
 
 <nav class="tabs" role="tablist">
   <button class="tab is-active" data-tab="panel" role="tab">Panel</button>
   <button class="tab" data-tab="kayitlar" role="tab">Kayıtlar</button>
+  <button class="tab" data-tab="kullanicilar" role="tab" id="tab-kullanicilar-dugme" hidden>Kullanıcılar</button>
 </nav>
 
 <div id="hata" class="hata" hidden></div>
@@ -188,6 +193,60 @@
     <span id="p-durum">–</span>
     <button id="p-sonraki" disabled>Sonraki →</button>
   </div>
+
+</main>
+
+<!-- ----------------------------------------------- KULLANICILAR (yonetici) -->
+<main id="tab-kullanicilar" class="tabpane" hidden>
+
+  <section class="panelbox">
+    <h2>Yeni kullanıcı</h2>
+    <form id="kullanici-form" class="filtreler">
+      <label>Kullanıcı adı
+        <input id="k-ad" type="text" required maxlength="32" autocomplete="off">
+      </label>
+      <label>Parola
+        <input id="k-parola" type="password" required maxlength="256" autocomplete="new-password">
+      </label>
+      <label>Rol
+        <select id="k-rol">
+          <option value="izleyici" selected>izleyici — yalnızca görüntüler</option>
+          <option value="yonetici">yönetici — her şeyi yapar</option>
+        </select>
+      </label>
+      <button type="submit">Ekle</button>
+    </form>
+    <p class="empty-metin">
+      Parola en az 12 karakter olmalı, yalnızca harf veya yalnızca rakam olamaz.
+    </p>
+  </section>
+
+  <section class="panelbox">
+    <h2>Kullanıcılar</h2>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr><th>Kullanıcı adı</th><th>Rol</th><th>Oluşturuldu</th><th>Son giriş</th><th></th></tr>
+        </thead>
+        <tbody id="kullanici-listesi"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Denetim kaydı</h2>
+      <button id="denetim-yenile" class="ghost">Yenile</button>
+    </div>
+    <div class="tablewrap uzun">
+      <table class="grid">
+        <thead>
+          <tr><th>Zaman</th><th>Kullanıcı</th><th>Eylem</th><th>Detay</th><th>IP</th></tr>
+        </thead>
+        <tbody id="denetim-listesi"></tbody>
+      </table>
+    </div>
+  </section>
 
 </main>
 

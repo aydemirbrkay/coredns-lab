@@ -1,0 +1,498 @@
+package auth
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const gecerliParola = "cok-guclu-parola-42"
+
+func yeniStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+// ------------------------------------------------------------------ Argon2id
+
+func TestParolaHashleVeDogrula(t *testing.T) {
+	hash, err := ParolaHashle(gecerliParola)
+	if err != nil {
+		t.Fatalf("ParolaHashle: %v", err)
+	}
+
+	if !strings.HasPrefix(hash, "$argon2id$") {
+		t.Errorf("kayit argon2id bicimi degil: %q", hash)
+	}
+	// Parametreler kayitta tasinmali ki ileride guclendirilebilsinler.
+	if !strings.Contains(hash, "m=65536,t=3,p=4") {
+		t.Errorf("parametreler kayitta yok: %q", hash)
+	}
+	if strings.Contains(hash, gecerliParola) {
+		t.Fatal("parola kayitta duz metin olarak gecmemeli")
+	}
+
+	if !ParolaDogrula(hash, gecerliParola) {
+		t.Error("dogru parola dogrulanmadi")
+	}
+	if ParolaDogrula(hash, gecerliParola+"x") {
+		t.Error("yanlis parola kabul edildi")
+	}
+	if ParolaDogrula("bozuk-kayit", gecerliParola) {
+		t.Error("bozuk kayit kabul edildi")
+	}
+}
+
+func TestAyniParolaFarkliHashUretir(t *testing.T) {
+	// Her kayit icin rastgele tuz: ayni parolayi kullanan iki kullanici ayni
+	// hash'e sahip olmamali, yoksa gokkusagi tablosu ikisini birden cozer.
+	a, err := ParolaHashle(gecerliParola)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParolaHashle(gecerliParola)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a == b {
+		t.Error("ayni parola ayni hash uretti; tuz kullanilmiyor")
+	}
+	// Ikisi de dogrulanabilmeli.
+	if !ParolaDogrula(a, gecerliParola) || !ParolaDogrula(b, gecerliParola) {
+		t.Error("farkli tuzlu kayitlar dogrulanamadi")
+	}
+}
+
+// ------------------------------------------------------------- politikalar
+
+func TestParolaPolitikasi(t *testing.T) {
+	testler := []struct {
+		ad     string
+		parola string
+		kabul  bool
+	}{
+		{"kisa", "abc123", false},
+		{"sadece harf", "abcdefghijklm", false},
+		{"sadece rakam", "1234567890123", false},
+		{"yaygin", "password123", false},
+		{"gecerli", "cok-guclu-parola-42", true},
+		{"gecerli uzun", "Bu Bir Parola 2026!", true},
+	}
+	for _, tt := range testler {
+		t.Run(tt.ad, func(t *testing.T) {
+			err := ParolaPolitikasi("berkay", tt.parola)
+			if tt.kabul && err != nil {
+				t.Errorf("kabul edilmeliydi: %v", err)
+			}
+			if !tt.kabul && err == nil {
+				t.Error("reddedilmeliydi")
+			}
+		})
+	}
+
+	if err := ParolaPolitikasi("cokuzunkullaniciadi1", "cokuzunkullaniciadi1"); err == nil {
+		t.Error("parola kullanici adiyla ayni olmamali")
+	}
+}
+
+func TestAdPolitikasi(t *testing.T) {
+	if err := AdPolitikasi("ab"); err == nil {
+		t.Error("cok kisa ad reddedilmeliydi")
+	}
+	if err := AdPolitikasi("berkay bosluklu"); err == nil {
+		t.Error("bosluklu ad reddedilmeliydi")
+	}
+	if err := AdPolitikasi("berkay.aydemir_1"); err != nil {
+		t.Errorf("gecerli ad reddedildi: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------- kullanici
+
+func TestKullaniciEkleVeGiris(t *testing.T) {
+	s := yeniStore(t)
+
+	if n, _ := s.KullaniciSayisi(); n != 0 {
+		t.Fatalf("bos veritabaninda %d kullanici var", n)
+	}
+
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatalf("KullaniciEkle: %v", err)
+	}
+	if !u.YoneticiMi() {
+		t.Error("rol yonetici olmaliydi")
+	}
+
+	// Ayni ad ikinci kez eklenemez; buyuk/kucuk harf farki da yeni hesap
+	// acmaya yetmemeli (COLLATE NOCASE).
+	if _, err := s.KullaniciEkle("Berkay", gecerliParola, RolIzleyici); err != ErrKullaniciVar {
+		t.Errorf("tekrar eden kullanici adi kabul edildi: %v", err)
+	}
+
+	gelen, token, err := s.Giris("berkay", gecerliParola)
+	if err != nil {
+		t.Fatalf("Giris: %v", err)
+	}
+	if gelen.ID != u.ID || token == "" {
+		t.Errorf("giris sonucu beklenmedik: %+v token=%q", gelen, token)
+	}
+
+	if _, _, err := s.Giris("berkay", "yanlis-parola-123"); err != ErrKimlikGecersiz {
+		t.Errorf("yanlis parola kabul edildi: %v", err)
+	}
+	if _, _, err := s.Giris("olmayan", gecerliParola); err != ErrKimlikGecersiz {
+		t.Errorf("olmayan kullanici icin farkli hata dondu: %v", err)
+	}
+}
+
+func TestSonYoneticiSilinemez(t *testing.T) {
+	s := yeniStore(t)
+
+	yonetici, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatal(err)
+	}
+	izleyici, err := s.KullaniciEkle("ayse", gecerliParola, RolIzleyici)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Tek yonetici silinirse panele girilemez hale gelir.
+	if err := s.KullaniciSil(yonetici.ID); err == nil {
+		t.Error("son yonetici silinebildi")
+	}
+	// Izleyici silinebilmeli.
+	if err := s.KullaniciSil(izleyici.ID); err != nil {
+		t.Errorf("izleyici silinemedi: %v", err)
+	}
+	if err := s.KullaniciSil(9999); err != ErrKullaniciYok {
+		t.Errorf("olmayan kullanici icin ErrKullaniciYok bekleniyordu: %v", err)
+	}
+}
+
+// ------------------------------------------------------------------ oturum
+
+func TestOturumYasamDongusu(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, token, err := s.Giris("berkay", gecerliParola)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gelen, err := s.Oturum(token)
+	if err != nil {
+		t.Fatalf("gecerli oturum reddedildi: %v", err)
+	}
+	if gelen.ID != u.ID {
+		t.Errorf("oturum yanlis kullaniciyi dondu: %+v", gelen)
+	}
+
+	if _, err := s.Oturum("uydurma-jeton"); err != ErrOturumGecersiz {
+		t.Errorf("uydurma jeton kabul edildi: %v", err)
+	}
+	if _, err := s.Oturum(""); err != ErrOturumGecersiz {
+		t.Errorf("bos jeton kabul edildi: %v", err)
+	}
+
+	// Jetonun kendisi veritabaninda saklanmamali, yalnizca ozeti.
+	var n int
+	if err := s.db.QueryRow(
+		"SELECT COUNT(*) FROM sessions WHERE token_hash = ?", token).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Error("jeton veritabaninda duz olarak saklanmis")
+	}
+
+	if err := s.OturumKapat(token); err != nil {
+		t.Fatalf("OturumKapat: %v", err)
+	}
+	if _, err := s.Oturum(token); err != ErrOturumGecersiz {
+		t.Error("cikistan sonra oturum hala gecerli")
+	}
+}
+
+func TestSuresiDolmusOturumReddedilir(t *testing.T) {
+	s := yeniStore(t)
+	u, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	token, err := s.OturumAc(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bitis zamanini gecmise cek.
+	if _, err := s.db.Exec("UPDATE sessions SET biter = ? WHERE token_hash = ?",
+		time.Now().Add(-time.Minute).UTC().Format(tsLayout), TokenOzeti(token)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.Oturum(token); err != ErrOturumGecersiz {
+		t.Errorf("suresi dolmus oturum kabul edildi: %v", err)
+	}
+}
+
+func TestKullaniciSilininceOturumlariDaSilinir(t *testing.T) {
+	s := yeniStore(t)
+	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
+		t.Fatal(err)
+	}
+	izleyici, err := s.KullaniciEkle("ayse", gecerliParola, RolIzleyici)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, token, err := s.Giris("ayse", gecerliParola)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Oturum(token); err != nil {
+		t.Fatalf("oturum acilmadi: %v", err)
+	}
+
+	// ON DELETE CASCADE calismali (foreign_keys pragma'si acik olmali).
+	if err := s.KullaniciSil(izleyici.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Oturum(token); err != ErrOturumGecersiz {
+		t.Error("kullanici silindigi halde oturumu gecerli kaldi")
+	}
+}
+
+// ------------------------------------------------------------- HTTP katmani
+
+// testSunucu, Koru ile sarmalanmis kucuk bir yonlendirme tablosu kurar.
+func testSunucu(t *testing.T) (*Store, http.Handler) {
+	t.Helper()
+	s := yeniStore(t)
+	h := NewHandlers(s)
+
+	mux := http.NewServeMux()
+	h.Baglan(mux)
+	mux.HandleFunc("GET /api/veri", func(w http.ResponseWriter, r *http.Request) {
+		jsonYaz(w, http.StatusOK, map[string]bool{"tamam": true})
+	})
+	mux.Handle("PUT /api/yaz", h.YoneticiGerekir(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			jsonYaz(w, http.StatusOK, map[string]bool{"tamam": true})
+		})))
+
+	return s, h.Koru(mux)
+}
+
+func istek(t *testing.T, h http.Handler, yontem, yol, govde string, cerez *http.Cookie, csrf bool) *httptest.ResponseRecorder {
+	t.Helper()
+	var r *http.Request
+	if govde == "" {
+		r = httptest.NewRequest(yontem, yol, nil)
+	} else {
+		r = httptest.NewRequest(yontem, yol, strings.NewReader(govde))
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if csrf {
+		r.Header.Set(csrfBaslik, "1")
+	}
+	if cerez != nil {
+		r.AddCookie(cerez)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+func oturumCerezi(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == cerezAdi {
+			return c
+		}
+	}
+	t.Fatalf("oturum cerezi donmedi (durum %d): %s", rec.Code, rec.Body)
+	return nil
+}
+
+func TestGirisYapmadanErisimReddedilir(t *testing.T) {
+	_, h := testSunucu(t)
+
+	rec := istek(t, h, http.MethodGet, "/api/veri", "", nil, false)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("API icin 401 bekleniyordu, gelen %d", rec.Code)
+	}
+
+	// Sayfa istegi giris ekranina yonlendirilmeli.
+	rec = istek(t, h, http.MethodGet, "/", "", nil, false)
+	if rec.Code != http.StatusSeeOther {
+		t.Errorf("sayfa icin yonlendirme bekleniyordu, gelen %d", rec.Code)
+	}
+	if konum := rec.Header().Get("Location"); konum != "/giris.html" {
+		t.Errorf("yonlendirme hedefi %q", konum)
+	}
+}
+
+func TestCSRFBasligiOlmadanYazmaReddedilir(t *testing.T) {
+	_, h := testSunucu(t)
+
+	// Basligi olmayan POST, giris ucunda bile reddedilmeli (login CSRF).
+	rec := istek(t, h, http.MethodPost, "/api/auth/kayit",
+		`{"kullanici_adi":"berkay","parola":"`+gecerliParola+`"}`, nil, false)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("CSRF basligi olmadan 403 bekleniyordu, gelen %d: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestIlkKullaniciYoneticiOlurSonrasiKapanir(t *testing.T) {
+	_, h := testSunucu(t)
+
+	rec := istek(t, h, http.MethodPost, "/api/auth/kayit",
+		`{"kullanici_adi":"berkay","parola":"`+gecerliParola+`"}`, nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ilk kayit basarisiz (%d): %s", rec.Code, rec.Body)
+	}
+
+	var u User
+	if err := json.Unmarshal(rec.Body.Bytes(), &u); err != nil {
+		t.Fatal(err)
+	}
+	if u.Rol != RolYonetici {
+		t.Errorf("ilk kullanici yonetici olmaliydi, rol=%q", u.Rol)
+	}
+	oturumCerezi(t, rec) // cerez donmus olmali
+
+	// Ikinci kayit denemesi reddedilmeli.
+	rec = istek(t, h, http.MethodPost, "/api/auth/kayit",
+		`{"kullanici_adi":"ayse","parola":"`+gecerliParola+`"}`, nil, true)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("ikinci kayit 403 olmaliydi, gelen %d: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestIzleyiciYazmaUcundan403Alir(t *testing.T) {
+	s, h := testSunucu(t)
+
+	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.KullaniciEkle("ayse", gecerliParola, RolIzleyici); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := istek(t, h, http.MethodPost, "/api/auth/giris",
+		`{"kullanici_adi":"ayse","parola":"`+gecerliParola+`"}`, nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("giris basarisiz (%d): %s", rec.Code, rec.Body)
+	}
+	cerez := oturumCerezi(t, rec)
+
+	// Okuma serbest.
+	if rec := istek(t, h, http.MethodGet, "/api/veri", "", cerez, false); rec.Code != http.StatusOK {
+		t.Errorf("izleyici okuyamadi: %d", rec.Code)
+	}
+	// Yazma yasak.
+	if rec := istek(t, h, http.MethodPut, "/api/yaz", `{}`, cerez, true); rec.Code != http.StatusForbidden {
+		t.Errorf("izleyici yazma ucunda 403 almaliydi, gelen %d", rec.Code)
+	}
+	// Kullanici listesi de yonetici isi.
+	if rec := istek(t, h, http.MethodGet, "/api/users", "", cerez, false); rec.Code != http.StatusForbidden {
+		t.Errorf("izleyici kullanici listesini gorebildi: %d", rec.Code)
+	}
+}
+
+func TestYoneticiYazabilirVeKullaniciEkleyebilir(t *testing.T) {
+	s, h := testSunucu(t)
+	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := istek(t, h, http.MethodPost, "/api/auth/giris",
+		`{"kullanici_adi":"berkay","parola":"`+gecerliParola+`"}`, nil, true)
+	cerez := oturumCerezi(t, rec)
+
+	if rec := istek(t, h, http.MethodPut, "/api/yaz", `{}`, cerez, true); rec.Code != http.StatusOK {
+		t.Errorf("yonetici yazamadi: %d", rec.Code)
+	}
+
+	rec = istek(t, h, http.MethodPost, "/api/users",
+		`{"kullanici_adi":"ayse","parola":"`+gecerliParola+`","rol":"izleyici"}`, cerez, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("kullanici eklenemedi (%d): %s", rec.Code, rec.Body)
+	}
+
+	// Zayif parola reddedilmeli.
+	rec = istek(t, h, http.MethodPost, "/api/users",
+		`{"kullanici_adi":"mehmet","parola":"123456","rol":"izleyici"}`, cerez, true)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("zayif parola kabul edildi: %d", rec.Code)
+	}
+}
+
+func TestDenetimKaydiGirisleriTutar(t *testing.T) {
+	s, h := testSunucu(t)
+	if _, err := s.KullaniciEkle("berkay", gecerliParola, RolYonetici); err != nil {
+		t.Fatal(err)
+	}
+
+	istek(t, h, http.MethodPost, "/api/auth/giris",
+		`{"kullanici_adi":"berkay","parola":"yanlis-parola-123"}`, nil, true)
+	istek(t, h, http.MethodPost, "/api/auth/giris",
+		`{"kullanici_adi":"berkay","parola":"`+gecerliParola+`"}`, nil, true)
+
+	kayitlar, err := s.DenetimKayitlari(50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var basarili, basarisiz bool
+	for _, k := range kayitlar {
+		if k.Eylem == "giris" && k.Detay == "basarili" {
+			basarili = true
+		}
+		if k.Eylem == "giris" && k.Detay == "basarisiz" {
+			basarisiz = true
+		}
+	}
+	if !basarili || !basarisiz {
+		t.Errorf("denetim kaydi eksik: basarili=%v basarisiz=%v (%d kayit)",
+			basarili, basarisiz, len(kayitlar))
+	}
+}
+
+func TestKabaKuvvetKisiti(t *testing.T) {
+	k := yeniKisit(3, 10*time.Millisecond)
+
+	for i := 0; i < 3; i++ {
+		k.Basarisiz("1.2.3.4")
+		if bekle := k.Kontrol("1.2.3.4"); bekle > 0 {
+			t.Fatalf("esik asilmadan bekleme uygulandi (%d. deneme)", i+1)
+		}
+	}
+
+	k.Basarisiz("1.2.3.4") // esik asildi
+	if k.Kontrol("1.2.3.4") <= 0 {
+		t.Error("esik asildiktan sonra bekleme uygulanmadi")
+	}
+	// Baska IP etkilenmemeli.
+	if k.Kontrol("5.6.7.8") > 0 {
+		t.Error("baska IP de kisitlandi")
+	}
+	// Basarili giris sayaci sifirlamali.
+	k.Basarili("1.2.3.4")
+	if k.Kontrol("1.2.3.4") > 0 {
+		t.Error("basarili giristen sonra kisit surdu")
+	}
+}

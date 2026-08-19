@@ -3,7 +3,7 @@
 DNS tabanlı ağ izleme / filtreleme platformu. `proje-kilavuzu.md` dosyasındaki
 adımları izler.
 
-**Bu klasörde tamamlanan fazlar: M0, M1, M2, M3.**
+**Bu klasörde tamamlanan fazlar: M0, M1, M2, M3, M3.5.**
 Faz 0 (ortam hazırlığı) senin yapacağın kısım — aşağıda test yolu var.
 
 | Faz | Durum | Ne yapar |
@@ -12,7 +12,8 @@ Faz 0 (ortam hazırlığı) senin yapacağın kısım — aşağıda test yolu v
 | M1 — querylog | ✅ | Kendi eklentin zincirde, her sorgu konsola |
 | M2 — Depolama | ✅ | SQLite'a bloklamayan toplu yazma, paylaşılan durum + olay yayını |
 | M3 — Kontrol paneli | ✅ | `http://127.0.0.1:8080` — kartlar, zaman grafiği, canlı akış (SSE), filtreli kayıtlar |
-| M3.5 — Kimlik doğrulama | ⬜ | sıradaki |
+| M3.5 — Kimlik doğrulama | ✅ | Argon2id, oturum çerezi, iki rol, CSRF koruması, denetim kaydı |
+| M4 — Kural motoru | ⬜ | sıradaki |
 
 ---
 
@@ -199,10 +200,27 @@ Adresi `Corefile`'daki `controlpanel` satırından değiştirebilirsin — ama �
 
 Ayrıntı: [docs/m2-m3.md](docs/m2-m3.md)
 
-## Sıradaki: M3.5 — kimlik doğrulama
+## Giriş ve kullanıcılar
 
-Ayrı bir veritabanı, kayıt ve giriş ekranları, rol kontrolü. Ara katman
-(`controlpanel/setup.go` içindeki `withAuth`) hazır bekliyor.
+Panel ilk açıldığında bir **kurulum ekranı** çıkar: oluşturduğun ilk hesap
+yönetici olur. Sonrasında serbest kayıt kapanır, yeni kullanıcıları panelin
+**Kullanıcılar** sekmesinden yönetici ekler.
 
-**Not:** parola saklamada SHA-256 kullanılmayacak — hızlı ve tuzsuz olduğu için
-uygun değil. `bcrypt` veya `Argon2id` kullanılacak.
+| Rol | Yapabildikleri |
+|---|---|
+| `yonetici` | Her şey: panel, kayıtlar, cihaza ad verme, kullanıcı yönetimi, denetim kaydı |
+| `izleyici` | Yalnızca görüntüleme; hiçbir yazma işlemi yapamaz |
+
+Parolalar **Argon2id** ile saklanır (64 MB bellek, 3 geçiş, rastgele tuz).
+Kimlik bilgileri `auth.db` dosyasında, ölçüm veritabanından ayrı durur.
+
+Parolanı unutursan `auth.db` dosyasını sil — panel yeniden kurulum ekranıyla
+açılır. Ölçüm verisi etkilenmez.
+
+Ayrıntı: [docs/m3-m35.md](docs/m3-m35.md)
+
+## Sıradaki: M4 — kural motoru
+
+`dnsfilter` eklentisi, `decision` ve `rule_id` sütunları dolmaya başlayacak.
+Altyapı hazır: şema geniş kuruldu, `Stats` engelleme sayımlarını zaten yapıyor,
+panel renkli karar etiketlerini zaten çiziyor.

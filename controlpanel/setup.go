@@ -20,6 +20,7 @@ import (
 	"github.com/coredns/coredns/plugin"
 	clog "github.com/coredns/coredns/plugin/pkg/log"
 
+	"github.com/aydemirbrkay/coredns-lab/auth"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
 )
 
@@ -60,17 +61,22 @@ func yerelAdresler() []string {
 
 // config, Corefile'dan okunan ayarlar.
 type config struct {
-	addr string
-	dsn  string
+	addr    string
+	dsn     string
+	authDSN string
 }
 
 func defaultConfig() config {
 	return config{
 		// Varsayilan olarak yalnizca bu makineden erisilebilir. Panelde
-		// kimlik dogrulamasi yok; aga acmak, ayni agdaki herkesin tum DNS
-		// gecmisini gorebilmesi demek olurdu.
+		// kimlik dogrulamasi var ama parolalar duz HTTP uzerinden gider;
+		// aga acmadan once TLS gerekir.
 		addr: "127.0.0.1:8080",
 		dsn:  "querylog.db",
+		// Kimlik bilgileri olcum veritabanindan AYRI dosyada: querylog.db
+		// analiz icin disari tasinabilir, paylasilabilir, silinebilir --
+		// hesaplar onunla birlikte gitmemeli.
+		authDSN: "auth.db",
 	}
 }
 
@@ -87,8 +93,22 @@ func setup(c *caddy.Controller) error {
 		return plugin.Error("controlpanel", err)
 	}
 
+	authStore, err := auth.Open(cfg.authDSN)
+	if err != nil {
+		return plugin.Error("controlpanel", err)
+	}
+	if err := authStore.SuresiDolanlariTemizle(); err != nil {
+		log.Errorf("suresi dolmus oturumlar temizlenemedi: %v", err)
+	}
+	kimlik := auth.NewHandlers(authStore)
+
+	// Cihaz adi degisikligi de denetim kaydina dussun. Fonksiyon olarak
+	// baglaniyoruz ki controlpanel paketi auth deposunu tasimak zorunda
+	// kalmasin; tek ihtiyaci olan sey bu cagri.
+	denetle = authStore.Denetle
+
 	srv := &http.Server{
-		Handler: buildMux(),
+		Handler: buildMux(kimlik),
 		// WriteTimeout BILEREK ayarlanmiyor: SSE baglantisi saatlerce acik
 		// kalir, zaman asimi koyarsak canli akis surekli kopar.
 		ReadHeaderTimeout: 5 * time.Second,
@@ -114,7 +134,9 @@ func setup(c *caddy.Controller) error {
 	c.OnShutdown(func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		return srv.Shutdown(ctx)
+		err := srv.Shutdown(ctx)
+		authStore.Close()
+		return err
 	})
 
 	// DNS zincirine eklenmiyoruz: AddPlugin cagrisi YOK.
@@ -162,6 +184,11 @@ func parse(c *caddy.Controller) (config, error) {
 					return cfg, c.ArgErr()
 				}
 				cfg.dsn = c.Val()
+			case "auth_dsn":
+				if !c.NextArg() {
+					return cfg, c.ArgErr()
+				}
+				cfg.authDSN = c.Val()
 			default:
 				return cfg, c.Errf("bilinmeyen ayar %q", c.Val())
 			}
@@ -175,7 +202,10 @@ func parse(c *caddy.Controller) (config, error) {
 }
 
 // buildMux, uclari ve gomulu arayuz dosyalarini baglar.
-func buildMux() http.Handler {
+//
+// Tum yonlendirme tablosu auth.Koru ile sarmalanir: oturum dogrulamasi ve
+// CSRF kontrolu tek yerde yapilir, her uc icin ayri ayri yazilmaz.
+func buildMux(kimlik *auth.Handlers) http.Handler {
 	mux := http.NewServeMux()
 
 	// Go 1.22+ metot onekli desenleri destekliyor, ayri bir router gerekmiyor.
@@ -185,9 +215,13 @@ func buildMux() http.Handler {
 	mux.HandleFunc("GET /api/reference", handleReference)
 	mux.HandleFunc("GET /api/stream", handleStream)
 
-	// Tek yazma ucu: cihaza okunabilir ad atama. "bu adres kimindi?"
-	// sorusunu cozuyor. Panelin geri kalani salt okunur.
-	mux.HandleFunc("PUT /api/devices/{ip}", handleSetDeviceName)
+	// Cihaza ad atama panelin tek veri yazma ucu; yonetici yetkisi ister.
+	// Izleyici rolu paneli gorur ama hicbir seyi degistiremez.
+	mux.Handle("PUT /api/devices/{ip}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleSetDeviceName)))
+
+	// Kimlik dogrulama ve kullanici yonetimi uclari.
+	kimlik.Baglan(mux)
 
 	if sub, err := fs.Sub(webFS, "web"); err != nil {
 		log.Errorf("gomulu arayuz dosyalari okunamadi: %v", err)
@@ -195,20 +229,5 @@ func buildMux() http.Handler {
 		mux.Handle("GET /", http.FileServer(http.FS(sub)))
 	}
 
-	return withAuth(mux)
-}
-
-// withAuth, M3.5'te kimlik dogrulamasi ve yetkilendirme eklenecek ara katman.
-//
-// Su an istegi oldugu gibi geciriyor -- panel varsayilan olarak yalnizca
-// 127.0.0.1'e bagli oldugu icin disaridan erisilemiyor. Iskeleti simdiden
-// kuruyoruz ki auth eklenirken her ucu tek tek sarmalamak gerekmesin: icini
-// doldurmak tek fonksiyonu degistirmek demek olacak.
-//
-// DIKKAT: cihaz adi atama ucu (PUT) yazma yapiyor. Panel aga acilacaksa
-// (bind adresini degistirmek) once bu fonksiyonun icinin doldurulmasi sart.
-func withAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r)
-	})
+	return kimlik.Koru(mux)
 }
