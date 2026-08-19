@@ -404,6 +404,37 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleDeleteDeviceQueries, tek bir cihazin sorgu gecmisini siler.
+//
+// "Beni sil" talebinin teknik karsiligi. Cihaz ADI korunuyor: kullanici
+// gecmisin silinmesini istedi, cihazin tanimlanmasini degil.
+func handleDeleteDeviceQueries(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	ip := r.PathValue("ip")
+	if _, err := netip.ParseAddr(ip); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("gecersiz istemci adresi %q", ip))
+		return
+	}
+
+	silinen, err := store.CihazGecmisiniSil(ip)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	// Silme islemi MUTLAKA denetime dussun: gecmisi yok eden bir yetkinin
+	// izi kalmali.
+	u, _ := auth.KullaniciCtx(r.Context())
+	denetle(u.Ad, "gecmis_sil", fmt.Sprintf("%s (%d kayit)", ip, silinen), istemciIP(r))
+
+	writeJSON(w, map[string]any{"client_ip": ip, "silinen": silinen})
+}
+
 // handleHealth, isletim sayaclarini doner.
 //
 // Onceden written/dropped/failed hicbir ucdan gorunmuyordu: kuyruk tasip

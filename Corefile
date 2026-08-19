@@ -14,7 +14,16 @@
         buffer  8192
         batch   256
         flush   500ms
+        # console on: her sorgu konsola da basilir. Bu, veritabanindan
+        # BAGIMSIZ ikinci bir kopyadir ve hicbir erisim denetiminden
+        # gecmez -- terminal gecmisinde ve kaydirma tamponunda kalir.
+        # Servis olarak kurulunca stdout bir dosyaya yonlenir ve o dosyanin
+        # ne saklama suresi ne ACL'i olur. Uretimde 'off' yap.
         console on
+
+        # Saklama suresi: bu sureden eski kayitlar gunde bir silinir.
+        # 0 = temizlik kapali (onerilmez; bkz. docs/gizlilik-notu.md).
+        sakla   720h
     }
 
     # Panel DNS zincirine girmez, yalnizca bir HTTP sunucusu baslatir.

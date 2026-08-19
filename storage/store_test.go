@@ -359,3 +359,86 @@ func TestQuerylogVeritabaniForeignKeysAcik(t *testing.T) {
 		t.Error("foreign_keys kapali")
 	}
 }
+
+// K8: saklama suresi, otomatik temizlik ve silme yolu HIC yoktu. Veri
+// suresiz birikiyordu (~2.7 GB/yil) ve biri "beni sil" dediginde
+// yapilabilecek teknik bir sey yoktu.
+func TestEskiKayitlariSil(t *testing.T) {
+	s := newTestStore(t)
+	simdi := time.Now()
+
+	events := []Event{
+		{TS: simdi.Add(-40 * 24 * time.Hour), ClientIP: "10.0.0.1", QName: "eski.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi.Add(-31 * 24 * time.Hour), ClientIP: "10.0.0.1", QName: "sinirda.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi.Add(-2 * time.Hour), ClientIP: "10.0.0.2", QName: "yeni.example.com", QType: "A", Rcode: "NOERROR"},
+	}
+	if _, err := s.WriteBatch(events); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	silinen, err := s.EskiKayitlariSil(30 * 24 * time.Hour)
+	if err != nil {
+		t.Fatalf("EskiKayitlariSil: %v", err)
+	}
+	if silinen != 2 {
+		t.Errorf("%d kayit silindi, 2 olmaliydi", silinen)
+	}
+
+	kalan, err := s.Query(QueryFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(kalan) != 1 || kalan[0].QName != "yeni.example.com" {
+		t.Errorf("beklenmeyen kalan kayitlar: %+v", kalan)
+	}
+}
+
+func TestCihazGecmisiniSil(t *testing.T) {
+	s := newTestStore(t)
+	simdi := time.Now()
+	if _, err := s.WriteBatch([]Event{
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "a.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "b.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.2", QName: "c.example.com", QType: "A", Rcode: "NOERROR"},
+	}); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	silinen, err := s.CihazGecmisiniSil("10.0.0.1")
+	if err != nil {
+		t.Fatalf("CihazGecmisiniSil: %v", err)
+	}
+	if silinen != 2 {
+		t.Errorf("%d kayit silindi, 2 olmaliydi", silinen)
+	}
+
+	kalan, err := s.Query(QueryFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(kalan) != 1 || kalan[0].ClientIP != "10.0.0.2" {
+		t.Errorf("yanlis kayitlar silinmis: %+v", kalan)
+	}
+}
+
+// D3: LIKE kalibinda % ve _ kacislanmiyordu; kullanici "%" arayinca her
+// seyi buluyordu ve bastaki % indeksi kullanilamaz kiliyordu.
+func TestQNameAramasiJokerKarakterleriKacisliyor(t *testing.T) {
+	s := newTestStore(t)
+	simdi := time.Now()
+	if _, err := s.WriteBatch([]Event{
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "normal.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "yuzde%isaretli.com", QType: "A", Rcode: "NOERROR"},
+	}); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	// "%" aramasi joker olarak degil, DUZ METIN olarak islenmeli.
+	bulunan, err := s.Query(QueryFilter{QNameLike: "%", Limit: 10})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(bulunan) != 1 || bulunan[0].QName != "yuzde%isaretli.com" {
+		t.Errorf("%% duz metin olarak aranmali, bulunan: %+v", bulunan)
+	}
+}

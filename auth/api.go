@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	clog "github.com/coredns/coredns/plugin/pkg/log"
@@ -449,6 +450,19 @@ func govdeOku(r *http.Request) (govde, error) {
 	return g, nil
 }
 
+// guvenliCerez, oturum cerezine Secure bayragi konup konmayacagi.
+//
+// TEK ANAHTAR: onceden bu bir yorumdu ("panel TLS'e tasinirsa burasi
+// acilmali") ve TLS'e gecerken elle duzeltilmesi gerekiyordu. Artik
+// yapilandirmadan geliyor, yani unutulmasi mumkun degil.
+//
+// Bugun false: panel duz HTTP uzerinden calisiyor ve Secure cerez HTTPS
+// olmadan hic gonderilmez -- acik birakilsa giris calismazdi.
+var guvenliCerez atomic.Bool
+
+// GuvenliCerezAyarla, panel TLS uzerinden sunuluyorsa true verilmeli.
+func GuvenliCerezAyarla(v bool) { guvenliCerez.Store(v) }
+
 func cerezYaz(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:  cerezAdi,
@@ -458,11 +472,10 @@ func cerezYaz(w http.ResponseWriter, token string) {
 		HttpOnly: true,
 		// SameSite=Lax: capraz siteden gelen POST'larla cerez gonderilmez.
 		SameSite: http.SameSiteLaxMode,
-		// Secure BILEREK kapali: panel http://127.0.0.1 uzerinden calisiyor,
-		// Secure cerez HTTPS olmadan gonderilmez ve giris hic calismazdi.
-		// Panel TLS'e tasinirsa BURASI ACILMALI.
-		Secure:  false,
-		Expires: time.Now().Add(OturumOmru),
+		Secure:   guvenliCerez.Load(),
+		// MaxAge, Expires'a tercih ediliyor: saati kaymis istemcilerde
+		// Expires yaniltir. Deger sunucudaki kayan pencereyle ayni.
+		MaxAge: int(OturumOmru / time.Second),
 	})
 }
 

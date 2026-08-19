@@ -15,9 +15,12 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -76,6 +79,15 @@ const tsLayout = "2006-01-02 15:04:05.000"
 type Store struct {
 	db *sql.DB
 
+	// denetimDosyasi, denetim kaydinin YALNIZCA-EKLEME ikinci kopyasi.
+	//
+	// Denetim kaydinin tek amaci bir saldirinin izini tutmak; saldirganin
+	// silebilecegi bir yerde duran kayit bu amaci karsilamaz. auth.db'yi
+	// silmek hem hesaplari hem tum izi TEK HAMLEDE yok ediyordu. Bu dosya
+	// O_APPEND ile aciliyor, yani var olan satirlar uzerine yazilamaz.
+	denetimMu      sync.Mutex
+	denetimDosyasi *os.File
+
 	// sahteHash, var olmayan bir kullanici adi denendiginde dogrulanan
 	// kayit. Bkz. Giris -- zamanlama sizintisini kapatir.
 	sahteHash string
@@ -127,13 +139,38 @@ func Open(dsn string) (*Store, error) {
 	}
 	s.sahteHash = h
 
+	// Denetim kaydinin yalnizca-ekleme kopyasi. Acilamazsa sistem yine
+	// calisir: kayit tutamamak girisi engellememeli.
+	if f, err := os.OpenFile(denetimDosyaAdi(dsn),
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err != nil {
+		log.Errorf("denetim dosyasi acilamadi: %v", err)
+	} else {
+		s.denetimDosyasi = f
+	}
+
 	return s, nil
+}
+
+// denetimDosyaAdi, dsn'den yalnizca-ekleme denetim dosyasinin adini uretir.
+func denetimDosyaAdi(dsn string) string {
+	if i := strings.IndexByte(dsn, '?'); i >= 0 {
+		dsn = dsn[:i]
+	}
+	return dsn + ".denetim.log"
 }
 
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+
+	s.denetimMu.Lock()
+	if s.denetimDosyasi != nil {
+		_ = s.denetimDosyasi.Close()
+		s.denetimDosyasi = nil
+	}
+	s.denetimMu.Unlock()
+
 	return s.db.Close()
 }
 
@@ -495,11 +532,41 @@ type AuditKaydi struct {
 // Denetle, bir olayi denetim kaydina yazar. Hata durumunda cagiran tarafi
 // bloklamaz -- denetim kaydi yazilamadi diye giris reddedilmemeli.
 func (s *Store) Denetle(kullanici, eylem, detay, ip string) {
+	simdi := time.Now().UTC()
+
 	_, err := s.db.Exec(
 		"INSERT INTO audit (ts, kullanici, eylem, detay, ip) VALUES (?,?,?,?,?)",
-		time.Now().UTC().Format(tsLayout), bosNil(kullanici), eylem, bosNil(detay), bosNil(ip))
+		simdi.Format(tsLayout), bosNil(kullanici), eylem, bosNil(detay), bosNil(ip))
 	if err != nil {
 		log.Errorf("denetim kaydi yazilamadi: %v", err)
+	}
+
+	s.denetimDosyasinaYaz(simdi, kullanici, eylem, detay, ip)
+}
+
+// denetimDosyasinaYaz, kaydi yalnizca-ekleme dosyaya da dusurur.
+//
+// Veritabanindaki kopya silinebilir; bu dosya en azindan silme isleminin
+// KENDISININ izini tasir. Tam koruma degil (dosya da silinebilir) ama iki
+// ayri yerin birden temizlenmesi gerekir ve bu, tek bir DELETE'ten cok
+// daha gorunur bir istir.
+func (s *Store) denetimDosyasinaYaz(ts time.Time, kullanici, eylem, detay, ip string) {
+	s.denetimMu.Lock()
+	defer s.denetimMu.Unlock()
+
+	if s.denetimDosyasi == nil {
+		return
+	}
+	satir, err := json.Marshal(map[string]string{
+		"ts": ts.Format(time.RFC3339Nano), "kullanici": kullanici,
+		"eylem": eylem, "detay": detay, "ip": ip,
+	})
+	if err != nil {
+		return
+	}
+	// 10 = satir sonu. Kacis dizisi yerine bayt degeri.
+	if _, err := s.denetimDosyasi.Write(append(satir, 10)); err != nil {
+		log.Errorf("denetim dosyasina yazilamadi: %v", err)
 	}
 }
 

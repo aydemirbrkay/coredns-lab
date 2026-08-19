@@ -22,6 +22,7 @@ type config struct {
 	batch   int
 	flush   time.Duration
 	console bool
+	sakla   time.Duration // saklama suresi; 0 = temizlik kapali
 }
 
 func defaultConfig() config {
@@ -31,6 +32,10 @@ func defaultConfig() config {
 		batch:   256,
 		flush:   500 * time.Millisecond,
 		console: true,
+		// Varsayilan 30 gun. Suresiz DNS gecmisi bir gozetim sisteminde
+		// olculuLugu asar (KVKK md.4: "islendikleri amac icin gerekli olan
+		// sure kadar") ve tek bir dosya sizintisi yillarin gecmisini verir.
+		sakla: 30 * 24 * time.Hour,
 	}
 }
 
@@ -86,8 +91,20 @@ func setup(c *caddy.Controller) error {
 	// Sira onemli: once drenaj, sonra checkpoint. state.Close() onceki
 	// surumde uretimde hic cagrilmiyordu ve -wal dosyasi megabaytlarca
 	// sisiyordu.
+	// Saklama suresi temizligi. Gunde bir kez kosuyor; ilk tur acilistan
+	// 1 dakika sonra ki baslangic yavaslamasin.
+	temizlikDur := make(chan struct{})
+	c.OnStartup(func() error {
+		if cfg.sakla <= 0 || !state.Ready() {
+			return nil
+		}
+		go temizlikDongusu(cfg.sakla, temizlikDur)
+		return nil
+	})
+
 	c.OnShutdown(func() error {
 		sink.Close()
+		close(temizlikDur)
 		return nil
 	})
 
@@ -109,6 +126,48 @@ func setup(c *caddy.Controller) error {
 	return nil
 }
 
+// temizlikDongusu, saklama suresini asan kayitlari periyodik olarak siler.
+func temizlikDongusu(sakla time.Duration, dur <-chan struct{}) {
+	ilk := time.NewTimer(time.Minute)
+	defer ilk.Stop()
+
+	select {
+	case <-ilk.C:
+	case <-dur:
+		return
+	}
+
+	for {
+		temizle(sakla)
+
+		t := time.NewTimer(24 * time.Hour)
+		select {
+		case <-t.C:
+		case <-dur:
+			t.Stop()
+			return
+		}
+	}
+}
+
+func temizle(sakla time.Duration) {
+	// Panik burada da sureci oldururdu (ayri goroutine).
+	guvenliCalistir("saklama temizligi", func() {
+		store := state.Store()
+		if store == nil {
+			return
+		}
+		n, err := store.EskiKayitlariSil(sakla)
+		if err != nil {
+			log.Errorf("saklama temizligi: %v", err)
+			return
+		}
+		if n > 0 {
+			log.Infof("saklama temizligi: %s'ten eski %d kayit silindi", sakla, n)
+		}
+	})
+}
+
 // parse, su bicimleri kabul eder:
 //
 //	querylog
@@ -119,6 +178,7 @@ func setup(c *caddy.Controller) error {
 //	    batch   256
 //	    flush   500ms
 //	    console off
+//	    sakla   720h      (30 gun; 0 = temizlik kapali)
 //	}
 func parse(c *caddy.Controller) (config, error) {
 	cfg := defaultConfig()
@@ -190,6 +250,21 @@ func parse(c *caddy.Controller) (config, error) {
 					return cfg, err
 				}
 				cfg.console = b
+
+			case "sakla":
+				if !c.NextArg() {
+					return cfg, c.ArgErr()
+				}
+				// "0" temizligi kapatir; bilincli bir karar olsun diye
+				// negatif deger reddediliyor.
+				d, err := time.ParseDuration(c.Val())
+				if err != nil {
+					return cfg, c.Errf("sakla suresi cozumlenemedi %q: %v", c.Val(), err)
+				}
+				if d < 0 {
+					return cfg, c.Errf("sakla suresi negatif olamaz")
+				}
+				cfg.sakla = d
 
 			default:
 				return cfg, c.Errf("bilinmeyen ayar %q", c.Val())

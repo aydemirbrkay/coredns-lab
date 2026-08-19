@@ -8,6 +8,7 @@ package storage
 import (
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -201,8 +202,67 @@ func withPragmas(dsn string) string {
 	return dsn + "?" + pragmas
 }
 
-// DB, alttaki baglantiyi doner. M8'deki sniffer gibi ayri araclar icin.
+// DB, alttaki baglantiyi doner.
+//
+// YALNIZCA testler ve tools/dbcheck icin. Uretim kodu bunu kullanmamali:
+// depolama katmanindaki filtre, limit ve yetki mantigini atlayan sorgular
+// yazmayi kolaylastirir. M8'deki sniffer geldiginde ham erisim yerine
+// ihtiyaca ozel dar bir metot eklenmeli (ornegin InsertSNIBatch).
 func (s *Store) DB() *sql.DB { return s.db }
+
+// likeKacis, LIKE kalibinda joker anlami tasiyan karakterleri kacislar.
+func likeKacis(v string) string {
+	r := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+	return r.Replace(v)
+}
+
+// ------------------------------------------------------------ saklama suresi
+
+// EskiKayitlariSil, verilen sureden eski sorgu kayitlarini siler ve
+// silinen satir sayisini doner.
+//
+// Bir gozetim sisteminde saklama suresi teknik degil hukuki bir gereklilik
+// (KVKK md.4: veri "islendikleri amac icin gerekli olan sure kadar"
+// tutulabilir). Suresiz DNS gecmisi olculuLugu asar; ayrica tek bir dosya
+// sizintisi yillarin gecmisini verirdi.
+func (s *Store) EskiKayitlariSil(sakla time.Duration) (int64, error) {
+	if sakla <= 0 {
+		return 0, nil // 0 = temizlik kapali
+	}
+	sinir := time.Now().Add(-sakla).UTC().Format(tsLayout)
+
+	res, err := s.db.Exec("DELETE FROM dns_queries WHERE ts < ?", sinir)
+	if err != nil {
+		return 0, fmt.Errorf("eski kayitlar silinemedi: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+
+	if n > 0 {
+		// Silinen sayfalar WAL'da kalmasin; dosya da kucululsun.
+		if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			return n, fmt.Errorf("%d kayit silindi ama checkpoint yapilamadi: %w", n, err)
+		}
+	}
+	return n, nil
+}
+
+// CihazGecmisiniSil, tek bir istemcinin tum sorgu gecmisini siler.
+//
+// "Beni sil" talebinin teknik karsiligi. Cihaz ADI korunuyor: kullanici
+// gecmisin silinmesini istedi, cihazin tanimlanmasini degil.
+func (s *Store) CihazGecmisiniSil(clientIP string) (int64, error) {
+	if strings.TrimSpace(clientIP) == "" {
+		return 0, errors.New("istemci adresi bos olamaz")
+	}
+	res, err := s.db.Exec("DELETE FROM dns_queries WHERE client_ip = ?", clientIP)
+	if err != nil {
+		return 0, fmt.Errorf("cihaz gecmisi silinemedi: %w", err)
+	}
+	return res.RowsAffected()
+}
 
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
@@ -306,8 +366,11 @@ func (s *Store) Query(f QueryFilter) ([]Event, error) {
 		args = append(args, f.Decision)
 	}
 	if f.QNameLike != "" {
-		where = append(where, "qname LIKE ?")
-		args = append(args, "%"+f.QNameLike+"%")
+		// ESCAPE sart: kullanicinin yazdigi % ve _ SQLite'ta joker
+		// karakterdir. Kacislanmazsa "%" aramasi her seyi buluyordu ve
+		// kullanici yanlis sonuc goruyordu.
+		where = append(where, `qname LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+likeKacis(f.QNameLike)+"%")
 	}
 	if !f.Since.IsZero() {
 		where = append(where, "ts >= ?")

@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -141,6 +142,23 @@ func panelDurdur(ctx context.Context) error {
 	return err
 }
 
+// loopbackAdres, dinleme adresinin yalnizca bu makineden erisilebilir
+// olup olmadigini soyler.
+func loopbackAdres(adres string) bool {
+	host, _, err := net.SplitHostPort(adres)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return false // ":8080" = tum arayuzler
+	}
+	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return strings.EqualFold(host, "localhost")
+	}
+	return ip.IsLoopback()
+}
+
 // config, Corefile'dan okunan ayarlar.
 type config struct {
 	addr    string
@@ -199,6 +217,25 @@ func setup(c *caddy.Controller) error {
 
 	// Uzun omurlu baglantilarin oturumu yeniden dogrulayabilmesi icin.
 	OturumDogrulayiciAyarla(kimlik.OturumGecerliMi)
+
+	// Cerezin Secure bayragi TEK yerden geliyor. Panel bugun duz HTTP
+	// konustugu icin false; TLS eklendiginde burasi true olacak ve
+	// yorumda unutulacak bir sey kalmayacak.
+	auth.GuvenliCerezAyarla(false)
+
+	// Panel loopback disina baglaniyorsa YUKSEK SESLE uyar.
+	//
+	// Risk yorumlarda uc yerde dogru yaziliydi ama kodda karsiligi yoktu:
+	// parse "0.0.0.0:8080" degerini sessizce kabul ediyor, acilista yalnizca
+	// "panel acik" yaziyordu. Tek satirlik bir Corefile duzenlemesi tum
+	// kimlik dogrulama katmanini anlamsiz kiliyordu -- parola ve oturum
+	// cerezi duz metin gider.
+	if !loopbackAdres(cfg.addr) {
+		log.Warningf("DIKKAT: panel %s adresinde, yani ag uzerinden erisilebilir", cfg.addr)
+		log.Warningf("DIKKAT: tasima duz HTTP -- parolalar ve oturum cerezi ACIK METIN gider")
+		log.Warningf("DIKKAT: aga acmadan once TLS gerekir; %s sonrasi Secure bayragi da acilmali",
+			"auth.GuvenliCerezAyarla")
+	}
 
 	c.OnStartup(func() error {
 		// Yonlendirme tablosu her zaman guncelleniyor: reload'da dinleyici
@@ -303,6 +340,11 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 	// Izleyici rolu paneli gorur ama hicbir seyi degistiremez.
 	mux.Handle("PUT /api/devices/{ip}",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleSetDeviceName)))
+
+	// Gecmis silme: "beni sil" talebinin karsiligi. Yonetici yetkisi ister
+	// ve denetim kaydina duser.
+	mux.Handle("DELETE /api/devices/{ip}/queries",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleDeleteDeviceQueries)))
 
 	// Kimlik dogrulama ve kullanici yonetimi uclari.
 	kimlik.Baglan(mux)

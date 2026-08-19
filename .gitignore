@@ -9,6 +9,8 @@ coredns.exe
 *.db
 *.db-wal
 *.db-shm
+# Denetim kaydinin yalnizca-ekleme kopyasi: kisisel veri icerir.
+*.denetim.log
 
 # Paket yakalama
 *.pcap
