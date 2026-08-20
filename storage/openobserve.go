@@ -173,3 +173,46 @@ func (o *ObserveIstemci) Ara(sql string, baslangic, bitis time.Time, limit, offs
 	}
 	return &s, nil
 }
+
+// SaatBasinaYuvarla, zamani saat basina ASAGI yuvarlar.
+//
+// data_by_time_range yalnizca dakika ve saniyesi sifir olan sinir kabul
+// ediyor (adim 0'da hata mesajindan ogrenildi, belgede yok):
+//
+//	"Error# Start time must be with zero minute and second"
+//
+// Yuvarlama ASAGI olmali: yukari yuvarlamak, saklama penceresi ICINDEKI
+// veriyi silmek demek olurdu.
+func SaatBasinaYuvarla(t time.Time) time.Time {
+	return t.Truncate(time.Hour)
+}
+
+// AraligiSil, verilen zaman araligindaki kayitlari silmek icin bir is
+// baslatir ve is numarasini doner.
+//
+// Silme ERTELENMIS: is kuyruga alinir, dosyalar en erken 1 saat sonra
+// gider (ZO_COMPACT_DELETE_FILES_DELAY_HOURS 1'den kucuk olamaz). Bu
+// yuzden cagiran isin bitmesini BEKLEMIYOR -- bekleyecek bir sey yok.
+func (o *ObserveIstemci) AraligiSil(stream string, baslangic, bitis time.Time) (string, error) {
+	bas := SaatBasinaYuvarla(baslangic)
+	bit := SaatBasinaYuvarla(bitis)
+	if !bas.Before(bit) {
+		return "", nil // yuvarlandiktan sonra silinecek tam saat kalmadi
+	}
+
+	url := fmt.Sprintf("%s/api/%s/streams/%s/data_by_time_range?start=%d&end=%d",
+		o.adres, o.org, stream, bas.UnixMicro(), bit.UnixMicro())
+
+	yanit, err := o.istek(http.MethodDelete, url, nil, silmeZamanAsimi)
+	if err != nil {
+		return "", err
+	}
+
+	var y struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(yanit, &y); err != nil {
+		return "", fmt.Errorf("silme yaniti cozumlenemedi: %w", err)
+	}
+	return y.ID, nil
+}

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -181,5 +182,71 @@ func TestAraSonuclariDondurur(t *testing.T) {
 	}
 	if s.Hits[0]["client_ip"] != "10.0.0.1" {
 		t.Errorf("ilk kayit: %+v", s.Hits[0])
+	}
+}
+
+// Adim 0 olcumu (BELGELENMEMIS): data_by_time_range yalnizca saat basina
+// hizali aralik kabul ediyor. Hizasiz deger:
+//
+//	{"code":400,"message":"Error# Start time must be with zero minute and second"}
+func TestSaatBasinaYuvarlaAsagiYuvarlar(t *testing.T) {
+	girdi := time.Date(2026, 8, 20, 14, 37, 52, 123456789, time.UTC)
+	bekle := time.Date(2026, 8, 20, 14, 0, 0, 0, time.UTC)
+	if got := SaatBasinaYuvarla(girdi); !got.Equal(bekle) {
+		t.Errorf("SaatBasinaYuvarla = %v, beklenen %v", got, bekle)
+	}
+}
+
+func TestAraligiSilHizaliGonderir(t *testing.T) {
+	var sorgu string
+	var yol string
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		yol = r.URL.Path
+		sorgu = r.URL.RawQuery
+		io.WriteString(w, `{"id":"3IAj6KXQdZYUxA5fyWDwU3TlPKS"}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	// Bilerek hizasiz degerler veriliyor.
+	bas := time.Date(2026, 8, 20, 7, 41, 3, 0, time.UTC)
+	bit := time.Date(2026, 8, 20, 9, 12, 44, 0, time.UTC)
+
+	id, err := o.AraligiSil("dns_queries", bas, bit)
+	if err != nil {
+		t.Fatalf("AraligiSil: %v", err)
+	}
+	if id != "3IAj6KXQdZYUxA5fyWDwU3TlPKS" {
+		t.Errorf("job id = %q", id)
+	}
+	if yol != "/api/default/streams/dns_queries/data_by_time_range" {
+		t.Errorf("yol = %q", yol)
+	}
+
+	beklenenBas := time.Date(2026, 8, 20, 7, 0, 0, 0, time.UTC).UnixMicro()
+	beklenenBit := time.Date(2026, 8, 20, 9, 0, 0, 0, time.UTC).UnixMicro()
+	if !strings.Contains(sorgu, fmt.Sprintf("start=%d", beklenenBas)) {
+		t.Errorf("start hizali degil: %s", sorgu)
+	}
+	if !strings.Contains(sorgu, fmt.Sprintf("end=%d", beklenenBit)) {
+		t.Errorf("end hizali degil: %s", sorgu)
+	}
+}
+
+func TestAraligiSilBosAralikIcinIstekAtmaz(t *testing.T) {
+	var cagrildi bool
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cagrildi = true
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	// Yuvarlandiktan sonra baslangic == bitis: silinecek bir sey yok.
+	an := time.Date(2026, 8, 20, 7, 10, 0, 0, time.UTC)
+	if _, err := o.AraligiSil("dns_queries", an, an.Add(5*time.Minute)); err != nil {
+		t.Fatalf("bos aralik hata dondurdu: %v", err)
+	}
+	if cagrildi {
+		t.Error("bos aralik icin istek atildi")
 	}
 }
