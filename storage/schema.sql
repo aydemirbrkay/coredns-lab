@@ -36,49 +36,11 @@ CREATE TABLE IF NOT EXISTS device_names (
     updated   DATETIME NOT NULL
 );
 
--- Referans tablolari: ham tabloya bakarken "bu kisaltma ne demek" sorusunun
--- cevabi veritabaninin icinde dursun. Harici goruntuleyicilerde (DB Browser,
--- VS Code eklentisi) tooltip yazamadigimiz icin aciklama veri olarak duruyor.
-CREATE TABLE IF NOT EXISTS ref_qtype (
-    qtype    TEXT PRIMARY KEY,
-    aciklama TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS ref_rcode (
-    rcode    TEXT PRIMARY KEY,
-    aciklama TEXT NOT NULL
-);
-
-INSERT OR REPLACE INTO ref_qtype (qtype, aciklama) VALUES
-    ('A',     'Tip 1 - alan adinin IPv4 adresi'),
-    ('AAAA',  'Tip 28 - alan adinin IPv6 adresi'),
-    ('HTTPS', 'Tip 65 - baglanti oncesi yetenek sorgusu: HTTP/3 destegi, ECH yapilandirmasi, IP ipucu. A/AAAA kaydi tasimaz'),
-    ('SVCB',  'Tip 64 - genel servis baglama kaydi. HTTPS bunun HTTP e ozel hali'),
-    ('PTR',   'Tip 12 - ters cozumleme: IP adresinden isim'),
-    ('CNAME', 'Tip 5 - takma ad, baska bir isme yonlendirme'),
-    ('NS',    'Tip 2 - alan adinin yetkili isim sunuculari'),
-    ('SOA',   'Tip 6 - bolgenin yetki kaydi'),
-    ('MX',    'Tip 15 - alan adinin posta sunuculari'),
-    ('TXT',   'Tip 16 - serbest metin kaydi (SPF, dogrulama)'),
-    ('SRV',   'Tip 33 - servis konumu: sunucu adi ve port'),
-    ('CAA',   'Tip 257 - hangi sertifika otoritesi bu alan icin sertifika verebilir'),
-    ('ANY',   'Tip 255 - elindeki tum kayitlar. Cogu sunucu artik reddeder');
-
-INSERT OR REPLACE INTO ref_rcode (rcode, aciklama) VALUES
-    ('NOERROR',  'Kod 0 - basarili. Cevap listesi bos olabilir (NODATA: isim var ama o tipte kayit yok)'),
-    ('FORMERR',  'Kod 1 - sorgu bicimi bozuk, sunucu ayristiramadi'),
-    ('SERVFAIL', 'Kod 2 - cozumleme basarisiz. Bu projede sebebi genelde ust sunucu zaman asimi'),
-    ('NXDOMAIN', 'Kod 3 - boyle bir alan adi yok'),
-    ('NOTIMP',   'Kod 4 - sunucu bu sorgu turunu desteklemiyor'),
-    ('REFUSED',  'Kod 5 - sunucu cevaplamayi reddetti. Ileride engelleme karari bu kodla verilebilir'),
-    ('YXDOMAIN', 'Kod 6 - olmamasi gereken isim var (dinamik guncelleme)'),
-    ('YXRRSET',  'Kod 7 - olmamasi gereken kayit kumesi var'),
-    ('NXRRSET',  'Kod 8 - olmasi gereken kayit kumesi yok'),
-    ('NOTAUTH',  'Kod 9 - sunucu bu bolge icin yetkili degil'),
-    ('NOTZONE',  'Kod 10 - isim belirtilen bolgenin disinda');
-
 -- Okunabilir gorunum. Ham tablo yerine bunu ac: basliklar acik, saat yerel,
--- kisaltmalarin karsisinda aciklamasi var, bos cevabin sebebi yaziyor.
+-- bos cevabin sebebi yaziyor. Tip/Sonuc kisaltmalarinin aciklamasi artik
+-- veritabaninda degil: bkz. storage/referans.go. Panel bu aciklamalari
+-- /api/reference ucundan alip kendisi gosteriyor; gorunumun bunlari icermesi
+-- gerekmiyor.
 -- IF NOT EXISTS yerine DROP+CREATE: sema dosyasi degisince gorunum de guncellensin.
 DROP VIEW IF EXISTS v_sorgular;
 CREATE VIEW v_sorgular AS
@@ -87,10 +49,8 @@ SELECT
     datetime(q.ts, 'localtime')                           AS "Zaman",
     q.client_ip                                           AS "Cihaz",
     q.qtype                                               AS "Tip",
-    COALESCE(t.aciklama, 'bilinmeyen sorgu tipi')         AS "Tip ne demek",
     q.qname                                               AS "Alan adi",
     q.rcode                                               AS "Sonuc",
-    COALESCE(r.aciklama, 'bilinmeyen sonuc kodu')         AS "Sonuc ne demek",
     COALESCE(NULLIF(q.answers, ''), '-')                  AS "Cevap IP",
     CASE
         WHEN q.answers IS NOT NULL AND q.answers <> '' THEN ''
@@ -104,8 +64,6 @@ SELECT
     COALESCE(NULLIF(q.decision, ''), '-')                 AS "Karar",
     COALESCE(NULLIF(q.rule_id, ''), '-')                  AS "Kural"
 FROM dns_queries q
-LEFT JOIN ref_qtype t ON t.qtype = q.qtype
-LEFT JOIN ref_rcode r ON r.rcode = q.rcode
 ORDER BY q.ts DESC;
 
 -- M8'de sniffer dolduracak, tabloyu simdiden olusturuyoruz.

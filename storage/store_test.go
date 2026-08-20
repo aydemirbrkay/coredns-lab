@@ -2,6 +2,7 @@ package storage
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -497,5 +498,53 @@ func TestOnlyIPsKapsamKisiti(t *testing.T) {
 	}
 	if len(cihazlar) != 1 || cihazlar[0].ClientIP != "10.0.0.1" {
 		t.Errorf("cihaz listesi kapsam disina cikti: %+v", cihazlar)
+	}
+}
+
+// Referans metinleri artik Go sabitlerinden geliyor, veritabanindan degil.
+// Bu testte iki sey dogrulaniyor: (1) bilinen birkac aciklama dogru
+// icerikte, (2) Reference() her cagrida taze bir kopya donuyor -- cagiran
+// donen haritayi degistirirse sabitler ya da sonraki cagrilar bozulmamali.
+func TestReferenceStatikVeriDonerVeKopyadir(t *testing.T) {
+	s := newTestStore(t)
+
+	ref, err := s.Reference()
+	if err != nil {
+		t.Fatalf("Reference: %v", err)
+	}
+	if got := ref.QType["A"]; !strings.Contains(got, "IPv4") {
+		t.Errorf("QType[A] = %q, IPv4 icermeli", got)
+	}
+	if got := ref.QType["HTTPS"]; !strings.Contains(got, "65") {
+		t.Errorf("QType[HTTPS] = %q, tip numarasini icermeli", got)
+	}
+	if got := ref.Rcode["NXDOMAIN"]; !strings.Contains(got, "boyle bir alan adi yok") {
+		t.Errorf("Rcode[NXDOMAIN] = %q", got)
+	}
+	if got := ref.Rcode["SERVFAIL"]; !strings.Contains(got, "Kod 2") {
+		t.Errorf("Rcode[SERVFAIL] = %q", got)
+	}
+
+	// Donen harita kopya olmali: uzerinde yapilan degisiklik sabitleri
+	// ya da bir sonraki cagriyi etkilememeli.
+	ref.QType["A"] = "bozuldu"
+	ref.Rcode["NXDOMAIN"] = "bozuldu"
+
+	ref2, err := s.Reference()
+	if err != nil {
+		t.Fatalf("Reference (2. cagri): %v", err)
+	}
+	if ref2.QType["A"] == "bozuldu" {
+		t.Error("Reference() kopya donmuyor: ilk cagrinin mutasyonu ikinciyi etkiledi")
+	}
+	if ref2.Rcode["NXDOMAIN"] == "bozuldu" {
+		t.Error("Reference() kopya donmuyor: ilk cagrinin mutasyonu ikinciyi etkiledi")
+	}
+
+	// Veri artik STATIK: veritabani baglantisi kapatilsa bile calismali.
+	// Eski uygulama burada "sql: database is closed" hatasi verirdi.
+	s.Close()
+	if _, err := s.Reference(); err != nil {
+		t.Errorf("Reference() DB kapaliyken de calismali (statik veri), hata: %v", err)
 	}
 }

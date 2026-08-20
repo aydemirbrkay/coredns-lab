@@ -744,51 +744,30 @@ func (s *Store) timeline(since, until time.Time, bucket time.Duration, clientIP 
 	return out, rows.Err()
 }
 
-// Reference, sema dosyasindaki aciklama tablolarinin bellek karsiligi.
+// Reference, qtype/rcode aciklamalarinin bellek karsiligi.
 // Panel bunlari sorgu tipi ve sonuc kodu hucrelerinin yanindaki "?" ipucunda
-// gosterir. Metinler JavaScript'e gomulmuyor: tek kaynak schema.sql, boylece
-// ham veritabanina bakan da panele bakan da ayni aciklamayi goruyor.
+// gosterir. Metinler artik referans.go'daki Go sabitlerinden geliyor: bu
+// veri STATIK oldugu icin veritabanina hic gitmeye gerek yok.
 type Reference struct {
 	QType map[string]string `json:"qtype"`
 	Rcode map[string]string `json:"rcode"`
 }
 
+// Reference, referans.go'daki sabit haritalarin bir KOPYASINI doner.
+// Kopya donuyoruz ki cagiran sonucu degistirirse sabitler ya da bir
+// sonraki cagri bozulmasin. Imzadaki error hicbir zaman olusmaz; cagiran
+// kodu (controlpanel/api.go) degistirmemek icin korunuyor.
 func (s *Store) Reference() (Reference, error) {
 	ref := Reference{
-		QType: make(map[string]string),
-		Rcode: make(map[string]string),
+		QType: make(map[string]string, len(referansQType)),
+		Rcode: make(map[string]string, len(referansRcode)),
 	}
-
-	tables := []struct {
-		name string
-		key  string
-		dst  map[string]string
-	}{
-		{"ref_qtype", "qtype", ref.QType},
-		{"ref_rcode", "rcode", ref.Rcode},
+	for k, v := range referansQType {
+		ref.QType[k] = v
 	}
-
-	for _, t := range tables {
-		// Tablo ve sutun adlari sabit; kullanici girdisi degil.
-		rows, err := s.db.Query("SELECT " + t.key + ", aciklama FROM " + t.name)
-		if err != nil {
-			return ref, fmt.Errorf("%s okunamadi: %w", t.name, err)
-		}
-		for rows.Next() {
-			var k, v string
-			if err := rows.Scan(&k, &v); err != nil {
-				rows.Close()
-				return ref, fmt.Errorf("%s satiri okunamadi: %w", t.name, err)
-			}
-			t.dst[k] = v
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return ref, err
-		}
+	for k, v := range referansRcode {
+		ref.Rcode[k] = v
 	}
-
 	return ref, nil
 }
 
