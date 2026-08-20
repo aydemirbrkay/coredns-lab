@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -196,25 +198,51 @@ const belirsizUstSinir = 3
 // baglanti) kayit sunucuya ulasmis olabilir. false ise (baglanti reddi,
 // kimlik hatasi, 4xx/5xx) kayit KESINLIKLE ulasmamistir; kopya riski
 // olmadigi icin sinirsiz yeniden denenir.
+//
+// Ayrimin gerekcesi: baglanti REDDI ("connection refused") istegin sunucuya
+// hic ULASMADIGI anlamina gelir -- TCP el sikismasi bile kurulmamistir,
+// dolayisiyla yeniden gondermek kopya uretmez. Baglanti SIFIRLAMASI
+// ("connection reset") ise farklidir: TCP baglantisi kurulmus, istek
+// muhtemelen gonderilmis, ama cevap gelmeden baglanti koptugu icin sunucunun
+// istegi isleyip islemedigini GOREMIYORUZ -- tipki zaman asiminda oldugu
+// gibi. Bu yuzden ECONNRESET/EPIPE ve akis ortasinda kesilen govdeyi
+// (io.ErrUnexpectedEOF, io.EOF) belirsiz sayiyoruz; ECONNREFUSED KESIN
+// kalmaya devam ediyor.
 func belirsizMi(err error) bool {
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
-	return errors.Is(err, context.DeadlineExceeded)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	return false
 }
 
 // TahliyeTuru, kuyruktaki dosyalari BIR KEZ gonderilmeyi dener; dongu,
 // geri cekilme ve loglama cagiranin (querylog) isi.
 //
 // Dosyalar en eskiden baslanarak sirayla denenir:
+//   - okuma hatasi -> dosya silinmis olabilir (os.ErrNotExist) ya da gecici
+//     bir erisim sorunu (izin, kilit) olabilir; iki durumda da dosyaya
+//     dokunulmaz, sonraki dosyaya gecilir
+//   - okunan kayit sayisi 0 (dosya tamamen bozuk, tek satiri bile JSON
+//     olarak cozulemedi) -> Ingest HIC cagrilmadan dosya silinir,
+//     dusurulen++ (kayip veriyi "gonderildi" saymamak icin)
 //   - basarili -> dosya silinir, gonderilen++
 //   - KESIN hata (baglanti reddi, kimlik hatasi, 4xx/5xx) -> dosyaya
 //     dokunulmaz (sinirsiz yeniden denenecek) ve tur hemen bitirilir --
 //     servis erisilemezse kalan dosyalari denemenin anlami yok
-//   - BELIRSIZ hata (zaman asimi) -> deneme sayaci artirilarak yeniden
-//     yazilir, eskisi silinir; sayac belirsizUstSinir'e ulasirsa dosya
-//     yeniden yazilmadan dusurulur (dusurulen++)
+//   - BELIRSIZ hata (zaman asimi, akis ortasinda kopan baglanti) -> deneme
+//     sayaci artirilarak yeniden yazilir, eskisi silinir; sayac
+//     belirsizUstSinir'e ulasirsa dosya yeniden yazilmadan dusurulur
+//     (dusurulen++)
 //
 // s.kuyruk ya da s.o2 nil ise (OpenObserveBagla hic cagrilmamis) sessizce
 // (0, 0, nil) doner -- bu bir hata degil, henuz kurulmamis bir durum.
@@ -231,8 +259,29 @@ func (s *Store) TahliyeTuru() (gonderilen, dusurulen int, err error) {
 	for _, d := range dosyalar {
 		kayitlar, rerr := KuyruktanOku(d.Yol)
 		if rerr != nil {
-			// Dosya arada silinmis olabilir (es zamanli buda() ya da baska
-			// bir tahliye turu) -- fatal sayilmaz, sonraki dosyaya gecilir.
+			// os.ErrNotExist: dosya arada silinmis olabilir (es zamanli
+			// buda() ya da baska bir tahliye turu) -- beklenen, sessizce
+			// sonraki dosyaya gecilir.
+			//
+			// Diger okuma hatalari (izin reddi, Windows'ta bir AV/indeksleyici
+			// kilidi -- paylasim ihlali) GECICI olabilir; dosyaya DOKUNULMAZ,
+			// bir sonraki turda yeniden denenir. Iki durumda da davranis ayni
+			// (continue, dosya silinmez) ama neden farkli: biri "zaten yok",
+			// digeri "simdi okunamiyor olabilir, sonra denenir".
+			if errors.Is(rerr, os.ErrNotExist) {
+				continue
+			}
+			continue
+		}
+
+		if len(kayitlar) == 0 {
+			// Dosyada veri VARDI (Yaz bos batch'i hic yazmaz) ama hicbir
+			// satir JSON olarak cozulemedi -- bu KAYIP veri demektir. Ingest'i
+			// bos govdeyle cagirmak sunucuya anlamsiz bir istek gonderir;
+			// buyuk olasilikla basariyla doner ve kayip veri "gonderildi"
+			// sayilir (bkz. Bulgu 3). Ingest'i hic cagirmadan dusuruyoruz.
+			_ = s.kuyruk.Sil(d.Yol)
+			dusurulen++
 			continue
 		}
 

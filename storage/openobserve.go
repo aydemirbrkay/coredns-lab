@@ -108,15 +108,13 @@ func (o *ObserveIstemci) istek(yontem, url string, govde []byte, zamanAsimi time
 	}
 
 	// zamanAsimi, ucun turune gore sabit bir varsayilan (ingest/sorgu/silme).
-	// o.istemci.Timeout SIFIR DEGILSE (yalnizca testler bunu yapar, bkz.
-	// storage/kuyruk_test.go) onu ONCELIKLI tutuyoruz: uretimde
-	// YeniObserveIstemci Timeout'u hic ayarlamadigi icin bu dal hicbir
-	// zaman calismaz, davranis degismez. Testler zaman asimini
-	// gerceklestirmek icin 15 saniye beklemek zorunda kalmasin diye var.
+	// o.istemci'nin bir KOPYASI uzerinde ayarlaniyor ki es zamanli cagrilar
+	// (Ingest 15sn, Ara 10sn, AraligiSil 30sn) birbirinin Timeout'unu
+	// EZMESIN. Testler gercek zaman asimini beklemek yerine
+	// o.istemci.Transport'a bir RoundTripper enjekte eder (bkz.
+	// storage/kuyruk_test.go).
 	istemci := *o.istemci
-	if istemci.Timeout == 0 {
-		istemci.Timeout = zamanAsimi
-	}
+	istemci.Timeout = zamanAsimi
 
 	yanit, err := istemci.Do(r)
 	if err != nil {

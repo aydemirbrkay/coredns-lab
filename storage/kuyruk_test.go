@@ -1,15 +1,52 @@
 package storage
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
-	"time"
 
 	"github.com/aydemirbrkay/coredns-lab/storage/observetest"
 )
+
+// sahteZamanAsimi, net.Error arayuzunu saglayan sahte bir zaman asimi
+// hatasi. Gercek bir sunucuyu bekletip zaman asimina ugratmak yerine
+// RoundTripper uzerinden dogrudan enjekte edilir -- testler deterministik
+// ve hizli kalir.
+type sahteZamanAsimi struct{}
+
+func (sahteZamanAsimi) Error() string   { return "sahte zaman asimi" }
+func (sahteZamanAsimi) Timeout() bool   { return true }
+func (sahteZamanAsimi) Temporary() bool { return true }
+
+// hataTasiyici, her istekte sabit bir hata donduren http.RoundTripper.
+// belirsizMi/kesin ayrimini gercek ag kosullarini taklit etmeden test
+// etmek icin kullanilir (syscall.ECONNRESET, syscall.ECONNREFUSED, vb).
+type hataTasiyici struct{ err error }
+
+func (h hataTasiyici) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, h.err
+}
+
+// sayanTasiyici, altindaki RoundTripper'i cagirmadan once atomik bir
+// sayaci artiran bir http.RoundTripper. "kalan dosyalar denenmedi" gibi
+// istek SAYISINA dayali iddialari dogrulamak icin kullanilir.
+type sayanTasiyici struct {
+	ic    http.RoundTripper
+	sayac *int32
+}
+
+func (s sayanTasiyici) RoundTrip(r *http.Request) (*http.Response, error) {
+	atomic.AddInt32(s.sayac, 1)
+	return s.ic.RoundTrip(r)
+}
 
 func TestKuyrukYazVeOku(t *testing.T) {
 	k, err := YeniKuyruk(t.TempDir(), 1<<20)
@@ -211,17 +248,15 @@ func TestTahliyeKesinHatadaKalanDosyalariDenemez(t *testing.T) {
 
 // Belirsiz hata (zaman asimi): sayac artar, dosya deneme sayisi guncel
 // yeni bir adla yeniden yazilir, eskisi silinir.
+//
+// Zaman asimi RoundTripper enjeksiyonuyla taklit ediliyor: gercek bir
+// sunucuyu bekletip zaman asimina ugratmak yerine deterministik ve hizli.
 func TestTahliyeBelirsizDenemedeSayaciArtirirDosyayiYenidenYazar(t *testing.T) {
 	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
 	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0)
 
-	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(50 * time.Millisecond)
-	}))
-	defer sunucu.Close()
-
-	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	o.istemci.Timeout = 10 * time.Millisecond
+	o := YeniObserveIstemci("http://sahte.invalid", "default", "u", "p")
+	o.istemci.Transport = hataTasiyici{err: sahteZamanAsimi{}}
 	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
@@ -247,14 +282,8 @@ func TestTahliyeBelirsizDenemede3teDusurur(t *testing.T) {
 	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
 	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 2) // zaten 2 deneme
 
-	// Her istek zaman asimina ugrayan sunucu.
-	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(50 * time.Millisecond)
-	}))
-	defer sunucu.Close()
-
-	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	o.istemci.Timeout = 10 * time.Millisecond
+	o := YeniObserveIstemci("http://sahte.invalid", "default", "u", "p")
+	o.istemci.Transport = hataTasiyici{err: sahteZamanAsimi{}}
 	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
@@ -297,5 +326,168 @@ func TestTahliyeNilAlanlarGuvenli(t *testing.T) {
 	s2 := Store{kuyruk: k} // o2 hala nil
 	if g, d, err := s2.TahliyeTuru(); g != 0 || d != 0 || err != nil {
 		t.Errorf("o2 nil ile beklenmeyen sonuc: g=%d d=%d err=%v", g, d, err)
+	}
+}
+
+// ---------------------------------------------------------------- belirsizMi
+
+// belirsizMi, akis ortasinda kopan baglantiyi (ECONNRESET, EPIPE, beklenmeyen
+// EOF) belirsiz saymali -- bunlar "cevabi goremedim" durumudur, istek
+// sunucuya ulasmis olabilir. Baglanti reddi ve duz HTTP hatalari KESIN
+// kalmali -- istek hic islenmemistir, kopya riski yok.
+func TestBelirsizMi(t *testing.T) {
+	durumlar := []struct {
+		ad       string
+		ic       error
+		belirsiz bool
+	}{
+		{"baglanti sifirlama", syscall.ECONNRESET, true},
+		{"kirik boru", syscall.EPIPE, true},
+		{"beklenmeyen EOF", io.ErrUnexpectedEOF, true},
+		{"EOF", io.EOF, true},
+		{"zaman asimi", sahteZamanAsimi{}, true},
+		{"context deadline", context.DeadlineExceeded, true},
+		{"baglanti reddi", syscall.ECONNREFUSED, false},
+		{"duz 5xx", errors.New("openobserve 500: sunucu hatasi"), false},
+	}
+	for _, d := range durumlar {
+		t.Run(d.ad, func(t *testing.T) {
+			// istek() gercekte hatayi sarar (%w); sarili haliyle test
+			// ederek gercek zinciri dogruluyoruz.
+			sarili := fmt.Errorf("openobserve'e ulasilamadi: %w", d.ic)
+			if got := belirsizMi(sarili); got != d.belirsiz {
+				t.Errorf("belirsizMi(%v) = %v, %v bekleniyordu", d.ic, got, d.belirsiz)
+			}
+		})
+	}
+}
+
+// ----------------------------------------------------- ECONNRESET/ECONNREFUSED
+
+// Akis ortasinda kopan baglanti (ECONNRESET) BELIRSIZ muamele gormeli:
+// sayac artar, dosya kesin hatadaki gibi dokunulmadan birakilmaz.
+func TestTahliyeBaglantiSifirlamaBelirsizSayilirSayacArtar(t *testing.T) {
+	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
+	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0)
+
+	o := YeniObserveIstemci("http://sahte.invalid", "default", "u", "p")
+	o.istemci.Transport = hataTasiyici{err: syscall.ECONNRESET}
+	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+
+	gonderilen, dusurulen, err := s.TahliyeTuru()
+	if err != nil {
+		t.Fatalf("TahliyeTuru: %v", err)
+	}
+	if gonderilen != 0 || dusurulen != 0 {
+		t.Errorf("gonderilen=%d dusurulen=%d, ikisi de 0 olmaliydi", gonderilen, dusurulen)
+	}
+
+	d, _ := k.Dosyalar()
+	if len(d) != 1 {
+		t.Fatalf("dosya sayisi = %d, 1 olmaliydi", len(d))
+	}
+	if d[0].BelirsizDeneme != 1 {
+		t.Errorf("ECONNRESET kesin muamele gormus: deneme sayaci = %d, 1 olmaliydi", d[0].BelirsizDeneme)
+	}
+}
+
+// Baglanti reddi (ECONNREFUSED) KESIN muamele gormeli: sayac artmaz, tur
+// hemen bitirilir (kalan dosyalar denenmez).
+func TestTahliyeBaglantiReddiKesinSayilirTuruBitirir(t *testing.T) {
+	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
+	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0)
+	_ = k.Yaz("dns_queries", []map[string]any{{"a": 2}}, 0)
+
+	var istekSayisi int32
+	o := YeniObserveIstemci("http://sahte.invalid", "default", "u", "p")
+	o.istemci.Transport = sayanTasiyici{ic: hataTasiyici{err: syscall.ECONNREFUSED}, sayac: &istekSayisi}
+	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+
+	gonderilen, dusurulen, err := s.TahliyeTuru()
+	if err != nil {
+		t.Fatalf("TahliyeTuru: %v", err)
+	}
+	if gonderilen != 0 || dusurulen != 0 {
+		t.Errorf("gonderilen=%d dusurulen=%d, ikisi de 0 olmaliydi", gonderilen, dusurulen)
+	}
+	if got := atomic.LoadInt32(&istekSayisi); got != 1 {
+		t.Errorf("istek sayisi = %d, 1 olmaliydi (kalan dosya denenmemeliydi)", got)
+	}
+
+	d, _ := k.Dosyalar()
+	if len(d) != 2 {
+		t.Fatalf("dosya sayisi = %d, 2 olmaliydi (hicbiri silinmemeli)", len(d))
+	}
+	if d[0].BelirsizDeneme != 0 {
+		t.Errorf("deneme sayaci artmis: %d", d[0].BelirsizDeneme)
+	}
+}
+
+// -------------------------------------------------------------- bozuk dosya
+
+// Tamami bozuk (JSON olarak cozulemeyen) bir kuyruk dosyasi kayip veri
+// demektir. Ingest BOS govdeyle cagrilmamali -- bos govdeli istek sunucuya
+// gidip basariyla donerse kayip veri "gonderildi" sayilirdi (bkz. Bulgu 3).
+func TestTahliyeTamamenBozukDosyaIngestCagrilmaz(t *testing.T) {
+	dizin := t.TempDir()
+	k, _ := YeniKuyruk(dizin, 1<<20)
+	bozukYol := filepath.Join(dizin, "dns_queries-1-0.jsonl")
+	if err := os.WriteFile(bozukYol, []byte("bu gecerli json degil\n{de gecersiz\n"), 0o600); err != nil {
+		t.Fatalf("bozuk dosya yazilamadi: %v", err)
+	}
+
+	var istekSayisi int32
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&istekSayisi, 1)
+		io.WriteString(w, `{"code":200,"status":[]}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+
+	gonderilen, dusurulen, err := s.TahliyeTuru()
+	if err != nil {
+		t.Fatalf("TahliyeTuru: %v", err)
+	}
+	if got := atomic.LoadInt32(&istekSayisi); got != 0 {
+		t.Errorf("istek sayisi = %d, 0 olmaliydi (Ingest hic cagrilmamaliydi)", got)
+	}
+	if gonderilen != 0 || dusurulen != 1 {
+		t.Errorf("gonderilen=%d dusurulen=%d, (0,1) bekleniyordu", gonderilen, dusurulen)
+	}
+
+	d, _ := k.Dosyalar()
+	if len(d) != 0 {
+		t.Errorf("bozuk dosya silinmeliydi, kalan: %+v", d)
+	}
+}
+
+// Kismen bozuk bir dosyada saglam kayitlar gonderilmeye devam etmeli;
+// yalnizca cozulemeyen satirlar atlanir.
+func TestTahliyeKismenBozukDosyaSaglamKayitlariGonderir(t *testing.T) {
+	dizin := t.TempDir()
+	k, _ := YeniKuyruk(dizin, 1<<20)
+	yol := filepath.Join(dizin, "dns_queries-1-0.jsonl")
+	icerik := "{\"client_ip\":\"10.0.0.1\"}\nbu satir gecersiz json\n{\"client_ip\":\"10.0.0.2\"}\n"
+	if err := os.WriteFile(yol, []byte(icerik), 0o600); err != nil {
+		t.Fatalf("dosya yazilamadi: %v", err)
+	}
+
+	sunucu := observetest.Yeni(t)
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+
+	gonderilen, dusurulen, err := s.TahliyeTuru()
+	if err != nil {
+		t.Fatalf("TahliyeTuru: %v", err)
+	}
+	if gonderilen != 1 || dusurulen != 0 {
+		t.Errorf("gonderilen=%d dusurulen=%d, (1,0) bekleniyordu", gonderilen, dusurulen)
+	}
+
+	d, _ := k.Dosyalar()
+	if len(d) != 0 {
+		t.Errorf("saglam kayitlar gonderildikten sonra dosya kalmis: %+v", d)
 	}
 }
