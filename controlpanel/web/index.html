@@ -263,6 +263,26 @@
 
   <section class="panelbox">
     <div class="panelbox-head">
+      <h2>Gizli cihazlar</h2>
+      <button id="gizli-yenile" class="ghost">Yenile</button>
+    </div>
+    <p class="empty-metin">
+      "Geçmişi gizle" ile görünürlükten kaldırılan cihazlar. Yeniden göster,
+      saklama süresi içinde kalan kayıtları geri getirir; süresi dolup
+      diskten silinmiş olanlar geri gelmez.
+    </p>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr><th>İstemci IP</th><th></th></tr>
+        </thead>
+        <tbody id="gizli-listesi"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
       <h2>Denetim kaydı</h2>
       <button id="denetim-yenile" class="ghost">Yenile</button>
     </div>

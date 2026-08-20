@@ -405,6 +405,30 @@ async function yukleKullanicilar() {
   }).join('');
 }
 
+// Gizlenen cihazlari listeler. Yalnizca yonetici bu sekmeyi acabildigi
+// icin uc de yalnizca yoneticiye acik (sunucu 403 doner); bu fonksiyon
+// zaten yonetici olmayan bir kullanicinin gormedigi bir sekmeden cagrilir.
+async function yukleGizliCihazlar() {
+  const cevap = await getir('/api/devices/hidden');
+  const liste = cevap.cihazlar || [];
+
+  $('gizli-listesi').innerHTML = liste.length
+    ? liste.map((ip) => `<tr>
+        <td>${esc(ip)}</td>
+        <td><button class="ghost cihaz-goster" data-ip="${esc(ip)}">Yeniden göster</button></td>
+      </tr>`).join('')
+    : '<tr class="bos"><td colspan="2">Gizli cihaz yok.</td></tr>';
+}
+
+// Bir cihazin gizlemesini kaldirir. Yonetici yetkisi ister.
+async function gizlemeyiKaldir(ip) {
+  try {
+    await yolla('DELETE', '/api/devices/' + encodeURIComponent(ip) + '/hidden');
+  } catch (e) {
+    throw new Error('Gizleme kaldırılamadı: ' + e.message);
+  }
+}
+
 async function yukleDenetim() {
   const kayitlar = await getir('/api/audit?limit=200');
 
@@ -519,7 +543,8 @@ function sekmeKur() {
       if (dugme.dataset.tab === 'kayitlar') {
         yukleKayitlar().catch((e) => hata(e.message));
       } else if (dugme.dataset.tab === 'kullanicilar') {
-        Promise.all([yukleKullanicilar(), yukleDenetim()]).catch((e) => hata(e.message));
+        Promise.all([yukleKullanicilar(), yukleGizliCihazlar(), yukleDenetim()])
+          .catch((e) => hata(e.message));
       }
     });
   });
@@ -679,6 +704,24 @@ function olaylariBagla() {
 
   $('denetim-yenile').addEventListener('click', () => {
     yukleDenetim().catch((e) => hata(e.message));
+  });
+
+  $('gizli-yenile').addEventListener('click', () => {
+    yukleGizliCihazlar().catch((e) => hata(e.message));
+  });
+
+  $('gizli-listesi').addEventListener('click', async (e) => {
+    const dugme = e.target.closest('.cihaz-goster');
+    if (!dugme) return;
+    dugme.disabled = true;
+    try {
+      await gizlemeyiKaldir(dugme.dataset.ip);
+      hata(null);
+      await Promise.all([yukleGizliCihazlar(), yukleCihazlar(), yukleDenetim()]);
+    } catch (err) {
+      hata(err.message);
+      dugme.disabled = false;
+    }
   });
 
   // Aktif cihaz kartina tiklayinca alttaki cihaz listesine kaydir.

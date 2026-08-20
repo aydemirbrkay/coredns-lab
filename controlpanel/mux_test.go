@@ -41,6 +41,13 @@ func gercekMux(t *testing.T) (http.Handler, *auth.Store) {
 			t.Fatalf("%s bayrak: %v", k.ad, err)
 		}
 	}
+	// Prod'da setup.go bunu OnStartup'ta baglar (bkz. DenetimYaziciAyarla
+	// cagrisi orada). Testte bagli degildi -- denetle() denetimYazici hic
+	// ayarlanmadigi icin sessizce hicbir sey yapmiyordu ve GET /api/audit
+	// hep bos donuyordu, mutasyon uclarinin denetim kaydi birakip
+	// birakmadigi buradan HICBIR ZAMAN sinanmiyordu.
+	DenetimYaziciAyarla(depo.Denetle)
+
 	return buildMux(auth.NewHandlers(depo)), depo
 }
 
@@ -95,6 +102,12 @@ func TestBuildMuxYetkiTablosu(t *testing.T) {
 
 		// Yazma uclari yalnizca yoneticiye acik.
 		{"PUT", "/api/devices/192.168.1.5", ad, 401, 403, 200},
+
+		// Gizli cihaz listesi ve gizlemeyi geri alma da yalnizca yoneticiye:
+		// gizli IP listesi basli basina gizlilik acisindan hassas, izleyici
+		// rolunun gormesi gizlemenin amacini kismen bosa cikarir.
+		{"GET", "/api/devices/hidden", "", 401, 403, 200},
+		{"DELETE", "/api/devices/192.168.1.9/hidden", "", 401, 403, 200},
 
 		// Kullanici yonetimi ve denetim kaydi yalnizca yoneticiye.
 		{"GET", "/api/users", "", 401, 403, 200},
@@ -190,6 +203,20 @@ func TestCihazAdresiDogrulaniyor(t *testing.T) {
 		t.Errorf("gecersiz adres icin 400 bekleniyordu, gelen %d", rec.Code)
 	}
 	if rec := muxIstek(h, "PUT", "/api/devices/192.168.1.5", `{"name":"telefon"}`, cerez, true); rec.Code != http.StatusOK {
+		t.Errorf("gecerli adres reddedildi: %d", rec.Code)
+	}
+}
+
+// Gorev 8: gizlemeyi geri alma ucu da mevcut gizleme ucuyla ayni desende
+// IP dogrulamasi yapmali.
+func TestGizlemeyiKaldirAdresiDogrulaniyor(t *testing.T) {
+	h, depo := gercekMux(t)
+	cerez := cerezAl(t, depo, "yonetici1")
+
+	if rec := muxIstek(h, "DELETE", "/api/devices/bu-bir-ip-degil/hidden", "", cerez, true); rec.Code != http.StatusBadRequest {
+		t.Errorf("gecersiz adres icin 400 bekleniyordu, gelen %d", rec.Code)
+	}
+	if rec := muxIstek(h, "DELETE", "/api/devices/192.168.1.5/hidden", "", cerez, true); rec.Code != http.StatusOK {
 		t.Errorf("gecerli adres reddedildi: %d", rec.Code)
 	}
 }
@@ -298,5 +325,89 @@ func TestDeleteDeviceQueriesGizlerVeDurustMesajVerir(t *testing.T) {
 	}
 	if len(qcevap.Rows) != 0 {
 		t.Errorf("gizlenen cihazin kayitlari hala gorunuyor: %+v", qcevap.Rows)
+	}
+}
+
+// Gorev 8: gizleme geri alinabilir olmali. Onceden GizlemeyiKaldir'in HTTP
+// ucu yoktu; bir cihaz gizlendikten sonra panelden asla geri getirilemezdi
+// ve GET /api/devices'ta gorunmedigi icin yonetici onu bulup "goster"e bile
+// basamiyordu -- tek yanlis tiklamayla cihazin tum gecmisi panelden kalici
+// olarak kayboluyordu.
+func TestUnhideDeviceGosterirVeDenetlerVeDurustMesajVerir(t *testing.T) {
+	h, depo := gercekMux(t)
+	cerez := cerezAl(t, depo, "yonetici1")
+
+	ip := "192.168.77.20"
+	now := time.Now()
+	if _, err := state.Store().WriteBatch([]storage.Event{
+		{TS: now, ClientIP: ip, QName: "gizli-geri.example", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+	}); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	// Once gizle.
+	recGizle := muxIstek(h, "DELETE", "/api/devices/"+ip+"/queries", "", cerez, true)
+	if recGizle.Code != http.StatusOK {
+		t.Fatalf("gizleme beklenen 200, gelen %d: %s", recGizle.Code, recGizle.Body)
+	}
+
+	// Devices listesinden dustugunu dogrula: aksi halde asagidaki "yeniden
+	// gorunur" kontrolu hicbir sey kanitlamadan gecebilirdi.
+	recDevs := muxIstek(h, "GET", "/api/devices?range=1h", "", cerez, false)
+	if recDevs.Code != http.StatusOK {
+		t.Fatalf("devices beklenen 200, gelen %d", recDevs.Code)
+	}
+	if strings.Contains(recDevs.Body.String(), ip) {
+		t.Fatalf("gizli cihaz hala Devices listesinde: %s", recDevs.Body.String())
+	}
+
+	// Gizli cihazlar ucunda gorunmeli: yonetici onu bulup geri alabilsin.
+	recHidden := muxIstek(h, "GET", "/api/devices/hidden", "", cerez, false)
+	if recHidden.Code != http.StatusOK {
+		t.Fatalf("hidden beklenen 200, gelen %d", recHidden.Code)
+	}
+	if !strings.Contains(recHidden.Body.String(), ip) {
+		t.Fatalf("gizli cihaz /api/devices/hidden listesinde yok: %s", recHidden.Body.String())
+	}
+
+	// Geri al.
+	recUnhide := muxIstek(h, "DELETE", "/api/devices/"+ip+"/hidden", "", cerez, true)
+	if recUnhide.Code != http.StatusOK {
+		t.Fatalf("geri alma beklenen 200, gelen %d: %s", recUnhide.Code, recUnhide.Body)
+	}
+	var cevap map[string]string
+	if err := json.Unmarshal(recUnhide.Body.Bytes(), &cevap); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	// Mesaj fazla vaat etmemeli: saklama suresi dolup diskten silinmis
+	// kayitlar geri gelmiyor, "geri yuklendi" bunu yanlis anlatir.
+	if strings.Contains(cevap["mesaj"], "geri yuklendi") {
+		t.Errorf("mesaj fazla vaat ediyor ('geri yuklendi'): %q", cevap["mesaj"])
+	}
+
+	// Uctan uca dogrula: cihaz Devices'ta YENIDEN gorunuyor (yalnizca store
+	// cagrisina degil, gercek HTTP yanitina bakiyoruz).
+	recDevs2 := muxIstek(h, "GET", "/api/devices?range=1h", "", cerez, false)
+	if recDevs2.Code != http.StatusOK {
+		t.Fatalf("devices (sonra) beklenen 200, gelen %d", recDevs2.Code)
+	}
+	if !strings.Contains(recDevs2.Body.String(), ip) {
+		t.Fatalf("cihaz geri alma sonrasi Devices listesinde yok: %s", recDevs2.Body.String())
+	}
+
+	// Gizli listesinden de dusmus olmali.
+	recHidden2 := muxIstek(h, "GET", "/api/devices/hidden", "", cerez, false)
+	if strings.Contains(recHidden2.Body.String(), ip) {
+		t.Errorf("cihaz geri alma sonrasi hala gizli listesinde: %s", recHidden2.Body.String())
+	}
+
+	// Denetim kaydina dustu mu: gizleme denetleniyorsa geri alma da
+	// denetlenmeli, aksi halde denetim izi tek tarafli kalir.
+	recAudit := muxIstek(h, "GET", "/api/audit?limit=200", "", cerez, false)
+	if recAudit.Code != http.StatusOK {
+		t.Fatalf("audit beklenen 200, gelen %d", recAudit.Code)
+	}
+	if !strings.Contains(recAudit.Body.String(), "gecmis_goster") {
+		t.Errorf("denetim kaydinda gecmis_goster yok: %s", recAudit.Body.String())
 	}
 }

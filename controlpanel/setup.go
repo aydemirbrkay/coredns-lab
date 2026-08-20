@@ -346,6 +346,20 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 	mux.Handle("DELETE /api/devices/{ip}/queries",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleDeleteDeviceQueries)))
 
+	// Gizli cihaz listesi ve gizlemeyi geri alma: Gorev 8, gizlemenin GERI
+	// ALINABILIR olmasi icin. Ikisi de yonetici yetkisi ister -- gizli IP
+	// listesi basli basina gizlilik acisindan hassas, izleyici rolunun
+	// gormesi gizlemenin amacini kismen bosa cikarir.
+	//
+	// Rota notu: "GET /api/devices" zaten kayitli. Go 1.22 ServeMux daha
+	// OZGUL literal deseni tercih eder, yani "GET /api/devices/hidden"
+	// guvenli -- ileride "GET /api/devices/{ip}" eklense bile "hidden"
+	// yine kazanir (literal segment, joker segmentten once secilir).
+	mux.Handle("GET /api/devices/hidden",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleHiddenDevices)))
+	mux.Handle("DELETE /api/devices/{ip}/hidden",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleUnhideDevice)))
+
 	// Kimlik dogrulama ve kullanici yonetimi uclari.
 	kimlik.Baglan(mux)
 

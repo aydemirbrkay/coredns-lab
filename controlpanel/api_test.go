@@ -179,6 +179,62 @@ func TestDevicesUcuBosDaOlsaDiziDoner(t *testing.T) {
 	}
 }
 
+// Gorev 8: gizli cihazlar ucu bos donerse JSON "cihazlar":null DEGIL
+// "cihazlar":[] olmali, yoksa arayuzde .map patlar. Diger testlerin
+// birakmis olabilecegi gizli kayitlari once temizliyoruz ki bu test
+// calisma sirasindan bagimsiz olsun.
+func TestHiddenDevicesUcuBosDaOlsaDiziDoner(t *testing.T) {
+	mevcut, err := state.Store().GizlenenCihazlar()
+	if err != nil {
+		t.Fatalf("GizlenenCihazlar: %v", err)
+	}
+	for _, ip := range mevcut {
+		if err := state.Store().GizlemeyiKaldir(ip); err != nil {
+			t.Fatalf("GizlemeyiKaldir (temizlik): %v", err)
+		}
+	}
+
+	rec := istek(t, handleHiddenDevices, "/api/devices/hidden")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+	if govde := strings.TrimSpace(rec.Body.String()); govde != `{"cihazlar":[]}` {
+		t.Errorf("bos dizi bekleniyordu, gelen: %s", govde)
+	}
+}
+
+func TestHiddenDevicesUcuGizliCihaziListeler(t *testing.T) {
+	ip := "192.168.55.5"
+	if err := state.Store().CihaziGizle(ip); err != nil {
+		t.Fatalf("CihaziGizle: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := state.Store().GizlemeyiKaldir(ip); err != nil {
+			t.Errorf("GizlemeyiKaldir (temizlik): %v", err)
+		}
+	})
+
+	rec := istek(t, handleHiddenDevices, "/api/devices/hidden")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+	var cevap struct {
+		Cihazlar []string `json:"cihazlar"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cevap); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	bulundu := false
+	for _, v := range cevap.Cihazlar {
+		if v == ip {
+			bulundu = true
+		}
+	}
+	if !bulundu {
+		t.Errorf("gizli cihaz listede yok: %+v", cevap.Cihazlar)
+	}
+}
+
 func TestStreamUcuYayinlananOlayiGonderir(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/stream", nil)

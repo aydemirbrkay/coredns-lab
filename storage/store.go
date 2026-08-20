@@ -791,12 +791,12 @@ func (s *Store) EskiKayitlariSil(sakla time.Duration) (int64, error) {
 // Donen deger artik silinen kayit sayisi DEGIL -- her zaman 0. Cagiran
 // (controlpanel/api.go) bunu kullaniciya "silindi" olarak SUNMAMALI.
 //
-// KISIT (bilerek boyle birakildi -- bkz. CihaziGizle): bu gizleme KALICIDIR.
-// Cihaz yalnizca GECMIS kayitlardan degil, Devices() listesinden de
-// dusuyor -- yani yeni bir sorgu gelse bile gizli cihaz panelde GORUNMEZ.
-// Geri almak GizlemeyiKaldir'i cagirmayi gerektirir; o metot YAZILDI ama
-// HTTP ucu HENUZ YOK -- eklenmesi Gorev 8'in isi. Bu gorev (6b) bilerek yalnizca
-// yorum ekliyor, uc eklemiyor.
+// DAVRANIS (bkz. CihaziGizle): bu gizleme GELECEGE de uygulanir. Cihaz
+// yalnizca GECMIS kayitlardan degil, Devices() listesinden de dusuyor --
+// yani yeni bir sorgu gelse bile gizli cihaz panelde GORUNMEZ. Ama bu
+// KALICI degil: GET /api/devices/hidden gizli cihazlari listeler ve
+// DELETE /api/devices/{ip}/hidden (handleUnhideDevice, GizlemeyiKaldir'i
+// cagirir) gizlemeyi geri alir -- bkz. Gorev 8.
 func (s *Store) CihazGecmisiniSil(clientIP string) (int64, error) {
 	if strings.TrimSpace(clientIP) == "" {
 		return 0, errors.New("istemci adresi bos olamaz")

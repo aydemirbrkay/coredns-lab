@@ -477,6 +477,75 @@ func handleDeleteDeviceQueries(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleHiddenDevices, su anda gizli olan cihazlarin IP listesini doner.
+//
+// Yonetici yetkisi ister (bkz. setup.go): gizli IP listesi basli basina
+// gizlilik acisindan hassas bir sey -- listenin kendisi "kim gecmisini
+// gizletti" sorusunun cevabi. Izleyici rolunun bunu gormesi gizlemenin
+// amacini kismen bosa cikarir.
+//
+// Bu uc olmadan gizleme GERI ALINAMAZ bir islem gibi davraniyordu: cihaz
+// Devices() listesinden dustugu icin yonetici onu gorup GizlemeyiKaldir
+// cagirmak icin gereken IP'yi bile bulamiyordu.
+func handleHiddenDevices(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	gizli, err := store.GizlenenCihazlar()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if gizli == nil {
+		gizli = []string{}
+	}
+	writeJSON(w, map[string]any{"cihazlar": gizli})
+}
+
+// handleUnhideDevice, CihaziGizle ile gorunurlukten kaldirilmis bir cihazi
+// Query/Stats/Devices ve canli akista TEKRAR GORUNUR yapar.
+//
+// "Beni sil" talebi geri alinabilir olmali: yanlislikla (ya da kotu niyetle)
+// gizlenen bir cihaz bu uc olmadan panelden kalici olarak kaybolurdu.
+//
+// DIKKAT: bu "geri yukleme" DEGIL. Saklama suresi icinde kalan kayitlar
+// tekrar gorunur olur; suresi dolup diskten zaten silinmis olanlar GERI
+// GELMEZ (bkz. storage.Store.EskiKayitlariSil). Yanit metni fazla vaat
+// etmemeli.
+func handleUnhideDevice(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	ip := r.PathValue("ip")
+	if _, err := netip.ParseAddr(ip); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("gecersiz istemci adresi %q", ip))
+		return
+	}
+
+	if err := store.GizlemeyiKaldir(ip); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	// Gizleme denetime dusuyorsa geri alma da dusmeli: aksi halde denetim
+	// izi tek tarafli kalir ve "bu veri neden yeniden gorundu" sorusu
+	// cevapsiz kalir.
+	u, _ := auth.KullaniciCtx(r.Context())
+	denetle(u.Ad, "gecmis_goster", ip, istemciIP(r))
+
+	writeJSON(w, map[string]any{
+		"client_ip": ip,
+		"mesaj": "cihaz yeniden gorunur; saklama suresi icinde kalan kayitlar " +
+			"goruntulenir, suresi dolup diskten silinmis olanlar geri gelmez",
+	})
+}
+
 // handleHealth, isletim sayaclarini doner.
 //
 // Onceden written/dropped/failed hicbir ucdan gorunmuyordu: kuyruk tasip
