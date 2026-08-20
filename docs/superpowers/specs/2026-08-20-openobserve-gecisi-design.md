@@ -51,6 +51,20 @@ literal olarak doğru değil. Ama o ilkenin *amacı* — "bir parça çökünce 
 veri kaybetmesin ve DNS durmasın" — korunuyor. Belge bunu yansıtacak şekilde
 güncellenecek; sessizce geçilmeyecek.
 
+Bağımlılık zinciri dürüstçe şu (bkz. bölüm 11, OSS Windows binary'si yok):
+
+```
+CoreDNS kayıt tutabilsin diye → OpenObserve kapsayıcısı çalışmalı
+                              → Docker Desktop çalışmalı
+                              → WSL2 çalışmalı
+```
+
+Bu zincir, "OpenObserve kapalı" senaryosunu **istisna olmaktan çıkarıp
+sıradanlaştırıyor**: kullanıcı Docker Desktop'ı açmayı unutabilir, güncelleme
+sonrası yeniden başlamayabilir. Tasarımın kuyruk mekanizması bunu zaten
+karşılıyor — ama bu, kuyruğun "iyi olurdu" değil **zorunlu** olduğu anlamına
+geliyor. DNS çözümlemesi bu zincirden hiç etkilenmiyor.
+
 ## 3. Mimari
 
 ```
@@ -231,6 +245,7 @@ verir.
 | OpenObserve kapalı, denetim olayı | Yerel kalıcı dosyaya yazılır **ve** kuyruğa alınır |
 | OpenObserve kapalı, panel okuma | **503 + açık mesaj.** Sessizce boş grafik gösterilmez |
 | OpenObserve kapalı, açılış | CoreDNS normal başlar; bağlantı denenir, başarısızsa loglanır |
+| **Docker Desktop çalışmıyor** | OpenObserve'e ulaşılamaz — yukarıdaki satırlarla **aynı** davranış |
 | Kuyruk dizini dolu | En eski atılır, uyarı basılır |
 
 Kimlik bilgisi eksikliği bilinçli olarak "kayıt tutma" anlamına **gelmiyor**:
@@ -433,15 +448,53 @@ gönderilir.
 
 ## 11. Kurulum
 
-- OpenObserve Windows binary'si indirilir, sürümü sabitlenir, `.gitignore`'a
-  eklenir (büyük dosya)
+### OpenObserve OSS'in Windows binary'si YOK — Docker zorunlu
+
+Bu doğrulandı, varsayılmadı:
+
+- GitHub sürümleri **v0.91.1 – v0.92.2 arası 12 sürümde 0 varlık** (hiç binary
+  yayınlanmıyor, sadece Windows değil)
+- `downloads.openobserve.ai`: belgede yayınlanan **Enterprise** Windows adresi
+  dahil hepsi **403** döndü
+- Resmi belgeler "binary'leri indir" diyor ama OSS Windows için adres vermiyor
+
+Tasarımın önceki sürümünde "Windows binary, tek dosya, Docker gerekmiyor"
+yazıyordu; **bu iddia doğrulanmamıştı ve yanlıştı.** Uygulama sırasının adım
+0 ile başlaması tam da bunu erken yakaladı.
+
+### Seçilen yol: Docker Desktop (WSL2 arka ucu)
+
+Makine durumu ölçüldü: `HypervisorPresent = True` ve `vEthernet (Default
+Switch)` adaptörü mevcut, yani **gereken sanallaştırma zaten açık**. RAM
+15.8 GB.
+
+VMware alternatifi değerlendirildi ve **elendi**: Docker Desktop VMware'i arka
+uç olarak desteklemiyor (yalnızca WSL2 ve Hyper-V). VMware yolu ayrı bir Linux
+VM, içinde ayrı bir Docker kurulumu ve host↔VM ağ yönlendirmesi demek olurdu —
+zincir kısalmaz, uzardı. Ayrıca Hyper-V zaten açık olduğu için VMware
+uyumluluk kipinde, performans kaybıyla çalışırdı.
+
+**İmaj (doğrulandı, Docker Hub'da mevcut):** `openobserve/openobserve:v0.92.2`
+— 576 bin çekilme, GitHub sürümüyle aynı gün yayınlanmış. Sürüm **sabitlenmiş**;
+`latest` kullanılmıyor, çünkü kullandığımız API uçları sürüme bağlı.
+
+Enterprise imajı (`o2cr.ai/...-enterprise`) kullanılmıyor: lisansı bir bitirme
+projesi için uygun değil ve ihtiyacımız olan uçların hepsi OSS'de var.
+
+### Kurulum bileşenleri
+
+- **Docker Desktop kurulumu kullanıcıya ait** (yönetici yetkisi ve yeniden
+  başlatma gerektirir); `docs/openobserve.md`'de adım adım yazılacak
 - `tools/openobserve-baslat.ps1`:
-  - veri dizinini ve portu ayarlar, servisi başlatır
+  - Docker çalışıyor mu diye kontrol eder, çalışmıyorsa **açık bir mesajla**
+    çıkar (sessizce başarısız olmaz)
+  - kapsayıcıyı sabitlenmiş sürümle başlatır, veri birimini bağlar, 5080'i açar
   - `openobserve.env` yoksa **oluşturur** (rastgele parola üretir) ve
     **izinlerini aynı adımda sıkıştırır** — ayrı sertleştirme adımı yok
-  - dosya `Corefile` ile aynı dizine yazılır
-- `docs/openobserve.md`: kurulum, ilk çalıştırma, stream'lere bakma, sorun
-  giderme, ve kopya kayıt ödünleşiminin açıklaması
+  - dosya `Corefile` ile aynı dizine yazılır; aynı parola hem kapsayıcıya
+    (`ZO_ROOT_USER_PASSWORD`) hem CoreDNS'e verilir
+- `docs/openobserve.md`: Docker Desktop kurulumu, ilk çalıştırma, stream'lere
+  bakma, sorun giderme, ve kopya kayıt ödünleşiminin açıklaması
 
 ## 12. Test stratejisi
 
@@ -463,9 +516,14 @@ korunur. Cephe deseni sayesinde `controlpanel` testleri değişmez.
 
 ## 13. Uygulama sırası
 
-**0. Gerçek OpenObserve'ü ayağa kaldır ve API'yi yokla.** Binary indirilir,
-çalıştırılır; ingest, `_search`, `histogram()` ve `data_by_time_range`
-uçlarına elle istek atılıp **gerçek yanıt biçimleri kaydedilir.**
+**0. Gerçek OpenObserve'ü ayağa kaldır ve API'yi yokla.**
+
+- **0a — kullanıcı:** Docker Desktop kurulur (yönetici yetkisi + yeniden
+  başlatma gerektirir, bu yüzden otomatikleştirilemez)
+- **0b:** `openobserve/openobserve:v0.92.2` kapsayıcısı başlatılır
+- **0c:** ingest, `_search`, `histogram()`, `data_by_time_range` ve
+  `status/{id}` uçlarına elle istek atılıp **gerçek yanıt biçimleri
+  kaydedilir**; ayrıca `data_by_time_range`'in idempotentliği ölçülür
 
 Bu adım en başta olmak zorunda. Belgenin "açık kalan riskler" kısmı zaten
 `histogram()` çıktı biçiminin doğrulanması gerektiğini söylüyor; gerçek servise
