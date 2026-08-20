@@ -36,7 +36,7 @@ nasıl korunduğuyla birlikte:
 | Kayıt hatası DNS'i düşürmez (K4) | Aynen korunuyor; OpenObserve kapalıyken de DNS çalışır |
 | Kuyruk taşması sessiz değil (sayaçlar) | `Sink` hiç değişmiyor |
 | Saklama süresi temizliği (K8) | `EskiKayitlariSil` → OpenObserve `data_by_time_range` silme API'si (aşağıya bak) |
-| Per-cihaz geçmiş silme (K8, KVKK) | Gizleme listesi (anında) + arka planda yeniden yazma (gerçek) |
+| Per-cihaz geçmiş silme (K8, KVKK) | Gizleme listesi (anında görünmezlik) + kısa saklama (en geç 7 gün gerçek silme). Bkz. bölüm 9 — adım 0 ölçümü tasarımı değiştirdi |
 | Denetim kaydının kurcalanamazlığı (O3) | Yerel yalnızca-ekleme dosya **kalıyor**, üstüne OpenObserve kopyası ekleniyor |
 | İzleyici okuma kapsamı (Y8) | Üretilen SQL'e `client_ip IN (...)` olarak ekleniyor |
 | Panel arızası DNS'i düşürmez | Aynen korunuyor |
@@ -103,22 +103,100 @@ Yeni dosyalar:
 | `storage/openobserve.go` | HTTP istemcisi: ingest, arama, zaman aralığı silme |
 | `storage/kuyruk.go` | Disk kuyruğu: yazma, tahliye, silme |
 | `storage/sorgu.go` | `QueryFilter`/`StatsFilter` → OpenObserve SQL üretimi |
-| `storage/gizleme.go` | Gizleme listesi ve arka plan yeniden yazma işi |
+| `storage/gizleme.go` | Gizleme listesi (okuma sorgularına süzgeç) |
 
 ## 4. OpenObserve arayüzü
 
-Sürüm: Windows binary, tek dosya, yerel disk depolama. Docker gerekmiyor.
+Kurulum: Docker (bkz. bölüm 11 — OSS Windows binary'si yayınlanmıyor).
+Sürüm sabitlenmiş: `openobserve/openobserve:v0.92.2`.
 
 | İşlem | Uç |
 |---|---|
 | Yazma | `POST /api/{org}/{stream}/_json`, Basic auth, JSON dizisi |
 | Okuma | `POST /api/{org}/_search`, gövdede SQL + `start_time`/`end_time` (**mikrosaniye, zorunlu**) |
-| Zaman aralığı silme | `DELETE /api/{org}/streams/{stream}/data_by_time_range?start=&end=` |
+| Zaman aralığı silme | `DELETE /api/{org}/streams/{stream}/data_by_time_range?start=&end=` — **saat başına hizalı olmalı** |
 | İş durumu | `GET /api/{org}/streams/{stream}/data_by_time_range/status/{id}` |
 
 Zaman aralığı verilmezse tüm veri taranır — üretilen her sorguda **zorunlu**.
 
 Stream'ler ilk yazmada kendiliğinden oluşur; ayrıca kurulum gerekmez.
+
+## 4b. Adım 0 ölçümleri (gerçek servise karşı doğrulandı)
+
+`openobserve/openobserve:v0.92.2` kapsayıcısı çalıştırılıp API elle yoklandı.
+Aşağıdakiler **varsayım değil, ölçüm**.
+
+### İngest
+
+```
+POST /api/default/dns_queries/_json
+→ {"code":200,"status":[{"name":"dns_queries","successful":3,"failed":0}]}
+```
+
+Yanıt **stream başına başarılı/başarısız sayısı** veriyor. Yani HTTP 200
+tek başına yeterli değil: `failed > 0` olabilir ve bu sessiz veri kaybı
+demektir. İstemci bu alanları kontrol edecek.
+
+### Arama
+
+`_timestamp` mikrosaniye tamsayı olarak **aynen geri dönüyor**; `latency_ms`
+float olarak korunuyor. Yanıtın üst seviyesinde şu alanlar var:
+
+```
+hits, total, took, from, size, scan_size, scan_records,
+is_partial, trace_id, cached_ratio, result_cache_ratio, ...
+```
+
+**`is_partial` kritik.** Sorgu kısmi sonuç dönebiliyor. Yıkıcı ya da sayıma
+dayalı hiçbir karar `is_partial=true` olan bir yanıta dayandırılmayacak.
+
+### Tamponlama YOK
+
+Yazılan kayıt **anında** sorgulanabiliyor (ingest'ten hemen sonraki sorgu
+3/3 kaydı gördü). Tasarımın ilk sürümünde "yazılan veri sorgulanabilir olana
+kadar tamponda bekliyor" yazıyordu — **bu yanlıştı.**
+
+Bu, oturum verisinin SQLite'ta kalma gerekçesini zayıflatmıyor: asıl sebepler
+`UPDATE`, benzersizlik kısıtı ve transaction eksikliği; onlar hâlâ geçerli.
+
+### Panel sorguları
+
+`histogram()`, `count(*)`, `count(distinct ...)`, `GROUP BY`, `max()` —
+hepsi çalışıyor. Ama:
+
+```sql
+SELECT histogram(_timestamp, '5m') AS kova, count(*) AS n ...
+→ {"kova": "2026-08-20T08:15:00", "n": 3}
+```
+
+**Kova etiketi mikrosaniye değil, saat dilimi taşımayan METİN.** Zaman ekseni
+bunu ayrıştıracak (UTC kabul edilip yerele çevrilecek).
+
+### Silme: iki sert kısıt
+
+**(1) Saat hizalaması zorunlu — belgelenmemiş.**
+
+```
+start=<dakika/saniye sifir degil>
+→ {"code":400,"message":"Error# Start time must be with zero minute and second"}
+```
+
+**(2) Silme ertelenmiş ve alt sınırı 1 SAAT.**
+
+Ölçüm: iş oluşturuldu, **4.5 dakika boyunca `Pending`** kaldı ve veri bu süre
+boyunca **tamamen sorgulanabilir** durumdaydı. Sebep belgede:
+`ZO_COMPACT_DELETE_FILES_DELAY_HOURS` **1 saatten küçük olamaz.**
+`ZO_COMPACT_INTERVAL` düşürülse bile bu taban değişmiyor.
+
+Durum yanıtı:
+
+```json
+{"id":"3IAj...","status":"Pending","metadata":[{
+  "key":"default/logs/dns_queries/2026-08-20T07:00:00Z,2026-08-20T09:00:00Z",
+  "created_at":1787214090..., "ended_at":0, "status":"Pending"}]}
+```
+
+**Bu ölçüm tasarımı değiştirdi** — bkz. bölüm 9.
 
 ## 5. Veri modeli
 
@@ -150,10 +228,7 @@ _timestamp, kullanici, eylem, detay, ip
 ```sql
 CREATE TABLE IF NOT EXISTS gizlenen_cihazlar (
     client_ip TEXT PRIMARY KEY,
-    gizlendi  DATETIME NOT NULL,
-    -- Arka plan yeniden yazma isi tamamlandiginda dolar. NULL ise
-    -- veri hala diskte ama panelde gorunmuyor.
-    silindi   DATETIME
+    gizlendi  DATETIME NOT NULL
 );
 ```
 
@@ -231,6 +306,17 @@ Bunun yerine bugünkü mekanizma korunuyor: `Corefile`'daki `sakla` değeri tek
 kaynak, günde bir kez çalışan temizlik işi `data_by_time_range` ile o süreden
 eski veriyi siliyor. `sakla 0` temizliği kapatır.
 
+**Varsayılan 168h (7 gün).** Silme talebinin gerçek tamamlanma süresi artık
+saklama süresine eşit olduğu için (bkz. bölüm 9) bu değer 30 günden düşürüldü.
+
+**Saat hizalaması zorunlu** (adım 0 ölçümü): silinecek sınır `time.Truncate(time.Hour)`
+ile aşağı yuvarlanacak, yoksa API 400 döner. Yuvarlama **aşağı** olmalı —
+yukarı yuvarlamak saklama penceresi içindeki veriyi silerdi.
+
+**Silme ertelenmiş:** iş kuyruğa alınır, dosyalar en erken 1 saat sonra
+gider. Temizlik işi bunu beklemez, sadece işi başlatıp loglar; bir sonraki
+tur zaten aynı aralığı yeniden hedefler.
+
 ## 8. Hata yönetimi
 
 **Tek kural: gönderemiyorsan kuyruğa yaz.** Başarısızlığın sebebi (servis
@@ -302,101 +388,71 @@ Tahliye döngüsü ayrıca **üstel geri çekilme** uygular (30 sn → 60 → 12
 en fazla 10 dk): sürekli yavaş bir sunucuyu 30 saniyede bir zorlamak durumu
 kötüleştirir.
 
-## 9. Gerçek silme: gizleme + yeniden yazma
+## 9. Silme talebi: gizleme + kısa saklama süresi
+
+> **Bu bölüm adım 0 ölçümünden sonra değişti.** Önceki tasarım "gizleme +
+> arka planda gün gün yeniden yazma" ile *gerçek ve hızlı* silme vaat
+> ediyordu. Ölçüm o vaadi geçersiz kıldı: silmenin **1 saatlik donanımsal
+> alt sınırı** var (`ZO_COMPACT_DELETE_FILES_DELAY_HOURS` < 1 saat olamaz).
+> 30 günlük geçmiş için bu ~30 saatlik bir arka plan işi demekti — yani
+> seçim "dakikalar vs 30 gün" değil, "30 saat vs saklama süresi" idi.
+> Yeniden yazma makinesi bu nedenle **tamamen kaldırıldı.**
+
+### Akış
 
 `DELETE /api/devices/{ip}/queries` çağrıldığında:
 
-1. `gizlenen_cihazlar`'a satır yazılır → **panel o cihazı anında hiçbir yerde
-   göstermez** (kayıtlar, istatistik, cihaz listesi, canlı akış)
+1. `gizlenen_cihazlar`'a satır yazılır
 2. Denetim kaydı yazılır
-3. Arka plan işi kuyruğa alınır
+3. Yanıt döner
 
-### Yalnızca kapanmış günler işlenir
+Hepsi bu. Arka plan işi yok, yeniden yazma yok, silme job'ı yok.
 
-İş **bugünü işlemez.** Sebebi bir yarış: bugünün kayıtlarını okuyup diske
-alırken DNS trafiği aynı güne yazmaya devam eder; sonra o gün **tamamen**
-silinip yalnızca anlık görüntü geri yazılırsa, arada gelen bütün sorgular
-kalıcı olarak kaybolur — hem de silinmesi istenmeyen cihazlarınki.
+### Kullanıcı için ne değişir
 
-Bu yüzden iş yalnızca **UTC gece yarısından önce kapanmış** günleri işler.
-Talebin geldiği gün, ertesi gün kapandığında işlenir. Dolayısıyla iş tek
-seferlik değil, **günlük tekrar eden** bir iş; `gizlenen_cihazlar.silindi`
-ancak talep gününün kendisi de işlendikten sonra dolar.
+**Anında:** cihaz panelin hiçbir yerinde görünmez — kayıtlar, istatistik,
+cihaz listesi, canlı akış, dışa aktarma. Filtre sunucu tarafında, tıpkı Y8
+kapsamı gibi; istemciden gelen parametre bunu deldiremez.
 
-Bu arada kullanıcı için veri zaten görünmez — gizleme listesi ilk adımda
-yazılıyor.
+**Saklama süresi dolunca:** veri diskten gerçekten gider.
 
-### Gün başına akış
+### Saklama süresi 30 gün değil 7 gün
 
-Her kapanmış gün için:
+Gerçek silmenin üst sınırı artık saklama süresine eşit olduğu için varsayılan
+**720h → 168h (7 gün)** olarak düşürülüyor.
 
-1. O günün kayıtlarını oku, silinecek cihazı **hariç tutarak**
-2. Kalanları **diske** yaz (`spool/yenidenyazma-<gün>.jsonl`) ve `fsync` et —
-   belleğe değil: iş yarıda kalırsa veri kaybolmasın
-3. Aralıkta kayıt olup olmadığını **say**; sıfırsa 4-5'i atla
-4. `data_by_time_range` ile o günü sil
-5. **Silme işinin bittiğini `status/{id}` ile doğrula** (aşağıya bak)
-6. Diskteki dosyadan geri yaz
-7. Geri yazma doğrulandıktan **sonra** geçici dosyayı sil
+Gerekçe: bir ev DNS panelinde 7 günlük geçmiş "hangi cihaz neye bağlanıyor"
+sorusunu fazlasıyla cevaplıyor; buna karşılık bir silme talebinin en geç 7
+günde tamamlanması, 30 günde tamamlanmasından belirgin biçimde daha
+savunulabilir. KVKK md.4 zaten "gerekli olan süre kadar" diyor.
 
-3. adım normal akışta her zaman "dolu" döner; asıl işlevi kurtarma
-akışında ortaya çıkıyor (aşağıya bak). Aynı adımları kullanmak, kurtarmanın
-ayrı bir kod yolu olmamasını sağlıyor.
+`Corefile`'dan değiştirilebilir; `docs/gizlilik-notu.md` bu süreyi ve
+"anında görünmez, en geç 7 günde diskten silinir" ifadesini yazacak.
 
-### Silme işi asenkron — beklenmek zorunda
+### Dürüstçe: bu tam silme değil
 
-`data_by_time_range` anında tamamlanmıyor, bir **job** başlatıp id dönüyor.
-Job bitmeden 5. adıma geçilirse **silinmekte olan aralık, yeni yazdığımız
-kayıtları da götürebilir** — yani silme talebi, silinmemesi gereken veriyi
-siler.
+Talep anında veri **görünmez** olur ama diskte durur. Bunu belgede açıkça
+yazıyoruz; "silindi" demiyoruz.
 
-Bu yüzden 4. adım zorunlu: `GET .../data_by_time_range/status/{id}` `Completed`
-dönene kadar poll edilir (2 sn aralık, 120 sn üst sınır). Zaman aşımına
-uğrarsa o gün işlenmemiş sayılır, geçici dosya **silinmez** ve bir sonraki
-turda yeniden denenir.
+Alternatifi (yeniden yazma) *ortalama* 15 saat, *en kötü* 30 saat sürecek,
+veri kaybı riski taşıyan, spool dosyası ve job durumu yöneten bir
+makineydi — 7 gün ile arasındaki fark, taşıdığı riski karşılamıyor.
 
-### Çökme kurtarma: "say, gerekiyorsa sil, geri yaz"
+### `gizlenen_cihazlar` tablosu
 
-Açılışta `spool/yenidenyazma-<gün>.jsonl` bulunması işin yarıda kaldığını
-gösterir — ama **hangi adımda kaldığını göstermez.** Üç farklı çökme anı var:
+```sql
+CREATE TABLE IF NOT EXISTS gizlenen_cihazlar (
+    client_ip TEXT PRIMARY KEY,
+    gizlendi  DATETIME NOT NULL
+);
+```
 
-| Çökme anı | Aralığın durumu |
-|---|---|
-| A · Silmeden önce | Orijinal veri duruyor |
-| B · Sildikten sonra, geri yazmadan önce | Aralık tamamen boş |
-| C · Geri yazma yarıdayken | Kısmen yazılmış veri |
+Önceki tasarımdaki `silindi` sütunu **kaldırıldı** — yeniden yazma işi
+olmadığı için dolduracak bir şey yok.
 
-Çözüm durumu tahmin etmek değil, **tek bir soruyla üçünü de kapsamak**:
-kurtarma önce *"bu aralıkta hiç kayıt var mı"* diye sayar.
-
-- **Sayı > 0** (A veya C) → aralığı sil, job'ın bitmesini bekle, dosyadan geri
-  yaz. C durumunda kısmi yazılmış veri de silindiği için kopya oluşmaz.
-- **Sayı = 0** (B) → silme zaten tamamlanmış; doğrudan geri yaz.
-
-Kritik ayrıntı: soru **"silinen cihazın kaydı var mı"** değil, **"hiç kayıt var
-mı"** olmalı. Birincisi C durumunu kaçırır — kısmi geri yazmada silinen cihaz
-zaten hariç tutulmuş olduğu için sorgu boş döner, silme atlanır ve geri yazma
-kısmi veriyi **kopyalar**.
-
-**Bu akış `data_by_time_range`'in idempotent olmasına ihtiyaç duymuyor.**
-Silme yalnızca aralık gerçekten doluyken çağrılıyor, yani "zaten boş aralığı
-silme" durumu hiç oluşmuyor. Maliyeti gün başına bir sayım sorgusu.
-
-Yalnızca kapanmış günler işlendiği için sayım ile silme arasında yarış yok —
-o güne yeni kayıt gelmiyor.
-
-Dosya adındaki `<gün>` hangi aralığın işleneceğini belirler; ayrı bir durum
-kaydı tutmak gerekmiyor.
-
-### Gizleme kaydının ömrü
-
-Gizleme kaydı iş bittikten sonra da **kalır**, ama `silindi` dolduktan sonra
-artık filtre uygulamaz. Sebep: aynı IP'yi sonradan alan başka bir cihaz, eski
-bir silme talebi yüzünden görünmez kalmamalı.
-
-Gizleme kaydı iş bittikten sonra da **kalır**: aynı IP'yi tekrar alan yeni bir
-cihazın eski silme talebinden etkilenmemesi için gizleme yalnızca `silindi`
-dolana kadar filtre uygular, sonrasında kayıt arşiv amaçlı durur.
+Kayıt kalıcıdır. Aynı IP'yi sonradan alan bir cihazın eski talepten
+etkilenmemesi için yönetici gizlemeyi panelden kaldırabilir; bu da denetim
+kaydına düşer.
 
 ## 10. Yapılandırma
 
@@ -409,7 +465,7 @@ querylog {
     batch   256
     flush   500ms
     console on
-    sakla   720h
+    sakla   168h
 
     openobserve {
         adres   http://127.0.0.1:5080
@@ -501,10 +557,21 @@ projesi için uygun değil ve ihtiyacımız olan uçların hepsi OSS'de var.
 **Birim (gerçek servis gerektirmez):** `httptest.Server` ile sahte OpenObserve.
 
 - Gönderilen ingest gövdesi doğru mu (alanlar, `_timestamp` mikrosaniye)
+- **İngest yanıtındaki `failed > 0` hata olarak ele alınıyor mu** (HTTP 200
+  tek başına yeterli değil — adım 0 bulgusu)
 - Üretilen SQL doğru mu (zaman aralığı, kapsam, gizleme, histogram)
+- **`is_partial: true` gelen yanıt hata olarak dönüyor mu** (adım 0 bulgusu)
+- **`histogram()` kova etiketi metinden doğru ayrıştırılıyor mu** (UTC kabul
+  edilip yerele çevriliyor mu)
+- **Saklama silmesinde sınır saat başına aşağı yuvarlanıyor mu** (hizasız
+  değer API'den 400 alır — adım 0 bulgusu)
 - Servis kapalıyken batch kuyruğa yazılıyor mu
 - Tahliye döngüsü kuyruğu gönderip siliyor mu
 - Kuyruk üst sınırı çalışıyor mu
+- **Belirsiz hata (zaman aşımı) 3'te düşürülüyor, kesin hata sınırsız
+  yeniden deneniyor mu**
+- Gizlenen cihaz tüm okuma yollarından süzülüyor mu (kayıtlar, istatistik,
+  cihaz listesi, canlı akış)
 - Panel okuma hatasında 503 dönüyor mu
 
 **Uçtan uca (gerçek OpenObserve):** kurulum betiği çalıştırılır, CoreDNS gerçek
@@ -523,7 +590,7 @@ korunur. Cephe deseni sayesinde `controlpanel` testleri değişmez.
 - **0b:** `openobserve/openobserve:v0.92.2` kapsayıcısı başlatılır
 - **0c:** ingest, `_search`, `histogram()`, `data_by_time_range` ve
   `status/{id}` uçlarına elle istek atılıp **gerçek yanıt biçimleri
-  kaydedilir**; ayrıca `data_by_time_range`'in idempotentliği ölçülür
+  kaydedilir**
 
 Bu adım en başta olmak zorunda. Belgenin "açık kalan riskler" kısmı zaten
 `histogram()` çıktı biçiminin doğrulanması gerektiğini söylüyor; gerçek servise
@@ -536,7 +603,7 @@ geri gelir. Sahte sunucu **gerçek davranışa göre kalibre edilecek.**
 3. `storage/kuyruk.go` — disk kuyruğu + testleri
 4. `storage.Store` cepheye dönüşür; `dns_queries` SQLite'tan düşer
 5. `auth.Denetle` → OpenObserve + kalıcı dosya
-6. `storage/gizleme.go` — gizleme listesi + yeniden yazma işi
+6. `storage/gizleme.go` — gizleme listesi (okuma süzgeci); arka plan işi YOK
 7. Yapılandırma, kurulum betiği (tam sürüm), belgeler
 8. Uçtan uca doğrulama
 
@@ -556,17 +623,18 @@ yapılabilir. 6 hem 4'e (OpenObserve tek doğruluk kaynağı olmalı) hem 5'e
   sayımları şişirir. Uzun zaman aşımı bunu nadirleştiriyor, belirsiz deneme
   sınırı katmerlenmesini engelliyor, ama sıfırlamıyor. Karar bilinçli: **kayıp
   yerine kopya.** İlk gerçek yük testinde kopya oranı ölçülmeli.
-- **Yeniden yazma işinin maliyeti** ev ölçeğinde ölçülmedi. 30 günlük veri ~1.5M
-  kayıt; gün gün ilerlediği için tek seferde ~50k kayıt işlenecek. Kabul
-  edilebilir görünüyor ama ilk gerçek çalıştırmada ölçülmeli.
-- **OpenObserve sürüm uyumu**: kullanılan API uçları sürüme bağlı. Kurulum
-  betiği sürümü sabitleyecek.
-> İki risk **kapandı**:
->
-> - `histogram()` çıktı biçimi — uygulama sırası artık gerçek OpenObserve'ü
->   yoklamakla başlıyor (adım 0), sahte sunucu ona göre kalibre edilecek.
-> - `data_by_time_range` **idempotentliği** — kurtarma akışı artık buna
->   dayanmıyor. Silme yalnızca aralık gerçekten doluyken çağrılıyor, yani
->   "zaten boş aralığı silme" durumu hiç oluşmuyor (bkz. bölüm 9). Adım 0'da
->   yine de ölçülecek: idempotent çıkarsa sayım adımı ileride sadeleştirilebilir,
->   ama tasarım buna bağlı değil.
+- **OpenObserve sürüm uyumu**: kullanılan API uçları sürüme bağlı ve bir
+  kısmı **belgelenmemiş** (saat hizalaması hata mesajından öğrenildi). Sürüm
+  `v0.92.2` olarak sabitlendi; yükseltmeden önce adım 0 yoklaması tekrarlanmalı.
+- **Silme gecikmesi kullanıcıya doğru anlatılmalı.** Panel "silindi" demeyecek;
+  "görünürlükten kaldırıldı, en geç <saklama süresi> içinde diskten silinecek"
+  diyecek. Yanlış ifade, karşılanamayan bir KVKK vaadi olur.
+- **`is_partial`** yok sayılırsa sayımlar sessizce yanlış olur. Her sorgu
+  sarmalayıcısı bunu kontrol edip hata döndürecek; testi yazılacak.
+### Adım 0'da kapanan riskler
+
+> - `histogram()` çıktı biçimi — **ölçüldü**: kova etiketi metin
+>   (`"2026-08-20T08:15:00"`), mikrosaniye değil. Sahte sunucu buna göre
+>   kalibre edilecek (bkz. bölüm 4b).
+> - `data_by_time_range` **idempotentliği** — yeniden yazma işi tamamen
+>   kaldırıldığı için kurtarma akışı diye bir şey kalmadı; bu risk konusuz.
