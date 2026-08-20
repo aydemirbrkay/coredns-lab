@@ -1,4 +1,15 @@
-// Package storage, DNS kayitlarinin SQLite katmanidir.
+// Package storage, DNS kayitlarinin depolama cephesidir.
+//
+// Ayrim log mu, durum mu uzerine kurulu:
+//   - LOGLAR (dns_queries): OpenObserve'de. Yuksek hacimli, zaman serisi,
+//     saklama suresi olan veri. Bu paket kendi SQLite'inda tutmuyor.
+//   - DURUM (cihaz adlari, gizleme listesi, SNI olaylari): SQLite'ta kaliyor.
+//     Kucuk hacimli, uzun omurlu, iliskisel veri.
+//
+// Store bu ikisini TEK bir cephe arkasinda birlestiriyor: WriteBatch/Query/
+// Stats/Devices/EskiKayitlariSil OpenObserve'e gidiyor, SetDeviceName/
+// CihaziGizle/GizlemeyiKaldir/GizlenenCihazlar SQLite'a gidiyor. Cagiranlar
+// (controlpanel, querylog) hangisinin nereye gittigini bilmek zorunda degil.
 //
 // Surucu modernc.org/sqlite: saf Go ile yazilmis, cgo kullanmaz. Bu yuzden
 // Windows'ta MinGW-w64 / gcc kurmak gerekmiyor. Dikkat: surucu adi "sqlite3"
@@ -10,8 +21,8 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
-	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -24,10 +35,18 @@ import (
 var schemaSQL string
 
 // tsLayout, SQLite'in datetime() fonksiyonlarinin anladigi bicim. Zamanlari
-// UTC olarak yaziyoruz cunku SQLite'ta datetime('now') de UTC dondurur;
-// boylece M8'deki korelasyon sorgusu dogru calisir. Gosterim tarafinda
-// (panel) yerel saate cevrilir.
+// UTC olarak yaziyoruz cunku SQLite'ta datetime('now') de UTC dondurur.
+// Yalnizca DURUM tablolarinda (device_names, gizlenen_cihazlar) kullaniliyor;
+// dns_queries artik OpenObserve'de ve orada zaman mikrosaniye tamsayi.
 const tsLayout = "2006-01-02 15:04:05.000"
+
+// ErrObserveYok, OpenObserveBagla hic cagrilmadan bir log metodu
+// (WriteBatch/Query/Stats/Devices/EskiKayitlariSil) cagrilirsa donen hata.
+//
+// Sessizce bos sonuc DONMUYORUZ: bos liste ile "baglanti yok" ayni gorunurse
+// operator veri kaybini fark etmez. controlpanel bu hatayi errors.Is ile
+// yakalayip 503 donduruyor.
+var ErrObserveYok = errors.New("openobserve baglantisi kurulmadi")
 
 // Event, tek bir DNS sorgusunun kaydi. JSON etiketleri M3'teki SSE akisi ve
 // REST uclari icin.
@@ -68,7 +87,9 @@ type QueryFilter struct {
 	OnlyIPs []string
 
 	// GizliIPs, gizleme listesindeki adresler. Okuma sorgularindan
-	// TAMAMEN dislanir. Bkz. gizleme.go.
+	// TAMAMEN dislanir. Store.Query her cagrida bunu KENDISI doldurur
+	// (bkz. gizleme.go); disaridan verilen deger dikkate ALINMAZ, aksi
+	// halde istemci bu alani gonderip gizlemeyi delebilirdi.
 	GizliIPs []string
 }
 
@@ -85,14 +106,9 @@ type StatsFilter struct {
 
 	// OnlyIPs, YALNIZCA bu adreslerin gorulmesine izin verir. Bos ise
 	// kisit yok (varsayilan davranis).
-	//
-	// Kapsam SUNUCU TARAFINDA zorlaniyor: kullaniciya "gorebilecegi
-	// cihazlar" atandiginda, ClientIP filtresini elle degistirerek kapsam
-	// disina cikamamali.
 	OnlyIPs []string
 
-	// GizliIPs, gizleme listesindeki adresler. Okuma sorgularindan
-	// TAMAMEN dislanir. Bkz. gizleme.go.
+	// GizliIPs, bkz. QueryFilter.GizliIPs -- Store.Stats tarafindan doldurulur.
 	GizliIPs []string
 }
 
@@ -103,41 +119,10 @@ type DeviceFilter struct {
 
 	// OnlyIPs, YALNIZCA bu adreslerin gorulmesine izin verir. Bos ise
 	// kisit yok (varsayilan davranis).
-	//
-	// Kapsam SUNUCU TARAFINDA zorlaniyor: kullaniciya "gorebilecegi
-	// cihazlar" atandiginda, ClientIP filtresini elle degistirerek kapsam
-	// disina cikamamali.
 	OnlyIPs []string
 
-	// GizliIPs, gizleme listesindeki adresler. Okuma sorgularindan
-	// TAMAMEN dislanir. Bkz. gizleme.go.
+	// GizliIPs, bkz. QueryFilter.GizliIPs -- Store.Devices tarafindan doldurulur.
 	GizliIPs []string
-}
-
-// excludeClause, verilen adresleri disarida birakan SQL parcasini ve
-// parametrelerini uretir. Bos listede hicbir sey eklemez.
-func excludeClause(ips []string) (string, []any) {
-	if len(ips) == 0 {
-		return "", nil
-	}
-	args := make([]any, 0, len(ips))
-	for _, ip := range ips {
-		args = append(args, ip)
-	}
-	return " AND client_ip NOT IN (?" + strings.Repeat(",?", len(ips)-1) + ")", args
-}
-
-// onlyClause, gorunurlugu verilen adreslerle sinirlayan SQL parcasini
-// uretir. Bos listede hicbir sey eklemez (kisit yok).
-func onlyClause(ips []string) (string, []any) {
-	if len(ips) == 0 {
-		return "", nil
-	}
-	args := make([]any, 0, len(ips))
-	for _, ip := range ips {
-		args = append(args, ip)
-	}
-	return " AND client_ip IN (?" + strings.Repeat(",?", len(ips)-1) + ")", args
 }
 
 // defaultActiveWithin, bir cihazin "aktif" sayilmasi icin son sorgusunun ne
@@ -181,6 +166,9 @@ type DomainCount struct {
 // bucketFor, pencere genisligine gore kova boyutunu secer. Amac her pencerede
 // benzer sayida cubuk uretmek (12-28 arasi): daha azi bilgi kaybi, daha cogu
 // okunmaz kalabalik olur.
+//
+// Donen degerler BILEREK kovaSorgusu'nun beyaz listesiyle (5m/15m/1h/6h)
+// birebir eslesiyor -- bkz. bucketEtiket.
 func bucketFor(window time.Duration) time.Duration {
 	switch {
 	case window <= time.Hour:
@@ -194,21 +182,40 @@ func bucketFor(window time.Duration) time.Duration {
 	}
 }
 
+// bucketEtiket, bucketFor'un donduregu sureyi kovaSorgusu'nun bekledigi
+// beyaz liste etiketine cevirir.
+func bucketEtiket(b time.Duration) string {
+	switch b {
+	case 5 * time.Minute:
+		return "5m"
+	case 15 * time.Minute:
+		return "15m"
+	case time.Hour:
+		return "1h"
+	default:
+		return "6h"
+	}
+}
+
 type Store struct {
 	db *sql.DB
 
-	// Toplu yazimda kullanilan hazirlanmis ifade. Tembel uretiliyor ve
-	// Store omru boyunca korunuyor.
-	stmtOnce sync.Once
-	stmt     *sql.Stmt
-	stmtErr  error
+	// OpenObserve baglantisi. nil olabilir (henuz OpenObserveBagla
+	// cagrilmadiysa); bu durumda log metotlari ErrObserveYok doner.
+	o2     *ObserveIstemci
+	kuyruk *Kuyruk
+	stream string
 }
 
-// Open, veritabanini acar ve semayi uygular.
+// Open, DURUM veritabanini acar ve semayi uygular.
 //
 // dsn genelde duz bir dosya yolu ("querylog.db"). Pragma'lari DSN'e ekliyoruz
 // cunku PRAGMA baglanti bazlidir; database/sql havuzdaki her yeni baglantiya
 // bunlari otomatik uygulasin istiyoruz.
+//
+// Imza BILEREK degismedi: internal/state/state.go, querylog/setup.go ve
+// controlpanel/setup.go bunu cagiriyor. OpenObserve baglantisi ayri bir
+// adimda, OpenObserveBagla ile kuruluyor (bkz. asagida).
 func Open(dsn string) (*Store, error) {
 	db, err := sql.Open("sqlite", withPragmas(dsn))
 	if err != nil {
@@ -241,10 +248,22 @@ func Open(dsn string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// OpenObserveBagla, log kayitlari icin OpenObserve baglantisini kurar.
+//
+// Neden Open'in imzasina eklenmedi: Open uc ayri paket tarafindan cagriliyor
+// (internal/state, querylog/setup, controlpanel/setup); imza degisirse
+// degisiklik ucune de yayilir. Bu ayrim ayrica testlerin SQLite kismini
+// OpenObserve olmadan da acabilmesini sagliyor (ornegin Reference() testleri).
+func (s *Store) OpenObserveBagla(o2 *ObserveIstemci, kuyruk *Kuyruk, stream string) {
+	s.o2 = o2
+	s.kuyruk = kuyruk
+	s.stream = stream
+}
+
 // withPragmas, DSN'e modernc surucusunun anladigi pragma parametrelerini ekler.
 func withPragmas(dsn string) string {
-	// foreign_keys: bugun semada FK kisiti yok, ama M4/M5'te profil ve kural
-	// tablolari FK ile gelecek. Simdi acmak bedava; sonra acmak once veri
+	// foreign_keys: bugun semada FK kisiti yok, ama ileride profil ve kural
+	// tablolari FK ile gelirse simdi acmak bedava; sonra acmak once veri
 	// temizligi gerektirir, cunku kisitlar o ana kadar SESSIZCE uygulanmamis
 	// olur ve yetim satirlar birikir.
 	const pragmas = "_pragma=journal_mode(WAL)" +
@@ -258,248 +277,169 @@ func withPragmas(dsn string) string {
 	return dsn + "?" + pragmas
 }
 
-// DB, alttaki baglantiyi doner.
+// DB, alttaki SQLite baglantisini doner.
 //
-// YALNIZCA testler ve tools/dbcheck icin. Uretim kodu bunu kullanmamali:
-// depolama katmanindaki filtre, limit ve yetki mantigini atlayan sorgular
-// yazmayi kolaylastirir. M8'deki sniffer geldiginde ham erisim yerine
-// ihtiyaca ozel dar bir metot eklenmeli (ornegin InsertSNIBatch).
+// YALNIZCA testler ve tools/dbcheck icin. Uretim kodu bunu kullanmamali.
+// DIKKAT: bu artik yalnizca DURUM tablolarina (device_names,
+// gizlenen_cihazlar, sni_events) erisir -- dns_queries burada YOK.
 func (s *Store) DB() *sql.DB { return s.db }
 
-// insertStmt, toplu yazim icin hazirlanmis ifadeyi doner (tembel, tek kez).
-func (s *Store) insertStmt() (*sql.Stmt, error) {
-	s.stmtOnce.Do(func() {
-		s.stmt, s.stmtErr = s.db.Prepare(insertSQL)
-	})
-	if s.stmtErr != nil {
-		return nil, fmt.Errorf("insert hazirlanamadi: %w", s.stmtErr)
-	}
-	return s.stmt, nil
-}
-
 // likeKacis, LIKE kalibinda joker anlami tasiyan karakterleri kacislar.
+// sorgu.go:kosullar bunu QNameLike aramalarinda kullaniyor.
 func likeKacis(v string) string {
 	r := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 	return r.Replace(v)
 }
 
-// ------------------------------------------------------------ saklama suresi
-
-// EskiKayitlariSil, verilen sureden eski sorgu kayitlarini siler ve
-// silinen satir sayisini doner.
-//
-// Bir gozetim sisteminde saklama suresi teknik degil hukuki bir gereklilik
-// (KVKK md.4: veri "islendikleri amac icin gerekli olan sure kadar"
-// tutulabilir). Suresiz DNS gecmisi olculuLugu asar; ayrica tek bir dosya
-// sizintisi yillarin gecmisini verirdi.
-func (s *Store) EskiKayitlariSil(sakla time.Duration) (int64, error) {
-	if sakla <= 0 {
-		return 0, nil // 0 = temizlik kapali
-	}
-	sinir := time.Now().Add(-sakla).UTC().Format(tsLayout)
-
-	res, err := s.db.Exec("DELETE FROM dns_queries WHERE ts < ?", sinir)
-	if err != nil {
-		return 0, fmt.Errorf("eski kayitlar silinemedi: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-
-	if n > 0 {
-		// Silinen sayfalar WAL'da kalmasin; dosya da kucululsun.
-		if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-			return n, fmt.Errorf("%d kayit silindi ama checkpoint yapilamadi: %w", n, err)
-		}
-	}
-	return n, nil
-}
-
-// CihazGecmisiniSil, tek bir istemcinin tum sorgu gecmisini siler.
-//
-// "Beni sil" talebinin teknik karsiligi. Cihaz ADI korunuyor: kullanici
-// gecmisin silinmesini istedi, cihazin tanimlanmasini degil.
-func (s *Store) CihazGecmisiniSil(clientIP string) (int64, error) {
-	if strings.TrimSpace(clientIP) == "" {
-		return 0, errors.New("istemci adresi bos olamaz")
-	}
-	res, err := s.db.Exec("DELETE FROM dns_queries WHERE client_ip = ?", clientIP)
-	if err != nil {
-		return 0, fmt.Errorf("cihaz gecmisi silinemedi: %w", err)
-	}
-	return res.RowsAffected()
-}
-
 func (s *Store) Close() error {
-	if s.stmt != nil {
-		_ = s.stmt.Close()
-	}
 	if s == nil || s.db == nil {
 		return nil
 	}
 	return s.db.Close()
 }
 
-const insertSQL = `INSERT INTO dns_queries
-	(ts, client_ip, client_name, profile, qname, base_domain, service,
-	 qtype, rcode, answers, decision, rule_id, latency_ms)
-	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+// ------------------------------------------------------------- donusumler
 
-// WriteBatch, kayitlari tek transaction icinde toplu yazar.
+// eventKayda, Event'i OpenObserve kaydina cevirir.
 //
-// Tek tek INSERT yerine toplu yazmanin sebebi: SQLite her transaction sonunda
-// diske fsync eder. 256 kaydi tek transaction'da yazmak, 256 ayri
-// transaction'dan iki-uc kat hizlidir.
-// Donen deger, DISKE YAZILAN kayit sayisi. Toplu yazim basarisiz olursa
-// kayitlar tek tek denenir: onceki surumde tek bir bozuk kayit defer
-// tx.Rollback() ile tum batch'i geri aliyordu ve cagiran 256 kaydin
-// hepsini kayip sayiyordu. Kalici bir sebep (sema uyusmazligi, disk dolu)
-// varsa akis hic kendini toparlamiyordu.
+// client_name YAZILMIYOR: isim kaydin degil CIHAZIN ozelligi. Her satira
+// yazilsaydi bir cihazi yeniden adlandirmak gecmisteki tum satirlari
+// yeniden yazmayi gerektirirdi. Ayri tutulunca isim degisince gecmis
+// kendiliginden guncelleniyor; birlestirme okuma aninda yapiliyor.
+func eventKayda(e Event) map[string]any {
+	return map[string]any{
+		"_timestamp":  e.TS.UnixMicro(),
+		"client_ip":   e.ClientIP,
+		"qname":       e.QName,
+		"base_domain": e.BaseDomain,
+		"qtype":       e.QType,
+		"rcode":       e.Rcode,
+		"answers":     strings.Join(e.Answers, ","),
+		"decision":    e.Decision,
+		"rule_id":     e.RuleID,
+		"latency_ms":  e.LatencyMS,
+		"profile":     e.Profile,
+		"service":     e.Service,
+	}
+}
+
+func kayitEvent(m map[string]any) Event {
+	e := Event{
+		ClientIP:   metin(m["client_ip"]),
+		QName:      metin(m["qname"]),
+		BaseDomain: metin(m["base_domain"]),
+		QType:      metin(m["qtype"]),
+		Rcode:      metin(m["rcode"]),
+		Decision:   metin(m["decision"]),
+		RuleID:     metin(m["rule_id"]),
+		Profile:    metin(m["profile"]),
+		Service:    metin(m["service"]),
+		LatencyMS:  sayi(m["latency_ms"]),
+	}
+	if us := int64(sayi(m["_timestamp"])); us != 0 {
+		e.TS = time.UnixMicro(us)
+	}
+	if a := metin(m["answers"]); a != "" {
+		e.Answers = strings.Split(a, ",")
+	}
+	return e
+}
+
+// metin ve sayi, JSON'dan gelen any degerleri guvenle cevirir.
+func metin(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func sayi(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int64:
+		return float64(n)
+	case int:
+		return float64(n)
+	}
+	return 0
+}
+
+// ------------------------------------------------------------------ yazma
+
+// WriteBatch, kayitlari OpenObserve'e yazar.
+//
+// Basarisizlikta kayitlar KUYRUGA aliniyor: OpenObserve kapali olabilir ve
+// o suredeki kayitlarin kaybolmasi kabul edilemez.
 func (s *Store) WriteBatch(events []Event) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
 	}
+	if s.o2 == nil {
+		return 0, ErrObserveYok
+	}
 
-	if err := s.writeTx(events); err == nil {
-		return len(events), nil
-	} else {
-		// Toplu yazim dustu: saglam kayitlari kurtar.
-		var yazilan int
-		for _, e := range events {
-			if s.writeTx([]Event{e}) == nil {
-				yazilan++
+	kayitlar := make([]map[string]any, 0, len(events))
+	for _, e := range events {
+		kayitlar = append(kayitlar, eventKayda(e))
+	}
+
+	if err := s.o2.Ingest(s.stream, kayitlar); err != nil {
+		if s.kuyruk != nil {
+			if kerr := s.kuyruk.Yaz(s.stream, kayitlar, 0); kerr != nil {
+				return 0, fmt.Errorf("gonderilemedi (%v) ve kuyruga da yazilamadi: %w", err, kerr)
 			}
 		}
-		if yazilan == len(events) {
-			// Toplu yazim gecici bir sebeple dusmus (ornegin kilit), tek
-			// tek hepsi gecti.
-			return yazilan, nil
-		}
-		return yazilan, fmt.Errorf("%d/%d kayit yazilamadi: %w",
-			len(events)-yazilan, len(events), err)
+		return 0, fmt.Errorf("kuyruga alindi: %w", err)
 	}
+	return len(events), nil
 }
 
-// writeTx, verilen kayitlari tek transaction'da yazar.
-func (s *Store) writeTx(events []Event) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("transaction acilamadi: %w", err)
-	}
-	defer tx.Rollback() // Commit basariliysa etkisiz.
+// ------------------------------------------------------------------ okuma
 
-	// Hazirlanmis ifade Store omru boyunca bir kez uretiliyor; onceden her
-	// batch'te (saniyede ~2 kez) yeniden hazirlaniyordu. tx.Stmt onu bu
-	// transaction'a baglar.
-	hazir, err := s.insertStmt()
-	if err != nil {
-		return err
+// aralik, bos birakilmis zaman sinirlarina OpenObserve'in kabul edecegi
+// varsayilanlari verir. _search ucu zaman araligini ZORUNLU tutuyor; eski
+// SQLite surumunde "sinirsiz" anlamina gelen sifir deger burada [epoch, su
+// an] araligina cevriliyor.
+func aralik(bas, bit time.Time) (time.Time, time.Time) {
+	if bas.IsZero() {
+		bas = time.Unix(0, 0)
 	}
-	stmt := tx.Stmt(hazir)
-	defer stmt.Close()
-
-	for _, e := range events {
-		_, err := stmt.Exec(
-			e.TS.UTC().Format(tsLayout),
-			e.ClientIP,
-			nullable(e.ClientName),
-			nullable(e.Profile),
-			e.QName,
-			nullable(e.BaseDomain),
-			nullable(e.Service),
-			e.QType,
-			e.Rcode,
-			nullable(strings.Join(e.Answers, ",")),
-			nullable(e.Decision),
-			nullable(e.RuleID),
-			e.LatencyMS,
-		)
-		if err != nil {
-			return fmt.Errorf("insert: %w", err)
-		}
+	if bit.IsZero() {
+		bit = time.Now()
 	}
-
-	return tx.Commit()
+	return bas, bit
 }
 
-// Query, filtreye uyan kayitlari en yeniden eskiye dogru doner. M3'te panel
-// bunu cagiracak.
+// Query, filtreye uyan kayitlari en yeniden eskiye dogru doner.
 func (s *Store) Query(f QueryFilter) ([]Event, error) {
-	var (
-		where []string
-		args  []any
-	)
-
-	if f.ClientIP != "" {
-		where = append(where, "client_ip = ?")
-		args = append(args, f.ClientIP)
-	}
-	if f.Decision != "" {
-		where = append(where, "decision = ?")
-		args = append(args, f.Decision)
-	}
-	// Kapsam kisiti ClientIP'den SONRA ekleniyor: ikisi birlikte
-	// calisir, yani kullanici kapsam disindaki bir cihazi elle isteyerek
-	// kisiti asamaz.
-	if on, onArgs := onlyClause(f.OnlyIPs); on != "" {
-		where = append(where, strings.TrimPrefix(on, " AND "))
-		args = append(args, onArgs...)
-	}
-	if f.QNameLike != "" {
-		// ESCAPE sart: kullanicinin yazdigi % ve _ SQLite'ta joker
-		// karakterdir. Kacislanmazsa "%" aramasi her seyi buluyordu ve
-		// kullanici yanlis sonuc goruyordu.
-		where = append(where, `qname LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+likeKacis(f.QNameLike)+"%")
-	}
-	if !f.Since.IsZero() {
-		where = append(where, "ts >= ?")
-		args = append(args, f.Since.UTC().Format(tsLayout))
-	}
-	if !f.Until.IsZero() {
-		where = append(where, "ts <= ?")
-		args = append(args, f.Until.UTC().Format(tsLayout))
+	if s.o2 == nil {
+		return nil, ErrObserveYok
 	}
 
-	q := `SELECT id, ts, client_ip, client_name, profile, qname, base_domain,
-	             service, qtype, rcode, answers, decision, rule_id, latency_ms
-	      FROM dns_queries`
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
+	gizli, err := s.GizlenenCihazlar()
+	if err != nil {
+		return nil, fmt.Errorf("gizleme listesi okunamadi: %w", err)
 	}
-	q += " ORDER BY ts DESC, id DESC"
+	f.GizliIPs = gizli
 
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	q += " LIMIT ?"
-	args = append(args, limit)
 
-	if f.Offset > 0 {
-		q += " OFFSET ?"
-		args = append(args, f.Offset)
-	}
-
-	rows, err := s.db.Query(q, args...)
+	bas, bit := aralik(f.Since, f.Until)
+	sonuc, err := s.o2.Ara(kayitSorgusu(f), bas, bit, limit, f.Offset)
 	if err != nil {
 		return nil, fmt.Errorf("sorgu: %w", err)
 	}
-	defer rows.Close()
 
-	out := make([]Event, 0, limit)
-	for rows.Next() {
-		e, err := scanEvent(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, e)
+	out := make([]Event, 0, len(sonuc.Hits))
+	for _, h := range sonuc.Hits {
+		out = append(out, kayitEvent(h))
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-// Devices, kayit birakmis istemci IP'lerini son gorulme zamaniyla doner.
+// Device, kayit birakmis bir istemci ve son gorulme bilgisi.
 type Device struct {
 	ClientIP   string    `json:"client_ip"`
 	ClientName string    `json:"client_name,omitempty"`
@@ -511,64 +451,76 @@ type Device struct {
 	Active bool `json:"active"`
 }
 
+// Devices, kayit birakmis istemci IP'lerini son gorulme zamaniyla doner.
+//
+// MELEZ sorgu: sayim ve son gorulme OpenObserve'den geliyor, isimler
+// SQLite'taki device_names'ten. Birlestirme burada, Go'da yapiliyor --
+// isim kaydin degil cihazin ozelligi, dns_queries'e hic yazilmiyor
+// (bkz. eventKayda).
 func (s *Store) Devices(f DeviceFilter) ([]Device, error) {
-	// Isim device_names tablosundan geliyor, dns_queries'ten degil: cihaza
-	// sonradan isim verilince gecmis kayitlari yeniden yazmak gerekmesin.
-	q := `SELECT q.client_ip, COALESCE(n.name, ''), COUNT(*), MAX(q.ts)
-	      FROM dns_queries q
-	      LEFT JOIN device_names n ON n.client_ip = q.client_ip`
+	if s.o2 == nil {
+		return nil, ErrObserveYok
+	}
 
-	var (
-		where []string
-		args  []any
-	)
-	if !f.Since.IsZero() {
-		where = append(where, "q.ts >= ?")
-		args = append(args, f.Since.UTC().Format(tsLayout))
+	gizli, err := s.GizlenenCihazlar()
+	if err != nil {
+		return nil, fmt.Errorf("gizleme listesi okunamadi: %w", err)
 	}
-	if len(f.OnlyIPs) > 0 {
-		where = append(where,
-			"q.client_ip IN (?"+strings.Repeat(",?", len(f.OnlyIPs)-1)+")")
-		for _, ip := range f.OnlyIPs {
-			args = append(args, ip)
-		}
-	}
-	if len(f.ExcludeIPs) > 0 {
-		where = append(where,
-			"q.client_ip NOT IN (?"+strings.Repeat(",?", len(f.ExcludeIPs)-1)+")")
-		for _, ip := range f.ExcludeIPs {
-			args = append(args, ip)
-		}
-	}
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
-	}
-	q += " GROUP BY q.client_ip ORDER BY COUNT(*) DESC"
+	f.GizliIPs = gizli
 
-	rows, err := s.db.Query(q, args...)
+	bas, bit := aralik(f.Since, time.Time{})
+	// Cihaz sayisi kucuk (evdeki ag), 10000 pratikte hicbir zaman asilmaz.
+	sonuc, err := s.o2.Ara(cihazSorgusu(f), bas, bit, 10000, 0)
 	if err != nil {
 		return nil, fmt.Errorf("cihaz sorgusu: %w", err)
 	}
+
+	adlar, err := s.cihazAdlari()
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]Device, 0, len(sonuc.Hits))
+	for _, h := range sonuc.Hits {
+		ip := metin(h["client_ip"])
+		var lastSeen time.Time
+		if us := int64(sayi(h["son"])); us != 0 {
+			lastSeen = time.UnixMicro(us).Local()
+		}
+		out = append(out, Device{
+			ClientIP:   ip,
+			ClientName: adlar[ip],
+			Queries:    int64(sayi(h["adet"])),
+			LastSeen:   lastSeen,
+			Active:     !lastSeen.IsZero() && time.Since(lastSeen) <= defaultActiveWithin,
+		})
+	}
+	return out, nil
+}
+
+// cihazAdlari, device_names tablosunun tamamini bir haritaya okur.
+func (s *Store) cihazAdlari() (map[string]string, error) {
+	rows, err := s.db.Query("SELECT client_ip, name FROM device_names")
+	if err != nil {
+		return nil, fmt.Errorf("cihaz adlari okunamadi: %w", err)
+	}
 	defer rows.Close()
 
-	var out []Device
+	out := map[string]string{}
 	for rows.Next() {
-		var (
-			d  Device
-			ts string
-		)
-		if err := rows.Scan(&d.ClientIP, &d.ClientName, &d.Queries, &ts); err != nil {
+		var ip, name string
+		if err := rows.Scan(&ip, &name); err != nil {
 			return nil, err
 		}
-		d.LastSeen = parseTS(ts)
-		d.Active = time.Since(d.LastSeen) <= defaultActiveWithin
-		out = append(out, d)
+		out[ip] = name
 	}
 	return out, rows.Err()
 }
 
 // SetDeviceName, bir istemci adresine okunabilir bir ad atar. Bos ad, kaydi
 // siler -- "ismi kaldir" ayri bir uc gerektirmesin.
+//
+// DURUM verisi -- SQLite'ta kaliyor, degismedi.
 func (s *Store) SetDeviceName(clientIP, name string) error {
 	clientIP = strings.TrimSpace(clientIP)
 	name = strings.TrimSpace(name)
@@ -594,10 +546,47 @@ func (s *Store) SetDeviceName(clientIP, name string) error {
 	return nil
 }
 
+// ------------------------------------------------------------------ ozet
+
+// ozetSorgusu, tek satirlik toplama sorgusu: toplam, engellenen, atlanan,
+// gorulen cihaz sayisi. sorgu.go:kosullar/whereEkle'yi kullaniyor -- Task 5'in
+// enjeksiyon guvenli kacis mekanizmasi burada da gecerli.
+func ozetSorgusu(clientIP string, only, gizli, exclude []string) string {
+	q := `SELECT count(*) AS toplam,
+	             sum(case when decision = 'block' then 1 else 0 end) AS engellenen,
+	             sum(case when rule_id = 'bypass' then 1 else 0 end) AS atlanan,
+	             count(distinct client_ip) AS cihaz
+	      FROM "dns_queries"`
+	return whereEkle(q, kosullar(clientIP, "", "", only, gizli, exclude))
+}
+
+// aktifSorgusu, verilen pencerede (cagiran zaman araligini Ara()'ya ayrica
+// verir) gorulen tekil cihaz sayisi.
+func aktifSorgusu(clientIP string, only, gizli, exclude []string) string {
+	q := `SELECT count(distinct client_ip) AS aktif FROM "dns_queries"`
+	return whereEkle(q, kosullar(clientIP, "", "", only, gizli, exclude))
+}
+
+// topAlanlarSorgusu, alan adi basina sorgu sayisi (en cok sorulandan aza).
+//
+// SQL metninde LIMIT YOK: OpenObserve _search'te sayfalama SQL disinda
+// (istegin from/size alanlariyla) yapiliyor. Ara()'ya limit=10 verilerek
+// "en cok sorulan 10" elde ediliyor -- SQL'e LIMIT eklemek CIFT limit
+// demek olurdu.
+func topAlanlarSorgusu(clientIP string, only, gizli, exclude []string) string {
+	q := `SELECT COALESCE(NULLIF(base_domain, ''), qname) AS alan, count(*) AS adet
+	      FROM "dns_queries"`
+	q = whereEkle(q, kosullar(clientIP, "", "", only, gizli, exclude))
+	return q + " GROUP BY alan ORDER BY adet DESC"
+}
+
 // Stats, panelin metrik kartlari ve grafikleri icin ozet uretir.
 func (s *Store) Stats(f StatsFilter) (Stats, error) {
-	now := time.Now()
+	if s.o2 == nil {
+		return Stats{}, ErrObserveYok
+	}
 
+	now := time.Now()
 	if f.ActiveWithin <= 0 {
 		f.ActiveWithin = defaultActiveWithin
 	}
@@ -611,93 +600,65 @@ func (s *Store) Stats(f StatsFilter) (Stats, error) {
 		f.Since = now.Add(-window)
 	}
 	bucket := bucketFor(window)
-
 	st := Stats{Since: f.Since, Bucket: bucket.String()}
 
-	// Pencere kosulu ve parametreleri tum alt sorgularda ortak.
-	where := "ts >= ?"
-	args := []any{f.Since.UTC().Format(tsLayout)}
-	if f.ClientIP != "" {
-		where += " AND client_ip = ?"
-		args = append(args, f.ClientIP)
+	gizli, err := s.GizlenenCihazlar()
+	if err != nil {
+		return st, fmt.Errorf("gizleme listesi okunamadi: %w", err)
 	}
-	if on, onArgs := onlyClause(f.OnlyIPs); on != "" {
-		where += on
-		args = append(args, onArgs...)
-	}
-	if ex, exArgs := excludeClause(f.ExcludeIPs); ex != "" {
-		where += ex
-		args = append(args, exArgs...)
-	}
+	f.GizliIPs = gizli
 
-	row := s.db.QueryRow(`
-		SELECT COUNT(*),
-		       COALESCE(SUM(CASE WHEN decision = 'block'  THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN rule_id  = 'bypass' THEN 1 ELSE 0 END), 0),
-		       COUNT(DISTINCT client_ip)
-		FROM dns_queries WHERE `+where, args...)
-	if err := row.Scan(&st.Total, &st.Blocked, &st.Bypass, &st.Devices); err != nil {
+	ozet, err := s.o2.Ara(ozetSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs), f.Since, now, 1, 0)
+	if err != nil {
 		return st, fmt.Errorf("ozet: %w", err)
+	}
+	if len(ozet.Hits) > 0 {
+		h := ozet.Hits[0]
+		st.Total = int64(sayi(h["toplam"]))
+		st.Blocked = int64(sayi(h["engellenen"]))
+		st.Bypass = int64(sayi(h["atlanan"]))
+		st.Devices = int64(sayi(h["cihaz"]))
 	}
 
 	// Aktif cihaz sayimi secili pencereden BAGIMSIZDIR: "son 24 saatte
 	// gorulmus" ile "su an bagli" ayri seylerdir. Telefon sabah sorgu attiysa
 	// aksam hala aktif gorunmemeli.
-	aktifWhere := "ts >= ?"
-	aktifArgs := []any{now.Add(-f.ActiveWithin).UTC().Format(tsLayout)}
-	if f.ClientIP != "" {
-		aktifWhere += " AND client_ip = ?"
-		aktifArgs = append(aktifArgs, f.ClientIP)
-	}
-	if on, onArgs := onlyClause(f.OnlyIPs); on != "" {
-		aktifWhere += on
-		aktifArgs = append(aktifArgs, onArgs...)
-	}
-	if ex, exArgs := excludeClause(f.ExcludeIPs); ex != "" {
-		aktifWhere += ex
-		aktifArgs = append(aktifArgs, exArgs...)
-	}
-	if err := s.db.QueryRow(
-		"SELECT COUNT(DISTINCT client_ip) FROM dns_queries WHERE "+aktifWhere,
-		aktifArgs...).Scan(&st.Active); err != nil {
+	aktif, err := s.o2.Ara(aktifSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs),
+		now.Add(-f.ActiveWithin), now, 1, 0)
+	if err != nil {
 		return st, fmt.Errorf("aktif cihaz: %w", err)
 	}
+	if len(aktif.Hits) > 0 {
+		st.Active = int64(sayi(aktif.Hits[0]["aktif"]))
+	}
 
-	buckets, err := s.timeline(f.Since, now, bucket, f.ClientIP, f.ExcludeIPs)
+	buckets, err := s.buckets(f, now, bucket)
 	if err != nil {
 		return st, err
 	}
 	st.Buckets = buckets
 
-	dRows, err := s.db.Query(`
-		SELECT COALESCE(NULLIF(base_domain, ''), qname) AS d, COUNT(*) AS c
-		FROM dns_queries WHERE `+where+`
-		GROUP BY d ORDER BY c DESC LIMIT 10`, args...)
+	top, err := s.o2.Ara(topAlanlarSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs), f.Since, now, 10, 0)
 	if err != nil {
 		return st, fmt.Errorf("top alan adlari: %w", err)
 	}
-	defer dRows.Close()
-	for dRows.Next() {
-		var d DomainCount
-		if err := dRows.Scan(&d.Domain, &d.Count); err != nil {
-			return st, err
-		}
-		st.TopDomains = append(st.TopDomains, d)
+	for _, h := range top.Hits {
+		st.TopDomains = append(st.TopDomains, DomainCount{
+			Domain: metin(h["alan"]),
+			Count:  int64(sayi(h["adet"])),
+		})
 	}
-	return st, dRows.Err()
+	return st, nil
 }
 
-// timeline, [since, now] araligini esit kovalara boler ve her kovadaki sorgu
-// sayisini doner.
+// buckets, [since, until] araligini esit kovalara boler ve her kovadaki
+// sorgu sayisini doner.
 //
-// Bos kovalar 0 degeriyle listede KALIR. Onceki surumde SQL dogrudan
-// strftime ile gruplayip yalnizca dolu saatleri donduruyordu; grafikte
-// "13, 08, 10" gibi kopuk saatler cikiyor ve zaman ekseni yaniltici sekilde
-// sikisiyordu. Trafigin olmadigi saat de bir bulgudur, gosterilmeli.
-func (s *Store) timeline(since, until time.Time, bucket time.Duration, clientIP string, excludeIPs []string) ([]Bucket, error) {
-	// Kova sinirlarini saat basina hizala ki cubuklar takvim saatleriyle
-	// ortussun.
-	start := since.Truncate(bucket)
+// Bos kovalar 0 degeriyle listede KALIR: trafigin olmadigi saat de bir
+// bulgudur, grafikte gosterilmeli, aksi halde zaman ekseni yaniltici sekilde
+// sikisir.
+func (s *Store) buckets(f StatsFilter, until time.Time, bucket time.Duration) ([]Bucket, error) {
+	start := f.Since.Truncate(bucket)
 	n := int(until.Sub(start)/bucket) + 1
 	if n < 1 {
 		return []Bucket{}, nil
@@ -711,37 +672,23 @@ func (s *Store) timeline(since, until time.Time, bucket time.Duration, clientIP 
 		out[i] = Bucket{Start: start.Add(time.Duration(i) * bucket)}
 	}
 
-	// Kova indeksini SQL'de hesapliyoruz: (kaydin epoch'u - baslangic) / genislik.
-	// ts UTC saklandigi icin strftime('%s') dogru mutlak zamani verir.
-	q := `SELECT CAST((strftime('%s', ts) - ?) / ? AS INTEGER) AS kova, COUNT(*)
-	      FROM dns_queries WHERE ts >= ?`
-	args := []any{start.Unix(), int64(bucket.Seconds()), start.UTC().Format(tsLayout)}
-	if clientIP != "" {
-		q += " AND client_ip = ?"
-		args = append(args, clientIP)
-	}
-	if ex, exArgs := excludeClause(excludeIPs); ex != "" {
-		q += ex
-		args = append(args, exArgs...)
-	}
-	q += " GROUP BY kova"
-
-	rows, err := s.db.Query(q, args...)
+	q := kovaSorgusu(f, bucketEtiket(bucket))
+	sonuc, err := s.o2.Ara(q, start, until, 1000, 0)
 	if err != nil {
 		return nil, fmt.Errorf("zaman serisi: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var idx int
-		var c int64
-		if err := rows.Scan(&idx, &c); err != nil {
-			return nil, err
+	for _, h := range sonuc.Hits {
+		etiket := metin(h["kova"])
+		t, err := kovaZamani(etiket)
+		if err != nil {
+			continue // beklenmeyen etiket bicimi; bu kovayi atla
 		}
+		idx := int(t.Sub(start) / bucket)
 		if idx >= 0 && idx < len(out) {
-			out[idx].Count = c
+			out[idx].Count = int64(sayi(h["adet"]))
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // Reference, qtype/rcode aciklamalarinin bellek karsiligi.
@@ -771,51 +718,57 @@ func (s *Store) Reference() (Reference, error) {
 	return ref, nil
 }
 
-// scanner, *sql.Row ve *sql.Rows'un ortak yuzu.
-type scanner interface {
-	Scan(dest ...any) error
-}
+// ------------------------------------------------------------- saklama suresi
 
-func scanEvent(sc scanner) (Event, error) {
-	var (
-		e                                        Event
-		ts                                       string
-		name, profile, base, svc, ans, dec, rule sql.NullString
-	)
-	err := sc.Scan(&e.ID, &ts, &e.ClientIP, &name, &profile, &e.QName, &base,
-		&svc, &e.QType, &e.Rcode, &ans, &dec, &rule, &e.LatencyMS)
+// EskiKayitlariSil, verilen sureden eski sorgu kayitlarini silmek icin
+// OpenObserve'de bir is baslatir.
+//
+// Bir gozetim sisteminde saklama suresi teknik degil hukuki bir gereklilik
+// (KVKK md.4: veri "islendikleri amac icin gerekli olan sure kadar"
+// tutulabilir). Suresiz DNS gecmisi olculuLugu asar; ayrica tek bir dosya
+// sizintisi yillarin gecmisini verirdi.
+//
+// ARTIK BEKLEMIYOR: OpenObserve'de silme ERTELENMIS (AraligiSil, dosyalar en
+// erken 1 saat sonra gider). Donen int64 bu yuzden artik GERCEK silinen
+// kayit sayisi DEGIL -- her zaman 0. Isin gercekten yapilip yapilmadigi
+// OpenObserve tarafinda takip edilir; burasi yalnizca isi baslatip loglar.
+func (s *Store) EskiKayitlariSil(sakla time.Duration) (int64, error) {
+	if sakla <= 0 {
+		return 0, nil // 0 = temizlik kapali
+	}
+	if s.o2 == nil {
+		return 0, ErrObserveYok
+	}
+
+	sinir := time.Now().Add(-sakla)
+	id, err := s.o2.AraligiSil(s.stream, time.Unix(0, 0), sinir)
 	if err != nil {
-		return e, fmt.Errorf("satir okunamadi: %w", err)
+		return 0, fmt.Errorf("eski kayitlar silinemedi: %w", err)
 	}
-
-	e.TS = parseTS(ts)
-	e.ClientName = name.String
-	e.Profile = profile.String
-	e.BaseDomain = base.String
-	e.Service = svc.String
-	e.Decision = dec.String
-	e.RuleID = rule.String
-	if ans.String != "" {
-		e.Answers = strings.Split(ans.String, ",")
+	if id != "" {
+		log.Printf("saklama temizligi: openobserve is baslatildi id=%s stream=%s sinir=%s",
+			id, s.stream, sinir.Format(time.RFC3339))
 	}
-	return e, nil
+	return 0, nil
 }
 
-// parseTS, veritabanindaki UTC damgasini yerel saate cevirir.
-func parseTS(s string) time.Time {
-	for _, layout := range []string{tsLayout, "2006-01-02 15:04:05", time.RFC3339Nano} {
-		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
-			return t.Local()
-		}
+// CihazGecmisiniSil, tek bir istemcinin sorgu gecmisini GORUNURLUKTEN
+// KALDIRIR -- fiziksel olarak SILMEZ.
+//
+// Imza degismedi ama davranis degisti: dns_queries artik OpenObserve'de ve
+// orada silme ERTELENMIS (bkz. AraligiSil). "Beni sil" talebine aninda cevap
+// vermek icin cihaz gizleme listesine ekleniyor (bkz. gizleme.go); Query/
+// Stats/Devices onu ANINDA disliyor. Gercek silme saklama suresi dolunca
+// EskiKayitlariSil ile zaten gerceklesir.
+//
+// Donen deger artik silinen kayit sayisi DEGIL -- her zaman 0. Cagiran
+// (controlpanel/api.go) bunu kullaniciya "silindi" olarak SUNMAMALI.
+func (s *Store) CihazGecmisiniSil(clientIP string) (int64, error) {
+	if strings.TrimSpace(clientIP) == "" {
+		return 0, errors.New("istemci adresi bos olamaz")
 	}
-	return time.Time{}
-}
-
-// nullable, bos stringi SQL NULL olarak yazar. Panelde "" ile NULL ayrimi
-// olmasin, sorgular COALESCE ile sade kalsin diye.
-func nullable(s string) any {
-	if s == "" {
-		return nil
+	if err := s.CihaziGizle(clientIP); err != nil {
+		return 0, err
 	}
-	return s
+	return 0, nil
 }

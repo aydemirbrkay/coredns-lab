@@ -1,13 +1,17 @@
 package controlpanel
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
+	"github.com/aydemirbrkay/coredns-lab/internal/state"
+	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
 // O11: yetkilendirme testleri KOPYA bir mux uzerinde kosuyordu; gercek
@@ -232,5 +236,47 @@ func TestIzleyiciKapsamiSunucudaZorlaniyor(t *testing.T) {
 	// Gecersiz adres reddedilmeli: sessizce bosa dusup kisiti kaldirmasin.
 	if err := depo.KullaniciKapsamiAyarla(id, []string{"bu-ip-degil"}); err == nil {
 		t.Error("gecersiz adres kabul edildi")
+	}
+}
+
+// Gorev 6b: cihaz gecmisi "silme" artik fiziksel silme degil GIZLEME
+// (dns_queries OpenObserve'de, orada silme ERTELENMIS). Yanit metni bunu
+// ACIKCA soylemeli, "silindi" YANILTICI olur.
+func TestDeleteDeviceQueriesGizlerVeDurustMesajVerir(t *testing.T) {
+	h, depo := gercekMux(t)
+	cerez := cerezAl(t, depo, "yonetici1")
+
+	ip := "192.168.77.10"
+	now := time.Now()
+	if _, err := state.Store().WriteBatch([]storage.Event{
+		{TS: now, ClientIP: ip, QName: "gizli-test.example", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+	}); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	rec := muxIstek(h, "DELETE", "/api/devices/"+ip+"/queries", "", cerez, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+	var cevap map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &cevap); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	if strings.Contains(cevap["mesaj"], "silindi") {
+		t.Errorf("mesaj yaniltici bicimde 'silindi' diyor: %q", cevap["mesaj"])
+	}
+	if !strings.Contains(cevap["mesaj"], "gorunurlukten") {
+		t.Errorf("mesaj gorunurlukten kaldirmadan bahsetmiyor: %q", cevap["mesaj"])
+	}
+
+	rec2 := muxIstek(h, "GET", "/api/queries?client="+ip+"&range=1h", "", cerez, false)
+	var qcevap struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &qcevap); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	if len(qcevap.Rows) != 0 {
+		t.Errorf("gizlenen cihazin kayitlari hala gorunuyor: %+v", qcevap.Rows)
 	}
 }

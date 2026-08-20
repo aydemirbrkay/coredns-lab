@@ -3,6 +3,8 @@ package controlpanel
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,10 +15,20 @@ import (
 
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
 	"github.com/aydemirbrkay/coredns-lab/storage"
+	"github.com/aydemirbrkay/coredns-lab/storage/observetest"
 )
 
 // state paketi sync.Once ile tek ornek tuttugu icin veritabanini test
 // binary'si basina bir kez kuruyoruz.
+//
+// dns_queries artik OpenObserve'de (bkz. Gorev 6b): state.Init yalnizca
+// DURUM veritabanini (SQLite) acar, log tarafi hala baglanmamis olur. Panel
+// testleri store.WriteBatch/Query/Stats/Devices'i gercekten kullandigi icin
+// (bkz. ornekKayitlar) burada sahte bir OpenObserve sunucusu kurup
+// OpenObserveBagla ile baglamamiz gerekiyor -- aksi halde her cagri
+// storage.ErrObserveYok ile patlar.
+var observeSunucu *observetest.Sunucu
+
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "controlpanel-test-*")
 	if err != nil {
@@ -26,8 +38,20 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 
+	observeSunucu, err = observetest.YeniBagimsiz()
+	if err != nil {
+		panic(err)
+	}
+	kuyruk, err := storage.YeniKuyruk(filepath.Join(dir, "spool"), 1<<20)
+	if err != nil {
+		panic(err)
+	}
+	istemci := storage.YeniObserveIstemci(observeSunucu.URL, "default", "u", "p")
+	state.Store().OpenObserveBagla(istemci, kuyruk, "dns_queries")
+
 	kod := m.Run()
 
+	observeSunucu.Kapat()
 	state.Close()
 	os.RemoveAll(dir)
 	os.Exit(kod)
@@ -200,7 +224,7 @@ func TestStreamUcuYayinlananOlayiGonderir(t *testing.T) {
 }
 
 func TestEmptyReasonAyrimi(t *testing.T) {
-	// Bu ayrim schema.sql'deki v_sorgular gorunumuyle ayni olmali.
+	// emptyReason artik bu ayrimin TEK kaynagi (bkz. api.go yorumu).
 	testler := []struct {
 		ad       string
 		olay     storage.Event
@@ -284,5 +308,25 @@ func TestParseZamanBicimleri(t *testing.T) {
 	}
 	if _, err := parseZaman("dun"); err == nil {
 		t.Error("gecersiz tarih hata vermeliydi")
+	}
+}
+
+// Gorev 6b: OpenObserve baglantisi kurulmadan (storage.ErrObserveYok) bir
+// istek gelirse panel 503 dondurmeli -- veritabani BOZUK degil, henuz
+// BAGLANMAMIS; istemcinin ayni "gecici, tekrar dene" davranisini
+// (errNotReady ile) tetiklemesi gerekiyor. Diger tum hatalar 500 kalmali.
+func TestWriteStoreErrObserveYokIcin503Doner(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeStoreErr(rec, fmt.Errorf("sorgu: %w", storage.ErrObserveYok))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("kod = %d, 503 bekleniyordu", rec.Code)
+	}
+}
+
+func TestWriteStoreErrDigerHatalarIcin500Doner(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeStoreErr(rec, errors.New("beklenmeyen veritabani hatasi"))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("kod = %d, 500 bekleniyordu", rec.Code)
 	}
 }

@@ -1,33 +1,12 @@
--- M2: Sema bastan genis kuruluyor.
--- decision / rule_id / profile / service sutunlari M4-M5'e kadar bos kalacak,
--- ama simdi eklendigi icin sonradan migration yazmak gerekmiyor.
-
-CREATE TABLE IF NOT EXISTS dns_queries (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts          DATETIME NOT NULL,
-    client_ip   TEXT NOT NULL,
-    client_name TEXT,
-    profile     TEXT,
-    qname       TEXT NOT NULL,
-    base_domain TEXT,
-    service     TEXT,
-    qtype       TEXT,
-    rcode       TEXT,
-    answers     TEXT,
-    decision    TEXT,
-    rule_id     TEXT,
-    latency_ms  REAL
-);
-
-CREATE INDEX IF NOT EXISTS idx_q_ts        ON dns_queries(ts);
-CREATE INDEX IF NOT EXISTS idx_q_client_ts ON dns_queries(client_ip, ts);
-CREATE INDEX IF NOT EXISTS idx_q_decision  ON dns_queries(decision);
-CREATE INDEX IF NOT EXISTS idx_q_base      ON dns_queries(base_domain);
+-- M2'de bastan genis kurulan sema, OpenObserve gecisiyle DARALDI: DNS
+-- sorgu kayitlari (dns_queries) ve o tabloya bakan v_sorgular gorunumu
+-- burada YOK -- ikisi de OpenObserve'in "dns_queries" stream'inde. SQLite
+-- artik yalnizca DURUM tutuyor: cihaz adlari, gizleme listesi, SNI olaylari.
 
 -- Cihaz adlari. "bu adres kimindi?" sorusunu cozer.
 --
--- Neden ayri tablo: isim, kaydin degil CIHAZIN ozelligi. dns_queries.client_name
--- sutununa yazsaydik, bir cihaza sonradan isim verildiginde gecmis 780 satiri
+-- Neden ayri tablo: isim, kaydin degil CIHAZIN ozelligi. Sorgu kaydina
+-- yazsaydik, bir cihaza sonradan isim verildiginde gecmis tum kayitlari
 -- yeniden yazmak gerekirdi. Burada isim tek satirda durur, okuma aninda
 -- birlestirilir; isim degisince gecmis kendiliginden guncel olur.
 CREATE TABLE IF NOT EXISTS device_names (
@@ -36,35 +15,18 @@ CREATE TABLE IF NOT EXISTS device_names (
     updated   DATETIME NOT NULL
 );
 
--- Okunabilir gorunum. Ham tablo yerine bunu ac: basliklar acik, saat yerel,
--- bos cevabin sebebi yaziyor. Tip/Sonuc kisaltmalarinin aciklamasi artik
--- veritabaninda degil: bkz. storage/referans.go. Panel bu aciklamalari
--- /api/reference ucundan alip kendisi gosteriyor; gorunumun bunlari icermesi
--- gerekmiyor.
--- IF NOT EXISTS yerine DROP+CREATE: sema dosyasi degisince gorunum de guncellensin.
-DROP VIEW IF EXISTS v_sorgular;
-CREATE VIEW v_sorgular AS
-SELECT
-    q.id                                                  AS "id",
-    datetime(q.ts, 'localtime')                           AS "Zaman",
-    q.client_ip                                           AS "Cihaz",
-    q.qtype                                               AS "Tip",
-    q.qname                                               AS "Alan adi",
-    q.rcode                                               AS "Sonuc",
-    COALESCE(NULLIF(q.answers, ''), '-')                  AS "Cevap IP",
-    CASE
-        WHEN q.answers IS NOT NULL AND q.answers <> '' THEN ''
-        WHEN q.rcode = 'SERVFAIL' THEN 'Ust sunucu cevap vermedi - gercek kayip'
-        WHEN q.rcode = 'NXDOMAIN' THEN 'Isim yok, cevaplanacak bir sey de yok'
-        WHEN q.qtype IN ('HTTPS', 'SVCB') THEN 'Normal - bu tip A/AAAA kaydi tasimaz'
-        WHEN q.qtype = 'AAAA' THEN 'Normal - ismin IPv6 kaydi yok (NODATA)'
-        ELSE 'Bu tipte IP dondurulmez'
-    END                                                   AS "Cevap neden bos",
-    ROUND(q.latency_ms, 1)                                AS "Sure ms",
-    COALESCE(NULLIF(q.decision, ''), '-')                 AS "Karar",
-    COALESCE(NULLIF(q.rule_id, ''), '-')                  AS "Kural"
-FROM dns_queries q
-ORDER BY q.ts DESC;
+-- Gizlenen cihazlar. "beni sil" talebine ANINDA cevap vermek icin.
+--
+-- dns_queries OpenObserve'de ve orada gercek silme ERTELENMIS (dosyalar en
+-- erken 1 saat sonra gider, bkz. storage/openobserve.go:AraligiSil).
+-- Kullanici bu sureyi bekleyemez. Buraya eklenen adres Query/Stats/Devices
+-- sorgularindan SUNUCU TARAFINDA disari cikartilir (bkz. storage/gizleme.go);
+-- veri fiziksel olarak SILINMEZ, yalnizca gorunurluk kapanir. Gercek silme
+-- saklama suresi dolunca EskiKayitlariSil ile zaten gerceklesir.
+CREATE TABLE IF NOT EXISTS gizlenen_cihazlar (
+    client_ip TEXT PRIMARY KEY,
+    gizlendi  DATETIME NOT NULL
+);
 
 -- M8'de sniffer dolduracak, tabloyu simdiden olusturuyoruz.
 CREATE TABLE IF NOT EXISTS sni_events (

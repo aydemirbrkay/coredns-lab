@@ -7,8 +7,13 @@ import (
 
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
 	"github.com/aydemirbrkay/coredns-lab/storage"
+	"github.com/aydemirbrkay/coredns-lab/storage/observetest"
 )
 
+// newTestSink, dns_queries artik OpenObserve'de oldugu icin (bkz. Gorev 6b)
+// SQLite deposunu bir sahte OpenObserve sunucusuyla baglayarak kurar --
+// aksi halde Sink'in yazdigi her kayit ve testin okudugu her Query,
+// storage.ErrObserveYok ile patlar.
 func newTestSink(t *testing.T, buffer, batch int, flush time.Duration) (*Sink, *storage.Store, *state.EventBus) {
 	t.Helper()
 
@@ -17,6 +22,14 @@ func newTestSink(t *testing.T, buffer, batch int, flush time.Duration) (*Sink, *
 		t.Fatalf("storage.Open: %v", err)
 	}
 	t.Cleanup(func() { store.Close() })
+
+	sunucu := observetest.Yeni(t)
+	kuyruk, err := storage.YeniKuyruk(filepath.Join(t.TempDir(), "spool"), 1<<20)
+	if err != nil {
+		t.Fatalf("YeniKuyruk: %v", err)
+	}
+	istemci := storage.YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	store.OpenObserveBagla(istemci, kuyruk, "dns_queries")
 
 	bus := state.NewEventBus()
 	return NewSink(store, bus, buffer, batch, flush), store, bus

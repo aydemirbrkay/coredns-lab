@@ -64,7 +64,7 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 		OnlyIPs:    kullaniciKapsami(r),
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	writeJSON(w, st)
@@ -154,7 +154,7 @@ func handleQueries(w http.ResponseWriter, r *http.Request) {
 
 	events, err := store.Query(filter)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 
@@ -193,7 +193,7 @@ func handleDevices(w http.ResponseWriter, r *http.Request) {
 		OnlyIPs:    kullaniciKapsami(r),
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	if devs == nil {
@@ -413,10 +413,18 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleDeleteDeviceQueries, tek bir cihazin sorgu gecmisini siler.
+// handleDeleteDeviceQueries, tek bir cihazin sorgu gecmisini GORUNURLUKTEN
+// KALDIRIR.
 //
 // "Beni sil" talebinin teknik karsiligi. Cihaz ADI korunuyor: kullanici
 // gecmisin silinmesini istedi, cihazin tanimlanmasini degil.
+//
+// DIKKAT: bu artik fiziksel silme DEGIL. dns_queries OpenObserve'de ve
+// orada silme ERTELENMIS (bkz. storage.Store.EskiKayitlariSil). Cihaz
+// gizleme listesine eklenir ve okuma sorgularindan ANINDA dislanir; gercek
+// silme saklama suresi dolunca kendiliginden olur. Yanit metni bunu ACIKCA
+// soylemeli -- "silindi" DEMEMELI, aksi halde kullanici veriye hala
+// erisilebildigini bilmeden yanlis bir guvence hissine kapilir.
 func handleDeleteDeviceQueries(w http.ResponseWriter, r *http.Request) {
 	store, err := readyStore()
 	if err != nil {
@@ -430,18 +438,20 @@ func handleDeleteDeviceQueries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	silinen, err := store.CihazGecmisiniSil(ip)
-	if err != nil {
+	if _, err := store.CihazGecmisiniSil(ip); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 
-	// Silme islemi MUTLAKA denetime dussun: gecmisi yok eden bir yetkinin
-	// izi kalmali.
+	// Gizleme islemi MUTLAKA denetime dussun: gecmisi gorunmez kilan bir
+	// yetkinin izi kalmali.
 	u, _ := auth.KullaniciCtx(r.Context())
-	denetle(u.Ad, "gecmis_sil", fmt.Sprintf("%s (%d kayit)", ip, silinen), istemciIP(r))
+	denetle(u.Ad, "gecmis_gizle", ip, istemciIP(r))
 
-	writeJSON(w, map[string]any{"client_ip": ip, "silinen": silinen})
+	writeJSON(w, map[string]any{
+		"client_ip": ip,
+		"mesaj":     "gorunurlukten kaldirildi, en gec saklama suresi sonunda diskten silinir",
+	})
 }
 
 // handleHealth, isletim sayaclarini doner.
@@ -612,9 +622,10 @@ func newRow(e storage.Event) row {
 }
 
 // emptyReason, bos cevap hucresinin yanina yazilacak aciklamayi uretir.
-// Ayrimin kendisi schema.sql'deki v_sorgular gorunumunde de tanimli; ikisi
-// ayni mantigi kullanmali, aksi halde ham tabloya bakan ile panele bakan
-// farkli sey gorur.
+//
+// Bu ayrim onceden schema.sql'deki v_sorgular gorunumunde de tanimliydi;
+// dns_queries OpenObserve'e tasininca o gorunum kalkti (SQLite artik ham
+// veriyi tutmuyor). Bu fonksiyon simdi TEK kaynak.
 func emptyReason(e storage.Event) string {
 	if len(e.Answers) > 0 {
 		return ""
@@ -709,4 +720,19 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+// writeStoreErr, storage.Store'un log metotlarindan (Query/Stats/Devices)
+// donen hatayi uygun HTTP koduna cevirir.
+//
+// storage.ErrObserveYok OZEL: OpenObserveBagla hic cagrilmadiysa (kurulum
+// eksik/gecikmis) bu 503'tur, veritabani gercekten bozuk oldugu icin 500
+// degil -- istemci tarafinda ayni "gecici, tekrar dene" davranisini
+// (errNotReady ile) tetiklemesi gerekiyor.
+func writeStoreErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, storage.ErrObserveYok) {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, err)
 }

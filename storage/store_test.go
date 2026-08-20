@@ -1,10 +1,13 @@
 package storage
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aydemirbrkay/coredns-lab/storage/observetest"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -15,6 +18,23 @@ func newTestStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+// newTestStoreObserve, SQLite (durum) + sahte OpenObserve (log) ile TAM
+// baglantili bir Store kurar. Log metotlarini (WriteBatch/Query/Stats/
+// Devices/EskiKayitlariSil) test eden her test bunu kullanmali.
+func newTestStoreObserve(t *testing.T) (*Store, *observetest.Sunucu) {
+	t.Helper()
+	s := newTestStore(t)
+	sunucu := observetest.Yeni(t)
+
+	kuyruk, err := YeniKuyruk(filepath.Join(t.TempDir(), "spool"), 1<<20)
+	if err != nil {
+		t.Fatalf("YeniKuyruk: %v", err)
+	}
+	istemci := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s.OpenObserveBagla(istemci, kuyruk, "dns_queries")
+	return s, sunucu
 }
 
 func TestOpenCreatesSchemaAndEnablesWAL(t *testing.T) {
@@ -28,7 +48,7 @@ func TestOpenCreatesSchemaAndEnablesWAL(t *testing.T) {
 		t.Errorf("journal_mode = %q, beklenen wal", mode)
 	}
 
-	for _, table := range []string{"dns_queries", "sni_events"} {
+	for _, table := range []string{"sni_events", "device_names", "gizlenen_cihazlar"} {
 		var n int
 		q := "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?"
 		if err := s.DB().QueryRow(q, table).Scan(&n); err != nil {
@@ -38,10 +58,20 @@ func TestOpenCreatesSchemaAndEnablesWAL(t *testing.T) {
 			t.Errorf("%s tablosu olusmamis", table)
 		}
 	}
+
+	// dns_queries artik OpenObserve'de -- SQLite semasinda OLMAMALI.
+	var n int
+	q := "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='dns_queries'"
+	if err := s.DB().QueryRow(q).Scan(&n); err != nil {
+		t.Fatalf("sqlite_master: %v", err)
+	}
+	if n != 0 {
+		t.Error("dns_queries tablosu SQLite'ta hala var; OpenObserve'e tasinmis olmali")
+	}
 }
 
 func TestWriteBatchRoundTrip(t *testing.T) {
-	s := newTestStore(t)
+	s, _ := newTestStoreObserve(t)
 	now := time.Now().Truncate(time.Millisecond)
 
 	in := Event{
@@ -91,7 +121,7 @@ func TestWriteBatchEmptyIsNoop(t *testing.T) {
 }
 
 func TestQueryFilters(t *testing.T) {
-	s := newTestStore(t)
+	s, _ := newTestStoreObserve(t)
 	base := time.Now().Add(-time.Hour)
 
 	events := []Event{
@@ -139,7 +169,7 @@ func TestQueryFilters(t *testing.T) {
 }
 
 func TestStatsAndDevices(t *testing.T) {
-	s := newTestStore(t)
+	s, _ := newTestStoreObserve(t)
 	now := time.Now()
 
 	events := []Event{
@@ -226,7 +256,7 @@ func TestWithPragmas(t *testing.T) {
 }
 
 func TestStatsAktifCihazVeCihazFiltresi(t *testing.T) {
-	s := newTestStore(t)
+	s, _ := newTestStoreObserve(t)
 	now := time.Now()
 
 	events := []Event{
@@ -291,48 +321,16 @@ func TestBucketForPencereyeGoreSecer(t *testing.T) {
 	}
 }
 
-// O8: toplu yazim hata alinca defer tx.Rollback() tum batch'i geri aliyordu
-// ve sink 256 kaydin hepsini kayip sayiyordu. Kalici bir sebep (sema
-// uyusmazligi, disk dolu) varsa akis hic kendini toparlamiyordu. Artik
-// toplu yazim basarisiz olursa kayitlar tek tek yaziliyor.
-func TestWriteBatchTekHataliKayitYuzundenHepsiniKaybetmez(t *testing.T) {
-	s := newTestStore(t)
-
-	// Tek bir kaydi reddeden tetikleyici: gercek hayattaki bozuk kaydin
-	// yerine gecer.
-	if _, err := s.DB().Exec(`
-		CREATE TRIGGER test_reddet BEFORE INSERT ON dns_queries
-		WHEN NEW.qname = 'reddet.example.com'
-		BEGIN SELECT RAISE(ABORT, 'test amacli red'); END;`); err != nil {
-		t.Fatalf("tetikleyici: %v", err)
-	}
-
-	simdi := time.Now()
-	events := []Event{
-		{TS: simdi, ClientIP: "10.0.0.1", QName: "iyi1.example.com", QType: "A", Rcode: "NOERROR"},
-		{TS: simdi, ClientIP: "10.0.0.2", QName: "reddet.example.com", QType: "A", Rcode: "NOERROR"},
-		{TS: simdi, ClientIP: "10.0.0.3", QName: "iyi2.example.com", QType: "A", Rcode: "NOERROR"},
-	}
-
-	yazilan, err := s.WriteBatch(events)
-	if err == nil {
-		t.Error("hatali kayit icin hata beklenirdi")
-	}
-	if yazilan != 2 {
-		t.Errorf("2 saglam kayit yazilmaliydi, yazilan: %d", yazilan)
-	}
-
-	kayitlar, err := s.Query(QueryFilter{Limit: 10})
-	if err != nil {
-		t.Fatalf("Query: %v", err)
-	}
-	if len(kayitlar) != 2 {
-		t.Errorf("veritabaninda %d kayit var, 2 olmaliydi", len(kayitlar))
-	}
-}
+// O8 NOT (Gorev 6b): eski surumde "tek bozuk kayit tum batch'i goturmesin"
+// testi SQLite transaction/tetikleyici semantigine dayaniyordu. dns_queries
+// artik OpenObserve'de; Ingest tum-ya-da-hic HTTP cagrisi, satir satir
+// kurtarma yok. O davranis artik gecerli degil; kismi basarisizlik senaryosu
+// storage/openobserve_test.go:TestIngestKismiBasarisizligiHataSayar'da,
+// tam servis kesintisi de asagidaki TestWriteBatchServisKapaliykenKuyrugaYazar'da
+// kapsaniyor.
 
 func TestWriteBatchSaglamBatchiToplcaYazar(t *testing.T) {
-	s := newTestStore(t)
+	s, _ := newTestStoreObserve(t)
 	simdi := time.Now()
 	events := []Event{
 		{TS: simdi, ClientIP: "10.0.0.1", QName: "a.example.com", QType: "A", Rcode: "NOERROR"},
@@ -361,41 +359,54 @@ func TestQuerylogVeritabaniForeignKeysAcik(t *testing.T) {
 	}
 }
 
-// K8: saklama suresi, otomatik temizlik ve silme yolu HIC yoktu. Veri
-// suresiz birikiyordu (~2.7 GB/yil) ve biri "beni sil" dediginde
-// yapilabilecek teknik bir sey yoktu.
-func TestEskiKayitlariSil(t *testing.T) {
-	s := newTestStore(t)
-	simdi := time.Now()
-
-	events := []Event{
-		{TS: simdi.Add(-40 * 24 * time.Hour), ClientIP: "10.0.0.1", QName: "eski.example.com", QType: "A", Rcode: "NOERROR"},
-		{TS: simdi.Add(-31 * 24 * time.Hour), ClientIP: "10.0.0.1", QName: "sinirda.example.com", QType: "A", Rcode: "NOERROR"},
-		{TS: simdi.Add(-2 * time.Hour), ClientIP: "10.0.0.2", QName: "yeni.example.com", QType: "A", Rcode: "NOERROR"},
-	}
-	if _, err := s.WriteBatch(events); err != nil {
-		t.Fatalf("WriteBatch: %v", err)
-	}
+// K8 + Gorev 6b: saklama suresi artik OpenObserve'e devrediliyor. Gercek
+// silme ERTELENMIS (AraligiSil, dosyalar en erken 1 saat sonra gider), bu
+// yuzden EskiKayitlariSil ARTIK BEKLEMIYOR -- isi baslatip donuyor. Donen
+// sayi artik gercek silinen kayit sayisi DEGIL (bkz. store.go yorumu).
+func TestEskiKayitlariSilIsiBaslatirVeBeklemez(t *testing.T) {
+	s, sunucu := newTestStoreObserve(t)
 
 	silinen, err := s.EskiKayitlariSil(30 * 24 * time.Hour)
 	if err != nil {
 		t.Fatalf("EskiKayitlariSil: %v", err)
 	}
-	if silinen != 2 {
-		t.Errorf("%d kayit silindi, 2 olmaliydi", silinen)
+	if silinen != 0 {
+		t.Errorf("silinen = %d, artik 0 donmeli (silme ertelenmis)", silinen)
 	}
 
-	kalan, err := s.Query(QueryFilter{Limit: 10})
-	if err != nil {
-		t.Fatalf("Query: %v", err)
+	istekler := sunucu.SilmeIstekleriKopyasi()
+	if len(istekler) != 1 {
+		t.Fatalf("1 silme istegi bekleniyordu, gelen: %d", len(istekler))
 	}
-	if len(kalan) != 1 || kalan[0].QName != "yeni.example.com" {
-		t.Errorf("beklenmeyen kalan kayitlar: %+v", kalan)
+	if istekler[0].Stream != "dns_queries" {
+		t.Errorf("stream = %q", istekler[0].Stream)
+	}
+	// Sinir yaklasik simdi-30gun olmali (saat basina yuvarlanmis, bkz.
+	// SaatBasinaYuvarla).
+	beklenenSinir := time.Now().Add(-30 * 24 * time.Hour)
+	fark := time.UnixMicro(istekler[0].End).Sub(beklenenSinir)
+	if fark < -time.Hour || fark > time.Hour {
+		t.Errorf("silme siniri %v civarinda bekleniyordu, gelen %v (fark %v)",
+			beklenenSinir, time.UnixMicro(istekler[0].End), fark)
 	}
 }
 
-func TestCihazGecmisiniSil(t *testing.T) {
-	s := newTestStore(t)
+func TestEskiKayitlariSilSaklamaKapaliysaIstekAtmaz(t *testing.T) {
+	s, sunucu := newTestStoreObserve(t)
+	if _, err := s.EskiKayitlariSil(0); err != nil {
+		t.Fatalf("sakla=0 hata verdi: %v", err)
+	}
+	if len(sunucu.SilmeIstekleriKopyasi()) != 0 {
+		t.Error("sakla=0 iken istek atilmamali")
+	}
+}
+
+// Gorev 6b: "Beni sil" artik fiziksel silme degil GORUNURLUKTEN KALDIRMA.
+// dns_queries OpenObserve'de ve orada silme ERTELENMIS; kullanici bunu
+// bekleyemez. CihazGecmisiniSil cihazi gizleme listesine ekler, Query onu
+// ANINDA disliyor -- veri fiziksel olarak orada duruyor.
+func TestCihazGecmisiniSilGizlerSilmez(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
 	simdi := time.Now()
 	if _, err := s.WriteBatch([]Event{
 		{TS: simdi, ClientIP: "10.0.0.1", QName: "a.example.com", QType: "A", Rcode: "NOERROR"},
@@ -409,8 +420,8 @@ func TestCihazGecmisiniSil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CihazGecmisiniSil: %v", err)
 	}
-	if silinen != 2 {
-		t.Errorf("%d kayit silindi, 2 olmaliydi", silinen)
+	if silinen != 0 {
+		t.Errorf("silinen = %d, artik 0 donmeli (fiziksel silme yok)", silinen)
 	}
 
 	kalan, err := s.Query(QueryFilter{Limit: 10})
@@ -418,14 +429,22 @@ func TestCihazGecmisiniSil(t *testing.T) {
 		t.Fatalf("Query: %v", err)
 	}
 	if len(kalan) != 1 || kalan[0].ClientIP != "10.0.0.2" {
-		t.Errorf("yanlis kayitlar silinmis: %+v", kalan)
+		t.Errorf("gizlenen cihaz hala gorunuyor: %+v", kalan)
+	}
+
+	liste, err := s.GizlenenCihazlar()
+	if err != nil {
+		t.Fatalf("GizlenenCihazlar: %v", err)
+	}
+	if len(liste) != 1 || liste[0] != "10.0.0.1" {
+		t.Errorf("gizleme listesi yanlis: %v", liste)
 	}
 }
 
 // D3: LIKE kalibinda % ve _ kacislanmiyordu; kullanici "%" arayinca her
 // seyi buluyordu ve bastaki % indeksi kullanilamaz kiliyordu.
 func TestQNameAramasiJokerKarakterleriKacisliyor(t *testing.T) {
-	s := newTestStore(t)
+	s, _ := newTestStoreObserve(t)
 	simdi := time.Now()
 	if _, err := s.WriteBatch([]Event{
 		{TS: simdi, ClientIP: "10.0.0.1", QName: "normal.example.com", QType: "A", Rcode: "NOERROR"},
@@ -448,7 +467,7 @@ func TestQNameAramasiJokerKarakterleriKacisliyor(t *testing.T) {
 // gecmisini okuyabiliyordu. Bir gozetim sisteminde asil hassas yetki
 // okumadir. OnlyIPs, sunucu tarafinda zorlanan bir kapsam kisiti.
 func TestOnlyIPsKapsamKisiti(t *testing.T) {
-	s := newTestStore(t)
+	s, _ := newTestStoreObserve(t)
 	simdi := time.Now()
 	if _, err := s.WriteBatch([]Event{
 		{TS: simdi, ClientIP: "10.0.0.1", QName: "a.example.com", QType: "A", Rcode: "NOERROR"},
@@ -546,5 +565,110 @@ func TestReferenceStatikVeriDonerVeKopyadir(t *testing.T) {
 	s.Close()
 	if _, err := s.Reference(); err != nil {
 		t.Errorf("Reference() DB kapaliyken de calismali (statik veri), hata: %v", err)
+	}
+}
+
+// Gorev 6b adim 1: Event <-> OpenObserve kaydi donusumu.
+func TestEventOlarakVeGeriDonusum(t *testing.T) {
+	e := Event{
+		TS: time.Unix(1787213801, 0).UTC(), ClientIP: "10.0.0.1",
+		QName: "ornek.com", BaseDomain: "ornek.com", QType: "A",
+		Rcode: "NOERROR", Answers: []string{"1.2.3.4", "5.6.7.8"},
+		Decision: "allow", LatencyMS: 12.5,
+	}
+	m := eventKayda(e)
+	if m["_timestamp"] != e.TS.UnixMicro() {
+		t.Errorf("_timestamp = %v", m["_timestamp"])
+	}
+	if m["answers"] != "1.2.3.4,5.6.7.8" {
+		t.Errorf("answers = %v", m["answers"])
+	}
+
+	geri := kayitEvent(m)
+	if !geri.TS.Equal(e.TS) || geri.ClientIP != e.ClientIP {
+		t.Errorf("geri donusum bozuk: %+v", geri)
+	}
+	if len(geri.Answers) != 2 || geri.Answers[0] != "1.2.3.4" {
+		t.Errorf("answers geri donusumu: %+v", geri.Answers)
+	}
+	if geri.LatencyMS != 12.5 {
+		t.Errorf("latency = %v", geri.LatencyMS)
+	}
+}
+
+// WriteBatch basarisiz olursa kayitlar KUYRUGA yazilmali, kaybolmamali.
+func TestWriteBatchServisKapaliykenKuyrugaYazar(t *testing.T) {
+	dizin := t.TempDir()
+	// Ulasilamayan adres: baglanti reddi (kesin hata).
+	o := YeniObserveIstemci("http://127.0.0.1:1", "default", "u", "p")
+	kuyruk, _ := YeniKuyruk(filepath.Join(dizin, "spool"), 1<<20)
+	s := &Store{o2: o, kuyruk: kuyruk, stream: "dns_queries"}
+
+	yazilan, err := s.WriteBatch([]Event{
+		{TS: time.Now(), ClientIP: "10.0.0.1", QName: "a.com"},
+	})
+	if err == nil {
+		t.Error("servis kapaliyken hata bekleniyordu")
+	}
+	if yazilan != 0 {
+		t.Errorf("yazilan = %d", yazilan)
+	}
+
+	d, _ := kuyruk.Dosyalar()
+	if len(d) != 1 {
+		t.Fatalf("kayit kuyruga yazilmadi: %d dosya", len(d))
+	}
+}
+
+// Store.o2 hic baglanmadan (OpenObserveBagla cagrilmadan) log metotlari
+// cagrilirsa acik bir hata donmeli -- sessizce bos sonuc DONMEMELI, aksi
+// halde "baglanti yok" ile "veri yok" ayirt edilemez.
+func TestLogMetotlariO2YokIseHataDoner(t *testing.T) {
+	s := newTestStore(t) // OpenObserveBagla cagrilmadi
+
+	if _, err := s.WriteBatch([]Event{{TS: time.Now(), ClientIP: "10.0.0.1", QName: "a.com"}}); !errors.Is(err, ErrObserveYok) {
+		t.Errorf("WriteBatch: ErrObserveYok bekleniyordu, gelen: %v", err)
+	}
+	if _, err := s.Query(QueryFilter{}); !errors.Is(err, ErrObserveYok) {
+		t.Errorf("Query: ErrObserveYok bekleniyordu, gelen: %v", err)
+	}
+	if _, err := s.Stats(StatsFilter{}); !errors.Is(err, ErrObserveYok) {
+		t.Errorf("Stats: ErrObserveYok bekleniyordu, gelen: %v", err)
+	}
+	if _, err := s.Devices(DeviceFilter{}); !errors.Is(err, ErrObserveYok) {
+		t.Errorf("Devices: ErrObserveYok bekleniyordu, gelen: %v", err)
+	}
+	if _, err := s.EskiKayitlariSil(24 * time.Hour); !errors.Is(err, ErrObserveYok) {
+		t.Errorf("EskiKayitlariSil: ErrObserveYok bekleniyordu, gelen: %v", err)
+	}
+}
+
+// Devices MELEZ: sayim OpenObserve'den, isim SQLite'taki device_names'ten,
+// birlestirme Go'da. Isim dns_queries'e hic yazilmiyor (bkz. eventKayda).
+func TestDevicesIsimBirlestirir(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	simdi := time.Now()
+	if _, err := s.WriteBatch([]Event{
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "a.example.com", QType: "A", Rcode: "NOERROR"},
+		{TS: simdi, ClientIP: "10.0.0.1", QName: "b.example.com", QType: "A", Rcode: "NOERROR"},
+	}); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+	if err := s.SetDeviceName("10.0.0.1", "telefon"); err != nil {
+		t.Fatalf("SetDeviceName: %v", err)
+	}
+
+	devs, err := s.Devices(DeviceFilter{})
+	if err != nil {
+		t.Fatalf("Devices: %v", err)
+	}
+	if len(devs) != 1 {
+		t.Fatalf("%d cihaz dondu, 1 bekleniyordu", len(devs))
+	}
+	if devs[0].ClientName != "telefon" {
+		t.Errorf("isim birlestirilmemis: %+v", devs[0])
+	}
+	if devs[0].Queries != 2 {
+		t.Errorf("sayim = %d, 2 bekleniyordu", devs[0].Queries)
 	}
 }
