@@ -62,7 +62,6 @@ func TestSmokeIngestVeAra(t *testing.T) {
 	if sonuc.Hits[0]["client_ip"] != "10.0.0.1" {
 		t.Errorf("client_ip = %v", sonuc.Hits[0]["client_ip"])
 	}
-	fmt.Println("OK", sonuc.Hits)
 }
 
 func TestSmokeHistogram(t *testing.T) {

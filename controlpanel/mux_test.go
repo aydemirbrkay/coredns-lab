@@ -254,6 +254,23 @@ func TestDeleteDeviceQueriesGizlerVeDurustMesajVerir(t *testing.T) {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
+	// ONCE gorunur oldugunu kanitla: aksi halde asagidaki "artik gorunmuyor"
+	// kontrolu bir 500/503'un bos govdesiyle de gecerdi (Rows hep bos kalir)
+	// ve test hicbir sey kanitlamadan yesil doner.
+	recOnce := muxIstek(h, "GET", "/api/queries?client="+ip+"&range=1h", "", cerez, false)
+	if recOnce.Code != http.StatusOK {
+		t.Fatalf("gizlemeden once beklenen 200, gelen %d: %s", recOnce.Code, recOnce.Body)
+	}
+	var oncekiCevap struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(recOnce.Body.Bytes(), &oncekiCevap); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	if len(oncekiCevap.Rows) == 0 {
+		t.Fatal("gizlemeden once kayit gorunur olmaliydi, hic gelmedi")
+	}
+
 	rec := muxIstek(h, "DELETE", "/api/devices/"+ip+"/queries", "", cerez, true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("beklenen 200, gelen %d: %s", rec.Code, rec.Body)
@@ -270,6 +287,9 @@ func TestDeleteDeviceQueriesGizlerVeDurustMesajVerir(t *testing.T) {
 	}
 
 	rec2 := muxIstek(h, "GET", "/api/queries?client="+ip+"&range=1h", "", cerez, false)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("gizlemeden sonra beklenen 200, gelen %d: %s", rec2.Code, rec2.Body)
+	}
 	var qcevap struct {
 		Rows []map[string]any `json:"rows"`
 	}

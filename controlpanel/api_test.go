@@ -223,6 +223,69 @@ func TestStreamUcuYayinlananOlayiGonderir(t *testing.T) {
 	}
 }
 
+// Gorev 6b duzeltmesi: gizleme (Query/Stats/Devices'ta zorlanan) canli
+// akista da uygulanmali. Onceden handleStream yalnizca kapsamdaMi'ye
+// bakiyordu, gizleme listesine hic bakmiyordu -- bir cihaz gizlendikten
+// sonra acik bir SSE sekmesi o cihazin yeni sorgularini akitmaya devam
+// ediyordu.
+func TestStreamUcuGizlenenCihazinOlayiniAtlar(t *testing.T) {
+	gizliIP := "192.168.1.222"
+	acikIP := "192.168.1.223"
+	if err := state.Store().CihaziGizle(gizliIP); err != nil {
+		t.Fatalf("CihaziGizle: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := state.Store().GizlemeyiKaldir(gizliIP); err != nil {
+			t.Errorf("GizlemeyiKaldir (temizlik): %v", err)
+		}
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/stream", nil)
+	ctx, iptal := context.WithCancel(req.Context())
+	req = req.WithContext(ctx)
+
+	bitti := make(chan struct{})
+	go func() {
+		handleStream(rec, req)
+		close(bitti)
+	}()
+
+	var hazir bool
+	for i := 0; i < 50 && !hazir; i++ {
+		time.Sleep(10 * time.Millisecond)
+		if state.Bus().Subscribers() > 0 {
+			hazir = true
+		}
+	}
+	if !hazir {
+		iptal()
+		<-bitti
+		t.Fatal("abone kaydi olusmadi")
+	}
+
+	state.Bus().Publish(storage.Event{
+		TS: time.Now(), ClientIP: gizliIP, QName: "gizli-akis.example",
+		QType: "A", Rcode: "NOERROR", Decision: "allow",
+	})
+	state.Bus().Publish(storage.Event{
+		TS: time.Now(), ClientIP: acikIP, QName: "acik-akis.example",
+		QType: "A", Rcode: "NOERROR", Decision: "allow",
+	})
+
+	time.Sleep(150 * time.Millisecond)
+	iptal()
+	<-bitti
+
+	govde := rec.Body.String()
+	if strings.Contains(govde, "gizli-akis.example") {
+		t.Errorf("gizlenen cihazin olayi SSE'den GECTI: %q", govde)
+	}
+	if !strings.Contains(govde, "acik-akis.example") {
+		t.Errorf("gizlenmemis cihazin olayi SSE'den GECMEDI: %q", govde)
+	}
+}
+
 func TestEmptyReasonAyrimi(t *testing.T) {
 	// emptyReason artik bu ayrimin TEK kaynagi (bkz. api.go yorumu).
 	testler := []struct {

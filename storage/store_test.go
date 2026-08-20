@@ -597,6 +597,9 @@ func TestEventOlarakVeGeriDonusum(t *testing.T) {
 }
 
 // WriteBatch basarisiz olursa kayitlar KUYRUGA yazilmali, kaybolmamali.
+// Donen hata errors.Is(err, ErrKuyruklandi) ile ayirt edilebilmeli --
+// cagiran (querylog/sink.go) bunu "kayit kayboldu" DEGIL "ertelendi" olarak
+// saymali.
 func TestWriteBatchServisKapaliykenKuyrugaYazar(t *testing.T) {
 	dizin := t.TempDir()
 	// Ulasilamayan adres: baglanti reddi (kesin hata).
@@ -610,6 +613,9 @@ func TestWriteBatchServisKapaliykenKuyrugaYazar(t *testing.T) {
 	if err == nil {
 		t.Error("servis kapaliyken hata bekleniyordu")
 	}
+	if !errors.Is(err, ErrKuyruklandi) {
+		t.Errorf("ErrKuyruklandi bekleniyordu, gelen: %v", err)
+	}
 	if yazilan != 0 {
 		t.Errorf("yazilan = %d", yazilan)
 	}
@@ -617,6 +623,32 @@ func TestWriteBatchServisKapaliykenKuyrugaYazar(t *testing.T) {
 	d, _ := kuyruk.Dosyalar()
 	if len(d) != 1 {
 		t.Fatalf("kayit kuyruga yazilmadi: %d dosya", len(d))
+	}
+}
+
+// Onceden kuyruk nil'ken (hic kurulmamis) WriteBatch, hicbir yere
+// yazilmamis kayitlar icin de "kuyruga alindi" diyordu -- yaniltici. Kuyruk
+// gercekten yoksa mesaj bunu ACIKCA soylemeli ve ErrKuyruklandi ile
+// ISARETLENMEMELI (cagiran bunu "kayip degil" sanmamali).
+func TestWriteBatchKuyrukYokIseDurustHataVerir(t *testing.T) {
+	// Ulasilamayan adres, kuyruk YOK.
+	o := YeniObserveIstemci("http://127.0.0.1:1", "default", "u", "p")
+	s := &Store{o2: o, kuyruk: nil, stream: "dns_queries"}
+
+	yazilan, err := s.WriteBatch([]Event{
+		{TS: time.Now(), ClientIP: "10.0.0.1", QName: "a.com"},
+	})
+	if err == nil {
+		t.Fatal("servis kapali ve kuyruk yokken hata bekleniyordu")
+	}
+	if errors.Is(err, ErrKuyruklandi) {
+		t.Errorf("kuyruk yokken ErrKuyruklandi DONMEMELI (kayitlar gercekten kayboldu): %v", err)
+	}
+	if strings.Contains(err.Error(), "kuyruga alindi") {
+		t.Errorf("mesaj hala 'kuyruga alindi' diyor ama hicbir yere yazilmadi: %v", err)
+	}
+	if yazilan != 0 {
+		t.Errorf("yazilan = %d", yazilan)
 	}
 }
 
@@ -670,5 +702,55 @@ func TestDevicesIsimBirlestirir(t *testing.T) {
 	}
 	if devs[0].Queries != 2 {
 		t.Errorf("sayim = %d, 2 bekleniyordu", devs[0].Queries)
+	}
+}
+
+// Gorev 6b duzeltmesi: Query'nin gizlemeyi uyguladigi zaten test ediliyordu
+// (TestCihazGecmisiniSilGizlerSilmez) ama Stats ve Devices'inki DEGILDI --
+// store.go:605/465'teki "f.GizliIPs = gizli" satirlarindan biri
+// dusurulseydi hicbir test kirmazdi. Bu test tam olarak o senaryoyu kilitler.
+func TestGizlemeStatsVeDevicesDenDeDisliyor(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	now := time.Now()
+	if _, err := s.WriteBatch([]Event{
+		{TS: now.Add(-2 * time.Minute), ClientIP: "10.0.0.1", QName: "gizli-cihaz.example", Decision: "allow"},
+		{TS: now.Add(-1 * time.Minute), ClientIP: "10.0.0.2", QName: "acik-cihaz.example", Decision: "allow"},
+	}); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	if err := s.CihaziGizle("10.0.0.1"); err != nil {
+		t.Fatalf("CihaziGizle: %v", err)
+	}
+
+	st, err := s.Stats(StatsFilter{Since: now.Add(-time.Hour)})
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if st.Total != 1 {
+		t.Errorf("Total = %d, 1 bekleniyordu (gizli cihazin kaydi sayilmamali)", st.Total)
+	}
+	if st.Devices != 1 {
+		t.Errorf("Devices sayaci = %d, 1 bekleniyordu", st.Devices)
+	}
+	for _, d := range st.TopDomains {
+		if d.Domain == "gizli-cihaz.example" {
+			t.Errorf("gizli cihazin alan adi TopDomains'te gorunuyor: %+v", st.TopDomains)
+		}
+	}
+	var kovaToplami int64
+	for _, b := range st.Buckets {
+		kovaToplami += b.Count
+	}
+	if kovaToplami != 1 {
+		t.Errorf("kova toplami = %d, 1 bekleniyordu (gizli cihazin kaydi histogramda gorunmemeli)", kovaToplami)
+	}
+
+	devs, err := s.Devices(DeviceFilter{Since: now.Add(-time.Hour)})
+	if err != nil {
+		t.Fatalf("Devices: %v", err)
+	}
+	if len(devs) != 1 || devs[0].ClientIP != "10.0.0.2" {
+		t.Errorf("Devices listesi gizli cihazi dislamiyor: %+v", devs)
 	}
 }

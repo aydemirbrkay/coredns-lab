@@ -66,7 +66,13 @@ func Ready() bool {
 }
 
 // SinkSayaclariFn, kayit yazicisinin sayaclarini donen fonksiyon.
-type SinkSayaclariFn func() (yazilan, dusen, basarisiz uint64)
+//
+// kuyruklanan, basarisiz'dan AYRI: OpenObserve'e ulasilamayip diske
+// kuyuklanan kayitlar GERCEKTEN kaybolmadi, yalnizca ertelendi (bkz.
+// querylog/sink.go, storage.ErrKuyruklandi). Ikisini birlestirmek
+// /api/health'i kuyruk isini yaptigi anda yaniltici bicimde kirmizi
+// gosterirdi.
+type SinkSayaclariFn func() (yazilan, dusen, basarisiz, kuyruklanan uint64)
 
 var sinkSayaclari atomic.Pointer[SinkSayaclariFn]
 
@@ -76,11 +82,11 @@ var sinkSayaclari atomic.Pointer[SinkSayaclariFn]
 func SinkSayaclariAyarla(f SinkSayaclariFn) { sinkSayaclari.Store(&f) }
 
 // SinkSayaclari, kayit yazicisi baglanmadiysa sifir doner.
-func SinkSayaclari() (yazilan, dusen, basarisiz uint64) {
+func SinkSayaclari() (yazilan, dusen, basarisiz, kuyruklanan uint64) {
 	if f := sinkSayaclari.Load(); f != nil {
 		return (*f)()
 	}
-	return 0, 0, 0
+	return 0, 0, 0, 0
 }
 
 // KurulanDSN, veritabaninin GERCEKTEN hangi dosyayla acildigini doner.

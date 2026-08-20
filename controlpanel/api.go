@@ -345,6 +345,17 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer akisYeriBirak(kullanici.ID)
 
+	// Gizleme (Query/Stats/Devices'ta zorlanan liste) canli akista da
+	// uygulanmali: aksi halde yonetici bir cihazi gizledikten sonra acik bir
+	// SSE sekmesi o cihazin YENI sorgularini akitmaya devam eder -- "beni
+	// sil" talebi yalnizca gecmis icin gecerli olmus olur, gelecek icin degil.
+	gizli, err := state.Store().GizlenenCihazlar()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError,
+			fmt.Errorf("gizleme listesi okunamadi: %w", err))
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -363,6 +374,11 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	// yapilsa, hesap silinse veya parola degistirilse bile acik akis tum
 	// agin DNS sorgularini akitmaya devam ediyordu -- suresiz ve denetim
 	// kaydina hic iz birakmadan.
+	//
+	// Ayni tick gizleme listesini de tazeler: akis acikken yapilan bir
+	// gizleme islemi en gec bu 30 saniyede etkili olur -- oturum iptalinde
+	// zaten kabul edilen gecikmeyle ayni kisit, ikinci bir ticker acmaya
+	// gerek yok.
 	dogrula := time.NewTicker(30 * time.Second)
 	defer dogrula.Stop()
 
@@ -383,6 +399,12 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 			if !oturumHalaGecerli(r) {
 				return
 			}
+			// Hata olursa eski listeyle devam: akisi kesmek gizlemeyi
+			// tazeleyememekten daha kotu bir sonuc olurdu. Bir sonraki
+			// tick'te tekrar denenir.
+			if yeni, err := state.Store().GizlenenCihazlar(); err == nil {
+				gizli = yeni
+			}
 
 		case <-ping.C:
 			sonTarih()
@@ -396,8 +418,9 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			// Canli akis da kapsamli: aksi halde kullanici goremeyecegi
-			// cihazlarin sorgularini SSE uzerinden izleyebilirdi.
-			if !kapsamdaMi(kapsam, e.ClientIP) {
+			// cihazlarin sorgularini SSE uzerinden izleyebilirdi. Ayrica
+			// gizlenen cihazlar da suzuluyor (bkz. yukaridaki gizli listesi).
+			if !kapsamdaMi(kapsam, e.ClientIP) || ipListesinde(gizli, e.ClientIP) {
 				continue
 			}
 			b, err := json.Marshal(newRow(e))
@@ -459,17 +482,23 @@ func handleDeleteDeviceQueries(w http.ResponseWriter, r *http.Request) {
 // Onceden written/dropped/failed hicbir ucdan gorunmuyordu: kuyruk tasip
 // kayit dustugunde operatorun bunu gorebilecegi tek yer log satiriydi.
 // "buffer degerini artir" sinyali artik panelden okunabiliyor.
+//
+// "kuyruklanan" ile "basarisiz" AYRI alanlar: kuyruklanan, OpenObserve'e
+// ulasilamayip diske yazilan (GERCEKTEN kaybolmayan, sonra gonderilecek)
+// kayitlari sayar. Ikisi birlestirilseydi kuyruk gorevini tam olarak yaptigi
+// anda panel yaniltici bicimde "kayit kayboluyor" gosterirdi.
 func handleHealth(w http.ResponseWriter, r *http.Request) {
-	yazilan, dusen, basarisiz := state.SinkSayaclari()
+	yazilan, dusen, basarisiz, kuyruklanan := state.SinkSayaclari()
 	akisSayisi, akisHesap := AkisSayilari()
 
 	govde := map[string]any{
 		"veritabani_hazir": state.Ready(),
 		"dsn":              state.KurulanDSN(),
 		"kayit": map[string]uint64{
-			"yazilan":   yazilan,
-			"dusen":     dusen, // kuyruk dolu oldugu icin atilan
-			"basarisiz": basarisiz,
+			"yazilan":     yazilan,
+			"dusen":       dusen, // kuyruk dolu oldugu icin atilan
+			"basarisiz":   basarisiz,
+			"kuyruklanan": kuyruklanan, // openobserve'e ulasilamadi, diskte bekliyor -- kayip degil
 		},
 		"canli_akis": map[string]int{
 			"acik_baglanti": akisSayisi,
@@ -506,6 +535,18 @@ func kapsamdaMi(kapsam []string, ip string) bool {
 		return true
 	}
 	for _, k := range kapsam {
+		if k == ip {
+			return true
+		}
+	}
+	return false
+}
+
+// ipListesinde, adres verilen listede mi. kapsamdaMi'nin aksine bos liste
+// "her sey eslesir" DEMEZ -- gizleme listesi bos oldugunda hicbir cihaz
+// gizli olmamali, "kisit yok" anlamina gelmemeli.
+func ipListesinde(liste []string, ip string) bool {
+	for _, k := range liste {
 		if k == ip {
 			return true
 		}

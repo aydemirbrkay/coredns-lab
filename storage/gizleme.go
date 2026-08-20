@@ -17,6 +17,12 @@ import (
 
 // CihaziGizle, bir istemciyi TUM okuma sorgularindan (Query/Stats/Devices)
 // disari cikartir. Veri SILINMEZ.
+//
+// KISIT (bilerek boyle birakildi): gizleme KALICIDIR ve GELECEKTEKI kayitlari
+// da kapsar -- cihaz yeniden sorgu atsa bile Devices() listesinde GORUNMEZ,
+// yani yonetici onu gorup "goster"e basamaz. Geri almanin tek yolu
+// GizlemeyiKaldir'i cagirmak; o metot burada YAZILDI ama HTTP ucu HENUZ YOK
+// (bkz. controlpanel -- eklenmesi Gorev 8'in isi).
 func (s *Store) CihaziGizle(clientIP string) error {
 	clientIP = strings.TrimSpace(clientIP)
 	if clientIP == "" {

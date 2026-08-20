@@ -55,9 +55,56 @@ func TestSinkWritesToStore(t *testing.T) {
 		t.Errorf("%d kayit yazildi, 10 bekleniyordu", len(got))
 	}
 
-	written, dropped, failed := s.Stats()
-	if written != 10 || dropped != 0 || failed != 0 {
-		t.Errorf("sayaclar: written=%d dropped=%d failed=%d", written, dropped, failed)
+	written, dropped, failed, kuyruklanan := s.Stats()
+	if written != 10 || dropped != 0 || failed != 0 || kuyruklanan != 0 {
+		t.Errorf("sayaclar: written=%d dropped=%d failed=%d kuyruklanan=%d",
+			written, dropped, failed, kuyruklanan)
+	}
+}
+
+// Gorev 6b duzeltmesi: OpenObserve'e ulasilamayip kayitlar KUYRUGA
+// alindiginda (storage.ErrKuyruklandi) bu "failed" DEGIL "kuyruklanan"
+// sayilmali. Onceden ikisi ayni sayaca giriyordu ve panel/loglar kuyrugun
+// tam olarak isini yaptigi anda "kayit kayboldu" diyordu.
+func TestSinkKuyruklananFailedSayilmaz(t *testing.T) {
+	dizin := t.TempDir()
+	store, err := storage.Open(filepath.Join(dizin, "sink.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	// Ulasilamayan adres: baglanti reddi (kesin hata), sahte sunucu YOK.
+	istemci := storage.YeniObserveIstemci("http://127.0.0.1:1", "default", "u", "p")
+	kuyruk, err := storage.YeniKuyruk(filepath.Join(dizin, "spool"), 1<<20)
+	if err != nil {
+		t.Fatalf("YeniKuyruk: %v", err)
+	}
+	store.OpenObserveBagla(istemci, kuyruk, "dns_queries")
+
+	bus := state.NewEventBus()
+	s := NewSink(store, bus, 128, 4, 50*time.Millisecond)
+	s.Start()
+	s.Push(storage.Event{TS: time.Now(), ClientIP: "10.0.0.1", QName: "a.com"})
+	s.Close()
+
+	written, dropped, failed, kuyruklanan := s.Stats()
+	if failed != 0 {
+		t.Errorf("failed = %d, kuyruklanan kayit failed SAYILMAMALI", failed)
+	}
+	if kuyruklanan != 1 {
+		t.Errorf("kuyruklanan = %d, 1 bekleniyordu", kuyruklanan)
+	}
+	if written != 0 || dropped != 0 {
+		t.Errorf("written=%d dropped=%d, ikisi de 0 olmaliydi", written, dropped)
+	}
+
+	d, err := kuyruk.Dosyalar()
+	if err != nil {
+		t.Fatalf("Dosyalar: %v", err)
+	}
+	if len(d) != 1 {
+		t.Fatalf("kayit kuyruga yazilmadi: %d dosya", len(d))
 	}
 }
 
@@ -81,7 +128,7 @@ func TestPushNeverBlocksWhenFull(t *testing.T) {
 		t.Fatal("Push blokladi - DNS yolu kilitlenirdi")
 	}
 
-	if _, dropped, _ := s.Stats(); dropped != 96 {
+	if _, dropped, _, _ := s.Stats(); dropped != 96 {
 		t.Errorf("dropped = %d, 96 bekleniyordu (100 push - 4 kapasite)", dropped)
 	}
 }
@@ -164,7 +211,7 @@ func TestNilSinkGuvenli(t *testing.T) {
 	s.Start()
 	s.Push(storage.Event{QName: "ornek.com"})
 	s.Close()
-	if w, d, f := s.Stats(); w != 0 || d != 0 || f != 0 {
-		t.Errorf("nil sink sayaclari sifir olmaliydi: %d %d %d", w, d, f)
+	if w, d, f, k := s.Stats(); w != 0 || d != 0 || f != 0 || k != 0 {
+		t.Errorf("nil sink sayaclari sifir olmaliydi: %d %d %d %d", w, d, f, k)
 	}
 }

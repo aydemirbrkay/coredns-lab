@@ -1,6 +1,7 @@
 package querylog
 
 import (
+	"errors"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -23,10 +24,11 @@ type Sink struct {
 	batchSize int
 	flush     time.Duration
 
-	dropped  atomic.Uint64 // kuyruk dolu oldugu icin atilan
-	written  atomic.Uint64 // diske yazilan
-	failed   atomic.Uint64 // yazma hatasi yuzunden kaybolan
-	reported uint64        // en son loglanan dropped degeri
+	dropped     atomic.Uint64 // kuyruk dolu oldugu icin atilan
+	written     atomic.Uint64 // OpenObserve'e basariyla yazilan
+	failed      atomic.Uint64 // GERCEKTEN kaybolan (kuyruk yok ya da kuyruk da basarisiz)
+	kuyruklanan atomic.Uint64 // OpenObserve'e ulasilamadi ama diske kuyuklandi -- kayip DEGIL
+	reported    uint64        // en son loglanan dropped degeri
 
 	stop     chan struct{}
 	done     chan struct{}
@@ -83,11 +85,17 @@ func (s *Sink) Close() {
 //
 // nil alici guvenli: veritabani acilamadiysa sink hic olusturulmuyor
 // (bkz. setup.go) ama panel saglik ucundan yine sorulabilir.
-func (s *Sink) Stats() (written, dropped, failed uint64) {
+//
+// failed VE kuyruklanan AYRI: failed GERCEKTEN kaybolan kayitlari sayar,
+// kuyruklanan ise OpenObserve'e ulasilamadi ama diske yazildigi icin
+// gonderilmeyi bekleyen kayitlari. Ikisini birlestirmek "kuyruk zaten dolu
+// oldugu icin panel her zaman kirmizi" yanlis izlenimini verirdi -- oysa
+// kuyruklama TAM OLARAK kuyrugun var olma sebebi.
+func (s *Sink) Stats() (written, dropped, failed, kuyruklanan uint64) {
 	if s == nil {
-		return 0, 0, 0
+		return 0, 0, 0, 0
 	}
-	return s.written.Load(), s.dropped.Load(), s.failed.Load()
+	return s.written.Load(), s.dropped.Load(), s.failed.Load(), s.kuyruklanan.Load()
 }
 
 // guvenliCalistir, f'yi calistirir ve paniklerse sureci oldurmek yerine
@@ -161,8 +169,8 @@ func (s *Sink) dongu() {
 				}
 			}
 			s.writeBatch(batch)
-			w, d, f := s.Stats()
-			log.Infof("kapaniyor: %d kayit yazildi, %d dusuruldu, %d hatali", w, d, f)
+			w, d, f, k := s.Stats()
+			log.Infof("kapaniyor: %d kayit yazildi, %d dusuruldu, %d hatali, %d kuyruklandi", w, d, f, k)
 			return
 		}
 	}
@@ -177,15 +185,24 @@ func (s *Sink) writeBatch(batch []storage.Event) []storage.Event {
 		return batch[:0]
 	}
 
-	// WriteBatch toplu yazim dustugunde kayitlari tek tek deniyor ve
-	// GERCEKTEN yazilani donuyor; artik tek bozuk kayit yuzunden 256'sini
-	// birden kayip saymiyoruz.
+	// WriteBatch OpenObserve'e ulasamazsa kayitlari DISKE KUYRUKLAR ve
+	// errors.Is(err, storage.ErrKuyruklandi) ile isaretli bir hata doner --
+	// bu GERCEK kayip DEGIL, ertelenmis gonderim. Ikisini ayirmazsak (eskiden
+	// oldugu gibi tek "failed" sayaciyla) kuyruk TAM OLARAK isini yaptigi
+	// anda panel ve loglar surekli "kayit kayboldu" derdi.
 	yazilan, err := s.store.WriteBatch(batch)
 	s.written.Add(uint64(yazilan))
 	if err != nil {
-		s.failed.Add(uint64(len(batch) - yazilan))
-		log.Errorf("yazma hatasi (%d/%d kayit kayboldu): %v",
-			len(batch)-yazilan, len(batch), err)
+		kayip := uint64(len(batch) - yazilan)
+		if errors.Is(err, storage.ErrKuyruklandi) {
+			s.kuyruklanan.Add(kayip)
+			log.Warningf("openobserve'e ulasilamadi, %d/%d kayit diske kuyuklandi (kayip degil, sonra gonderilecek): %v",
+				kayip, len(batch), err)
+		} else {
+			s.failed.Add(kayip)
+			log.Errorf("yazma hatasi (%d/%d kayit kayboldu): %v",
+				kayip, len(batch), err)
+		}
 	}
 	return batch[:0]
 }

@@ -48,6 +48,16 @@ const tsLayout = "2006-01-02 15:04:05.000"
 // yakalayip 503 donduruyor.
 var ErrObserveYok = errors.New("openobserve baglantisi kurulmadi")
 
+// ErrKuyruklandi, WriteBatch OpenObserve'e ulasamayip kayitlari diske
+// kuyrukladiginda donen sentinel hata (errors.Is ile yakalanir).
+//
+// Bu, "kayit KAYBOLDU" ile "kayit KUYRUKLANDI, diskte ve gonderilecek"
+// ayrimini cagirana tasimak icin var. Onceden ikisi de duz bir hatayla
+// donuyordu ve querylog/sink.go bunu "kayit kayboldu" olarak sayip
+// /api/health'te yaniltici bicimde raporluyordu -- oysa kuyrugun VAR OLMA
+// sebebi tam olarak bu senaryo.
+var ErrKuyruklandi = errors.New("kuyruga alindi")
+
 // Event, tek bir DNS sorgusunun kaydi. JSON etiketleri M3'teki SSE akisi ve
 // REST uclari icin.
 type Event struct {
@@ -250,10 +260,17 @@ func Open(dsn string) (*Store, error) {
 
 // OpenObserveBagla, log kayitlari icin OpenObserve baglantisini kurar.
 //
-// Neden Open'in imzasina eklenmedi: Open uc ayri paket tarafindan cagriliyor
-// (internal/state, querylog/setup, controlpanel/setup); imza degisirse
-// degisiklik ucune de yayilir. Bu ayrim ayrica testlerin SQLite kismini
-// OpenObserve olmadan da acabilmesini sagliyor (ornegin Reference() testleri).
+// Neden Open'in imzasina eklenmedi: Open iki ayri paket tarafindan cagriliyor
+// (internal/state/state.go, tools/dbcheck/main.go); imza degisirse degisiklik
+// ucune de yayilir. Bu ayrim ayrica testlerin SQLite kismini OpenObserve
+// olmadan da acabilmesini sagliyor (ornegin Reference() testleri).
+//
+// ES ZAMANLILIK: bu metot o2/kuyruk/stream alanlarini KILITSIZ yazar,
+// okuyan metotlar (WriteBatch/Query/Stats/Devices/EskiKayitlariSil) da
+// kilitsiz okur. Bu yuzden YALNIZCA kurulum sirasinda, sunucu ve sink
+// baslamadan once, TEK KEZ cagrilmalidir. Bugun bu kosul saglaniyor; ileride
+// bu metot sunucu/sink calismaya basladiktan SONRA cagrilirsa gercek bir veri
+// yarisi olusur.
 func (s *Store) OpenObserveBagla(o2 *ObserveIstemci, kuyruk *Kuyruk, stream string) {
 	s.o2 = o2
 	s.kuyruk = kuyruk
@@ -368,7 +385,13 @@ func sayi(v any) float64 {
 // WriteBatch, kayitlari OpenObserve'e yazar.
 //
 // Basarisizlikta kayitlar KUYRUGA aliniyor: OpenObserve kapali olabilir ve
-// o suredeki kayitlarin kaybolmasi kabul edilemez.
+// o suredeki kayitlarin kaybolmasi kabul edilemez. Uc farkli sonuc mumkun,
+// cagiran (querylog/sink.go) bunlari ERRORS.IS ILE AYIRT ETMELI:
+//   - err == nil: hepsi OpenObserve'e ulasti.
+//   - errors.Is(err, ErrKuyruklandi): OpenObserve'e ulasilamadi AMA kayitlar
+//     diske yazildi, kaybolmadi -- "basarisiz" DEGIL "ertelendi".
+//   - baska bir hata: kayitlar GERCEKTEN kayboldu (kuyruk yok ya da kuyruk
+//     yazmasi da basarisiz oldu).
 func (s *Store) WriteBatch(events []Event) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
@@ -383,12 +406,16 @@ func (s *Store) WriteBatch(events []Event) (int, error) {
 	}
 
 	if err := s.o2.Ingest(s.stream, kayitlar); err != nil {
-		if s.kuyruk != nil {
-			if kerr := s.kuyruk.Yaz(s.stream, kayitlar, 0); kerr != nil {
-				return 0, fmt.Errorf("gonderilemedi (%v) ve kuyruga da yazilamadi: %w", err, kerr)
-			}
+		if s.kuyruk == nil {
+			// Kuyruk hic kurulmamis (ornegin OpenObserveBagla kuyruksuz
+			// cagrildi): kayitlarin gidecegi hicbir yer yok, GERCEKTEN
+			// kayboldular. "kuyruga alindi" demek burada YALAN olurdu.
+			return 0, fmt.Errorf("gonderilemedi ve kuyruk yok: %w", err)
 		}
-		return 0, fmt.Errorf("kuyruga alindi: %w", err)
+		if kerr := s.kuyruk.Yaz(s.stream, kayitlar, 0); kerr != nil {
+			return 0, fmt.Errorf("gonderilemedi (%v) ve kuyruga da yazilamadi: %w", err, kerr)
+		}
+		return 0, fmt.Errorf("%w: %v", ErrKuyruklandi, err)
 	}
 	return len(events), nil
 }
@@ -763,6 +790,13 @@ func (s *Store) EskiKayitlariSil(sakla time.Duration) (int64, error) {
 //
 // Donen deger artik silinen kayit sayisi DEGIL -- her zaman 0. Cagiran
 // (controlpanel/api.go) bunu kullaniciya "silindi" olarak SUNMAMALI.
+//
+// KISIT (bilerek boyle birakildi -- bkz. CihaziGizle): bu gizleme KALICIDIR.
+// Cihaz yalnizca GECMIS kayitlardan degil, Devices() listesinden de
+// dusuyor -- yani yeni bir sorgu gelse bile gizli cihaz panelde GORUNMEZ.
+// Geri almak GizlemeyiKaldir'i cagirmayi gerektirir; o metot YAZILDI ama
+// HTTP ucu HENUZ YOK -- eklenmesi Gorev 8'in isi. Bu gorev (6b) bilerek yalnizca
+// yorum ekliyor, uc eklemiyor.
 func (s *Store) CihazGecmisiniSil(clientIP string) (int64, error) {
 	if strings.TrimSpace(clientIP) == "" {
 		return 0, errors.New("istemci adresi bos olamaz")
