@@ -2,7 +2,8 @@
 //
 // Neden elle kacis: _search ucu parametreli sorgu KABUL ETMIYOR, yalnizca
 // duz SQL metni aliyor. Bu yuzden her kullanici girdisi sqlMetin'den
-// gecmek ZORUNDA -- atlanan tek yer enjeksiyon acigidir.
+// gecmek ZORUNDA -- atlanan tek yer enjeksiyon acigidir. SQL parcalari
+// (histogram()'un araligi gibi) beyaz listeden alinir.
 package storage
 
 import (
@@ -27,7 +28,7 @@ func sqlListe(v []string) string {
 }
 
 // kosullar, ortak WHERE parcalarini uretir.
-func kosullar(clientIP, decision, qnameLike string, only, gizli []string) []string {
+func kosullar(clientIP, decision, qnameLike string, only, gizli, exclude []string) []string {
 	var w []string
 	if clientIP != "" {
 		w = append(w, "client_ip = "+sqlMetin(clientIP))
@@ -36,7 +37,9 @@ func kosullar(clientIP, decision, qnameLike string, only, gizli []string) []stri
 		w = append(w, "decision = "+sqlMetin(decision))
 	}
 	if qnameLike != "" {
-		w = append(w, "qname LIKE "+sqlMetin("%"+qnameLike+"%"))
+		// likeKacis, LIKE kalibinda joker anlami tasiyan karakterleri kacislar.
+		// Bu sayede kullanici "50%" aramasi tam metni bulur, her kaydi degil.
+		w = append(w, "qname LIKE "+sqlMetin("%"+likeKacis(qnameLike)+"%")+" ESCAPE '\\'")
 	}
 	// Kapsam ve gizleme SUNUCU tarafinda ekleniyor; istemciden gelen
 	// parametre bunlari deldiremez.
@@ -45,6 +48,9 @@ func kosullar(clientIP, decision, qnameLike string, only, gizli []string) []stri
 	}
 	if len(gizli) > 0 {
 		w = append(w, "client_ip NOT IN "+sqlListe(gizli))
+	}
+	if len(exclude) > 0 {
+		w = append(w, "client_ip NOT IN "+sqlListe(exclude))
 	}
 	return w
 }
@@ -60,7 +66,7 @@ func whereEkle(q string, w []string) string {
 func kayitSorgusu(f QueryFilter) string {
 	q := `SELECT _timestamp, client_ip, qname, base_domain, qtype, rcode, ` +
 		`answers, decision, rule_id, latency_ms FROM "dns_queries"`
-	q = whereEkle(q, kosullar(f.ClientIP, f.Decision, f.QNameLike, f.OnlyIPs, f.GizliIPs))
+	q = whereEkle(q, kosullar(f.ClientIP, f.Decision, f.QNameLike, f.OnlyIPs, f.GizliIPs, nil))
 	return q + " ORDER BY _timestamp DESC"
 }
 
@@ -71,42 +77,32 @@ func kayitSorgusu(f QueryFilter) string {
 func cihazSorgusu(f DeviceFilter) string {
 	q := `SELECT client_ip, count(*) AS adet, max(_timestamp) AS son ` +
 		`FROM "dns_queries"`
-	var w []string
-	if len(f.OnlyIPs) > 0 {
-		w = append(w, "client_ip IN "+sqlListe(f.OnlyIPs))
-	}
-	if len(f.GizliIPs) > 0 {
-		w = append(w, "client_ip NOT IN "+sqlListe(f.GizliIPs))
-	}
-	if len(f.ExcludeIPs) > 0 {
-		w = append(w, "client_ip NOT IN "+sqlListe(f.ExcludeIPs))
-	}
-	q = whereEkle(q, w)
+	q = whereEkle(q, kosullar("", "", "", f.OnlyIPs, f.GizliIPs, f.ExcludeIPs))
 	return q + " GROUP BY client_ip ORDER BY adet DESC"
 }
 
 // kovaSorgusu, zaman ekseni icin histogram sorgusu.
 //
-// Kova etiketi METIN donuyor ("2026-08-20T08:15:00", saat dilimi yok) --
-// adim 0 olcumu. Cagiran UTC kabul edip yerele cevirecek.
+// Kova etiketi SQL parcasi, deger degil: histogram()'un araligi saat dilimi
+// kodu ("5m" gibi). Beyaz liste ile sinirlanir; panel 5m, 15m, 1h, 6h
+// kullanir. Kova etiketi METIN donuyor ("2026-08-20T08:15:00", saat dilimi
+// yok) -- adim 0 olcumu. Cagiran UTC kabul edip yerele cevirecek.
 func kovaSorgusu(f StatsFilter, kova string) string {
+	// Beyaz liste: panelin guncel pencere genlikleri.
+	beyazliste := map[string]bool{
+		"5m":  true,
+		"15m": true,
+		"1h":  true,
+		"6h":  true,
+	}
+	if !beyazliste[kova] {
+		// Bilinmeyen araligi sessiz kalmayip 1h varsayilan sec.
+		kova = "1h"
+	}
 	q := fmt.Sprintf(
 		`SELECT histogram(_timestamp, '%s') AS kova, count(*) AS adet FROM "dns_queries"`,
 		kova)
-	var w []string
-	if f.ClientIP != "" {
-		w = append(w, "client_ip = "+sqlMetin(f.ClientIP))
-	}
-	if len(f.OnlyIPs) > 0 {
-		w = append(w, "client_ip IN "+sqlListe(f.OnlyIPs))
-	}
-	if len(f.GizliIPs) > 0 {
-		w = append(w, "client_ip NOT IN "+sqlListe(f.GizliIPs))
-	}
-	if len(f.ExcludeIPs) > 0 {
-		w = append(w, "client_ip NOT IN "+sqlListe(f.ExcludeIPs))
-	}
-	q = whereEkle(q, w)
+	q = whereEkle(q, kosullar(f.ClientIP, "", "", f.OnlyIPs, f.GizliIPs, f.ExcludeIPs))
 	return q + " GROUP BY kova ORDER BY kova"
 }
 
