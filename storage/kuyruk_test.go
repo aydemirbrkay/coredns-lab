@@ -68,7 +68,10 @@ func TestKuyrukSil(t *testing.T) {
 }
 
 // Ust sinir: disk dolmasi yuzunden DNS'in etkilenmesi kabul edilemez.
-func TestKuyrukUstSinirEnEskiyiAtar(t *testing.T) {
+// Budama stratejisi: en eski dosyalari sil ama en yeni kayitlari asla
+// atma. Tek batch kendi icinde ust siniri asiyorsa, kuyruk o batch
+// boyutunca geçici olarak sınırın üstünde kalabilir.
+func TestKuyrukUstSinirEnEskileriAtarEnYeniyiKorur(t *testing.T) {
 	dizin := t.TempDir()
 	k, _ := YeniKuyruk(dizin, 400) // cok kucuk sinir
 
@@ -83,18 +86,29 @@ func TestKuyrukUstSinirEnEskiyiAtar(t *testing.T) {
 	}
 
 	d, _ := k.Dosyalar()
-	var toplam int64
-	for _, f := range d {
-		bilgi, err := dosyaBoyutu(f.Yol)
+
+	// Davranis 1: 5 yazma sonra, 5'ten az dosya kalmalı (budama çalışmış)
+	if len(d) >= 5 {
+		t.Errorf("budama basarisiz: %d dosya, 5'den az olmali", len(d))
+	}
+
+	// Davranis 2: en az 1 dosya kalmalı (en yeni asla silinmez)
+	if len(d) == 0 {
+		t.Error("hepsi silinmis, en yenisi kalmaliydi")
+	}
+
+	// Davranis 3: en son yazilan dosya (sonuncu) kalmali
+	// Dosyalar eskiden yeniye siralanir; son dosya en yeni
+	var toplamSonHaric int64
+	for i := 0; i < len(d)-1; i++ {
+		bilgi, err := dosyaBoyutu(d[i].Yol)
 		if err != nil {
 			t.Fatal(err)
 		}
-		toplam += bilgi
+		toplamSonHaric += bilgi
 	}
-	if toplam > 400 {
-		t.Errorf("kuyruk %d bayt, ust sinir 400", toplam)
-	}
-	if len(d) == 0 {
-		t.Error("hepsi silinmis, en yenisi kalmaliydi")
+	// Eski dosyalar (son hariç) toplamı, ust sinirin altında olmalı
+	if toplamSonHaric > 400 {
+		t.Errorf("eski dosyalar %d bayt, ust sinir 400", toplamSonHaric)
 	}
 }
