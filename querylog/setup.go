@@ -102,9 +102,24 @@ func setup(c *caddy.Controller) error {
 		return nil
 	})
 
+	// Kuyruk tahliye dongusu: OpenObserve'e ulasilamayip diske kuyuklanan
+	// kayitlari (bkz. storage.ErrKuyruklandi) servis donunce gonderir.
+	// state.Ready() olsa da olmasa da guvenli baslatiliyor: Store.TahliyeTuru
+	// o2/kuyruk kurulmadiysa (OpenObserveBagla hic cagrilmadiysa) sessizce
+	// hicbir sey yapmaz -- bkz. storage/kuyruk.go.
+	tahliyeDur := make(chan struct{})
+	c.OnStartup(func() error {
+		if !state.Ready() {
+			return nil
+		}
+		go tahliyeDongusu(tahliyeDur)
+		return nil
+	})
+
 	c.OnShutdown(func() error {
 		sink.Close()
 		close(temizlikDur)
+		close(tahliyeDur)
 		return nil
 	})
 
@@ -166,6 +181,91 @@ func temizle(sakla time.Duration) {
 			log.Infof("saklama temizligi: %s'ten eski %d kayit silindi", sakla, n)
 		}
 	})
+}
+
+// tahliyeBaslangicAralik/tahliyeAzamiAralik, kuyruk tahliye dongusunun
+// ustel geri cekilme sinirlari.
+//
+// OpenObserve kapaliyken siki bir dongude yoklamak (ornegin her saniye)
+// hem gereksiz CPU/disk IO hem de log gurultusu uretir -- servis genelde
+// saniyeler icinde donmez (kapsayici/Docker Desktop/WSL2 zinciri, bkz.
+// storage/kuyruk.go paket yorumu). 30sn baslangic makul bir ilk deneme
+// sikligi; 10dk azami, servis uzun sure kapaliyken CPU/log israfini
+// sinirlar. Bir tur dosya gonderirse aralik hemen 30sn'ye doner --
+// servis donduyse hizli tahliye onemli.
+const (
+	tahliyeBaslangicAralik = 30 * time.Second
+	tahliyeAzamiAralik     = 10 * time.Minute
+)
+
+// tahliyeDongusu, kuyruktaki dosyalari periyodik olarak tahliye etmeyi
+// dener. temizlikDongusu ile AYNI DESENI izler (timer + dur kanali) ama
+// farkli olarak ustel geri cekilme kullanir: sabit bir aralikta OpenObserve
+// kapaliyken bosuna yoklama TEK BASINA gereksiz olmakla kalmaz, dongu
+// gunluk temizlikten farkli olarak "servis geri donunce hizli tepki ver"
+// gereksinimi tasir.
+//
+// temizlikDongusu'nun aksine ilk turu ANINDA (1 dakika bekleme olmadan)
+// baslatmiyoruz -- ayni gerekce: baslangic aralik degeri zaten kisa (30sn).
+func tahliyeDongusu(dur <-chan struct{}) {
+	aralik := tahliyeBaslangicAralik
+	t := time.NewTimer(aralik)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-t.C:
+		case <-dur:
+			return
+		}
+
+		gonderilen := tahliyeTur()
+		aralik = tahliyeSonrakiAralik(aralik, gonderilen)
+		t.Reset(aralik)
+	}
+}
+
+// tahliyeSonrakiAralik, bir sonraki tahliye turu icin bekleme suresini
+// hesaplar. Ayri, saf bir fonksiyon: tahliyeDongusu'nun zamanlayici/kanal
+// mekanigini test etmeden geri cekilme mantigini dogrulayabilelim diye.
+func tahliyeSonrakiAralik(mevcut time.Duration, gonderilen int) time.Duration {
+	if gonderilen > 0 {
+		// Servis donmus: hizlan.
+		return tahliyeBaslangicAralik
+	}
+	sonraki := mevcut * 2
+	if sonraki > tahliyeAzamiAralik {
+		sonraki = tahliyeAzamiAralik
+	}
+	return sonraki
+}
+
+// tahliyeTur, kuyrugu bir kez tahliye eder ve gonderilen dosya sayisini
+// doner (tahliyeDongusu'nun geri cekilme kararini bu sayiya gore vermesi
+// icin). Panik burada da sureci oldururdu (ayri goroutine).
+func tahliyeTur() int {
+	var gonderilen int
+	guvenliCalistir("kuyruk tahliyesi", func() {
+		store := state.Store()
+		if store == nil {
+			return
+		}
+		g, d, err := store.TahliyeTuru()
+		gonderilen = g
+		if err != nil {
+			log.Errorf("kuyruk tahliyesi: %v", err)
+			return
+		}
+		if d > 0 {
+			// Gurultulu logluyoruz: bu GERCEK veri kaybi -- 3 kez
+			// belirsiz hataya ugramis bir dosya dusuruldu.
+			log.Errorf("kuyruk tahliyesi: %d dosya 3 basarisiz denemeden sonra DUSURULDU (veri kaybi)", d)
+		}
+		if g > 0 {
+			log.Infof("kuyruk tahliyesi: %d dosya OpenObserve'e gonderildi", g)
+		}
+	})
+	return gonderilen
 }
 
 // parse, su bicimleri kabul eder:

@@ -107,8 +107,16 @@ func (o *ObserveIstemci) istek(yontem, url string, govde []byte, zamanAsimi time
 		r.Header.Set("Content-Type", "application/json")
 	}
 
+	// zamanAsimi, ucun turune gore sabit bir varsayilan (ingest/sorgu/silme).
+	// o.istemci.Timeout SIFIR DEGILSE (yalnizca testler bunu yapar, bkz.
+	// storage/kuyruk_test.go) onu ONCELIKLI tutuyoruz: uretimde
+	// YeniObserveIstemci Timeout'u hic ayarlamadigi icin bu dal hicbir
+	// zaman calismaz, davranis degismez. Testler zaman asimini
+	// gerceklestirmek icin 15 saniye beklemek zorunda kalmasin diye var.
 	istemci := *o.istemci
-	istemci.Timeout = zamanAsimi
+	if istemci.Timeout == 0 {
+		istemci.Timeout = zamanAsimi
+	}
 
 	yanit, err := istemci.Do(r)
 	if err != nil {

@@ -9,8 +9,11 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -175,6 +178,91 @@ func (k *Kuyruk) Sil(yol string) error {
 		return fmt.Errorf("kuyruk dosyasi silinemedi: %w", err)
 	}
 	return nil
+}
+
+// belirsizUstSinir, zaman asimina ugrayan bir batch'in kac kez yeniden
+// denenecegi.
+//
+// Zaman asimi "yazilmadi" demek DEGIL, "cevabi gormedim" demek. Kayit
+// sunucuya ulasmis olabilir; yeniden gondermek kopya uretir ve panelin
+// sayimlarini sisirir. Uc kez zaman asimina ugramis bir batch buyuk
+// olasilikla zaten uc kez yazilmistir -- dorduncuyu eklemek veriyi
+// kurtarmaz, yalnizca bozar. Kabul edilen odunlesim: kayip yerine kopya,
+// ama sinirsiz kopya degil.
+const belirsizUstSinir = 3
+
+// belirsizMi, hatanin "teslim edildi mi" sorusunu belirsiz birakip
+// birakmadigini soyler. true ise (zaman asimi, akis ortasinda kopan
+// baglanti) kayit sunucuya ulasmis olabilir. false ise (baglanti reddi,
+// kimlik hatasi, 4xx/5xx) kayit KESINLIKLE ulasmamistir; kopya riski
+// olmadigi icin sinirsiz yeniden denenir.
+func belirsizMi(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// TahliyeTuru, kuyruktaki dosyalari BIR KEZ gonderilmeyi dener; dongu,
+// geri cekilme ve loglama cagiranin (querylog) isi.
+//
+// Dosyalar en eskiden baslanarak sirayla denenir:
+//   - basarili -> dosya silinir, gonderilen++
+//   - KESIN hata (baglanti reddi, kimlik hatasi, 4xx/5xx) -> dosyaya
+//     dokunulmaz (sinirsiz yeniden denenecek) ve tur hemen bitirilir --
+//     servis erisilemezse kalan dosyalari denemenin anlami yok
+//   - BELIRSIZ hata (zaman asimi) -> deneme sayaci artirilarak yeniden
+//     yazilir, eskisi silinir; sayac belirsizUstSinir'e ulasirsa dosya
+//     yeniden yazilmadan dusurulur (dusurulen++)
+//
+// s.kuyruk ya da s.o2 nil ise (OpenObserveBagla hic cagrilmamis) sessizce
+// (0, 0, nil) doner -- bu bir hata degil, henuz kurulmamis bir durum.
+func (s *Store) TahliyeTuru() (gonderilen, dusurulen int, err error) {
+	if s.kuyruk == nil || s.o2 == nil {
+		return 0, 0, nil
+	}
+
+	dosyalar, err := s.kuyruk.Dosyalar()
+	if err != nil {
+		return 0, 0, fmt.Errorf("kuyruk listelenemedi: %w", err)
+	}
+
+	for _, d := range dosyalar {
+		kayitlar, rerr := KuyruktanOku(d.Yol)
+		if rerr != nil {
+			// Dosya arada silinmis olabilir (es zamanli buda() ya da baska
+			// bir tahliye turu) -- fatal sayilmaz, sonraki dosyaya gecilir.
+			continue
+		}
+
+		if ierr := s.o2.Ingest(d.Stream, kayitlar); ierr != nil {
+			if !belirsizMi(ierr) {
+				// KESIN hata: servis erisilemez durumda, kalan dosyalari
+				// denemenin anlami yok. Dosyaya dokunmadan turu bitir.
+				break
+			}
+
+			deneme := d.BelirsizDeneme + 1
+			if deneme >= belirsizUstSinir {
+				_ = s.kuyruk.Sil(d.Yol)
+				dusurulen++
+				continue
+			}
+			if werr := s.kuyruk.Yaz(d.Stream, kayitlar, deneme); werr == nil {
+				_ = s.kuyruk.Sil(d.Yol)
+			}
+			// Yaz basarisiz olduysa eski dosya oldugu gibi kalir; bir
+			// sonraki turda ayni deneme sayisiyla yeniden denenir.
+			continue
+		}
+
+		if s.kuyruk.Sil(d.Yol) == nil {
+			gonderilen++
+		}
+	}
+
+	return gonderilen, dusurulen, nil
 }
 
 // KuyruktanOku, bir kuyruk dosyasindaki kayitlari doner.
