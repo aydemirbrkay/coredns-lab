@@ -15,3 +15,6 @@ coredns.exe
 # Paket yakalama
 *.pcap
 *.pcapng
+
+# SDD calisma alani (defter, brief, rapor) -- git disi
+.superpowers/
