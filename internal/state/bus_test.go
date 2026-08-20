@@ -54,7 +54,7 @@ func TestPublishNeverBlocks(t *testing.T) {
 		t.Error("kanal tasmasina ragmen dropped sayaci artmadi")
 	}
 	if len(ch) != subBuffer {
-		t.Errorf("kanal doluluğu %d, %d bekleniyordu", len(ch), subBuffer)
+		t.Errorf("kanal dolulugu %d, %d bekleniyordu", len(ch), subBuffer)
 	}
 }
 

@@ -64,8 +64,8 @@ func TestKovaSorgusuHistogramKullanir(t *testing.T) {
 	}
 }
 
-// LIKE joker karakterleri (% ve _) kaçışlanmalı; aksi takdirde
-// kullanıcı "50%" ararsa her kaydı bulur.
+// LIKE joker karakterleri (% ve _) kacislanmali; aksi takdirde
+// kullanici "50%" ararsa her kaydi bulur.
 func TestQNameAramasiJokerKarakterleriKacislanir(t *testing.T) {
 	f := QueryFilter{
 		QNameLike: "%test_",
@@ -73,17 +73,17 @@ func TestQNameAramasiJokerKarakterleriKacislanir(t *testing.T) {
 	}
 	q := kayitSorgusu(f)
 
-	// Kaçış sonrası, % ve _ literal karakterler olmalı (tek tırnaklı).
-	// sqlMetin() etrafında tırnak koyar, likeKacis() içindeki % ve _ kaçışlar.
+	// Kacis sonrasi, % ve _ literal karakterler olmali (tek tirnakli).
+	// sqlMetin() etrafinda tirnak koyar, likeKacis() icindeki % ve _ kacislar.
 	if !strings.Contains(q, `'%\%test\_%'`) {
-		t.Errorf("joker karakterleri kaçışlanmamış:\n%s", q)
+		t.Errorf("joker karakterleri kacislanmamis:\n%s", q)
 	}
 	if !strings.Contains(q, "ESCAPE '\\'") {
-		t.Errorf("ESCAPE cümlesi yok:\n%s", q)
+		t.Errorf("ESCAPE cumlesi yok:\n%s", q)
 	}
 }
 
-// cihazSorgusu üç IP filtresini de doğru eklemelidir.
+// cihazSorgusu uc IP filtresini de dogru eklemelidir.
 func TestCihazSorgusuKapsamVeGizlemeEkler(t *testing.T) {
 	f := DeviceFilter{
 		OnlyIPs:    []string{"10.0.0.1", "10.0.0.2"},
@@ -104,17 +104,17 @@ func TestCihazSorgusuKapsamVeGizlemeEkler(t *testing.T) {
 	}
 }
 
-// kovaSorgusu bilinmeyen aralıkta varsayılan (1h) seçmelidir.
+// kovaSorgusu bilinmeyen aralikta varsayilan (1h) secmelidir.
 func TestKovaSorgusuBeyazlisteKontrol(t *testing.T) {
-	// Geçerli aralık
+	// Gecerli aralik
 	q1 := kovaSorgusu(StatsFilter{Since: time.Unix(1000, 0)}, "5m")
 	if !strings.Contains(q1, "histogram(_timestamp, '5m')") {
-		t.Errorf("geçerli aralık kabul edilmedi: %s", q1)
+		t.Errorf("gecerli aralik kabul edilmedi: %s", q1)
 	}
 
-	// Bilinmeyen aralık → 1h varsayılan
+	// Bilinmeyen aralik -> 1h varsayilan
 	q2 := kovaSorgusu(StatsFilter{Since: time.Unix(1000, 0)}, "invalid")
 	if !strings.Contains(q2, "histogram(_timestamp, '1h')") {
-		t.Errorf("bilinmeyen aralık 1h varsayılan olmalıydı: %s", q2)
+		t.Errorf("bilinmeyen aralik 1h varsayilan olmaliydi: %s", q2)
 	}
 }

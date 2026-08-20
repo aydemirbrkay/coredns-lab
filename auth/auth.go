@@ -811,7 +811,7 @@ func argonCik() {
 	<-argonSemafor
 }
 
-// ArgonZirve, sureç boyunca gorulen en yuksek es zamanli Argon2 sayisi.
+// ArgonZirve, surec boyunca gorulen en yuksek es zamanli Argon2 sayisi.
 // Panelde saglik gostergesi olarak kullanilabilir.
 func ArgonZirve() int { return int(argonZirve.Load()) }
 
@@ -880,7 +880,7 @@ func ParolaDogrula(kayit, parola string) bool {
 
 // ------------------------------------------------------------- politikalar
 
-// yaygınParolalar, en sik kullanilan parolalar. Tam bir liste degil; amac
+// yayginParolalar, en sik kullanilan parolalar. Tam bir liste degil; amac
 // en bariz secimleri engellemek.
 var yayginParolalar = map[string]struct{}{
 	"123456": {}, "123456789": {}, "12345678": {}, "qwerty": {},

@@ -293,7 +293,7 @@ func parse(c *caddy.Controller) (config, error) {
 		// Tek satirlik kisayol: querylog <dsn>
 		//
 		// RemainingArgs kullaniyoruz, ciplak NextArg degil: NextArg ayni
-		// satirdaki "{" karakterini de argüman sanip blogu yutuyor.
+		// satirdaki "{" karakterini de arguman sanip blogu yutuyor.
 		args := c.RemainingArgs()
 		switch len(args) {
 		case 0:

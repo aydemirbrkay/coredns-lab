@@ -746,7 +746,7 @@ func TestKisitHaritasiSinirliKalir(t *testing.T) {
 	k.mu.Unlock()
 
 	if n > kisitEnFazlaKayit {
-		t.Errorf("harita %d kayda ciktı, ust sinir %d", n, kisitEnFazlaKayit)
+		t.Errorf("harita %d kayda cikti, ust sinir %d", n, kisitEnFazlaKayit)
 	}
 }
 
@@ -953,7 +953,7 @@ func TestIlkYoneticiYalnizcaBirKezOlusur(t *testing.T) {
 
 // D4: sahte hash sabit parametrelerle uretiliyor. Parametreler ileride
 // guclendirilirse eski kayitlar eski, sahte hash yeni parametreyle
-// dogrulanir ve zamanlama farki TERS yonde geri gelir. Girişte tembel
+// dogrulanir ve zamanlama farki TERS yonde geri gelir. Giriste tembel
 // rehash tum kayitlari guncel parametreye tasir.
 func TestGirisEskiParametreliHashiTazeler(t *testing.T) {
 	s := yeniStore(t)

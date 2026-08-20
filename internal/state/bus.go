@@ -52,7 +52,7 @@ func (b *EventBus) Unsubscribe(ch chan storage.Event) {
 }
 
 // Publish, olayi tum abonelere gonderir. Kanali dolu olan abone o olayi
-// kacirir — DNS yolunu yavaslatmaktansa bir satir kaybetmek yeglenir.
+// kacirir -- DNS yolunu yavaslatmaktansa bir satir kaybetmek yeglenir.
 func (b *EventBus) Publish(e storage.Event) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
