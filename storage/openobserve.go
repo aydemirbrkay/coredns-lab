@@ -1,0 +1,129 @@
+// OpenObserve istemcisi: ingest, arama ve zaman araligi silme.
+//
+// Neden standart kutuphane: proje "yeni bagimlilik eklemeden" ilkesini
+// koruyor ve ihtiyacimiz olan sey duz JSON uzerinden birkac HTTP cagrisi.
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Zaman asimlari. Ingest bilerek UZUN tutuluyor: WriteBatch DNS yolunda
+// DEGIL, ayri bir goroutine'de kosuyor (querylog/sink.go), yani ingest
+// gecikmesi DNS gecikmesine dokunmuyor.
+//
+// Asil sebep kopya kayit: zaman asimi "yazilmadi" demek degil, "cevabi
+// gormedim" demek. Kayit sunucuya ulasmis olabilir; kuyruktan yeniden
+// gondermek kopya uretir ve panelin sayimlarini sisirir. Uzun zaman asimi
+// bu belirsiz durumu nadirlestiriyor.
+const (
+	ingestZamanAsimi = 15 * time.Second
+	sorguZamanAsimi  = 10 * time.Second
+	silmeZamanAsimi  = 30 * time.Second
+)
+
+type ObserveIstemci struct {
+	adres     string // sondaki / olmadan
+	org       string
+	kullanici string
+	parola    string
+	istemci   *http.Client
+}
+
+func YeniObserveIstemci(adres, org, kullanici, parola string) *ObserveIstemci {
+	return &ObserveIstemci{
+		adres:     strings.TrimRight(adres, "/"),
+		org:       org,
+		kullanici: kullanici,
+		parola:    parola,
+		istemci:   &http.Client{},
+	}
+}
+
+// ingestYaniti, POST _json ucunun govdesi.
+//
+// Adim 0 olcumu:
+//
+//	{"code":200,"status":[{"name":"dns_queries","successful":3,"failed":0}]}
+type ingestYaniti struct {
+	Code   int `json:"code"`
+	Status []struct {
+		Name       string `json:"name"`
+		Successful int    `json:"successful"`
+		Failed     int    `json:"failed"`
+	} `json:"status"`
+	Message string `json:"message"`
+}
+
+// Ingest, kayitlari bir stream'e yazar.
+//
+// HTTP 200 tek basina YETERLI DEGIL: yanit govdesindeki failed alani sifir
+// olmayabilir ve bu sessiz veri kaybi demektir. Bu yuzden govde de
+// kontrol ediliyor.
+func (o *ObserveIstemci) Ingest(stream string, kayitlar []map[string]any) error {
+	if len(kayitlar) == 0 {
+		return nil
+	}
+
+	govde, err := json.Marshal(kayitlar)
+	if err != nil {
+		return fmt.Errorf("kayitlar kodlanamadi: %w", err)
+	}
+
+	url := fmt.Sprintf("%s/api/%s/%s/_json", o.adres, o.org, stream)
+	yanit, err := o.istek(http.MethodPost, url, govde, ingestZamanAsimi)
+	if err != nil {
+		return err
+	}
+
+	var y ingestYaniti
+	if err := json.Unmarshal(yanit, &y); err != nil {
+		return fmt.Errorf("ingest yaniti cozumlenemedi: %w", err)
+	}
+
+	var basarisiz int
+	for _, s := range y.Status {
+		basarisiz += s.Failed
+	}
+	if basarisiz > 0 {
+		return fmt.Errorf("%d/%d kayit reddedildi", basarisiz, len(kayitlar))
+	}
+	return nil
+}
+
+// istek, ortak HTTP calistirma yolu.
+func (o *ObserveIstemci) istek(yontem, url string, govde []byte, zamanAsimi time.Duration) ([]byte, error) {
+	r, err := http.NewRequest(yontem, url, bytes.NewReader(govde))
+	if err != nil {
+		return nil, fmt.Errorf("istek olusturulamadi: %w", err)
+	}
+	r.SetBasicAuth(o.kullanici, o.parola)
+	if govde != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+
+	istemci := *o.istemci
+	istemci.Timeout = zamanAsimi
+
+	yanit, err := istemci.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("openobserve'e ulasilamadi: %w", err)
+	}
+	defer yanit.Body.Close()
+
+	b := new(bytes.Buffer)
+	if _, err := b.ReadFrom(yanit.Body); err != nil {
+		return nil, fmt.Errorf("yanit okunamadi: %w", err)
+	}
+
+	if yanit.StatusCode < 200 || yanit.StatusCode >= 300 {
+		return nil, fmt.Errorf("openobserve %d: %s", yanit.StatusCode,
+			strings.TrimSpace(b.String()))
+	}
+	return b.Bytes(), nil
+}
