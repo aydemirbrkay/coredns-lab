@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Adim 0 olcumu: ingest yaniti stream basina successful/failed sayisi
@@ -96,5 +97,89 @@ func TestIngestBosListeyeIstekAtmaz(t *testing.T) {
 	}
 	if cagrildi {
 		t.Error("bos liste icin HTTP istegi atildi")
+	}
+}
+
+// Adim 0 olcumu: yanitta is_partial alani var. Sorgu kismi sonuc
+// donebiliyor; sayima dayanan hicbir karar buna guvenmemeli.
+func TestAraIsPartialGelinceHataDondurur(t *testing.T) {
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"hits":[{"n":1}],"total":1,"is_partial":true}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	_, err := o.Ara("SELECT 1", time.Unix(0, 0), time.Unix(100, 0), 10, 0)
+	if err == nil {
+		t.Fatal("is_partial=true icin hata bekleniyordu")
+	}
+	if !strings.Contains(err.Error(), "kismi") {
+		t.Errorf("hata mesaji kismi sonuctan bahsetmiyor: %v", err)
+	}
+}
+
+func TestAraSorguGovdesiniDogruKurar(t *testing.T) {
+	var govde struct {
+		Query struct {
+			SQL       string `json:"sql"`
+			StartTime int64  `json:"start_time"`
+			EndTime   int64  `json:"end_time"`
+			From      int    `json:"from"`
+			Size      int    `json:"size"`
+		} `json:"query"`
+	}
+	var yol string
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		yol = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &govde)
+		io.WriteString(w, `{"hits":[],"total":0,"is_partial":false}`)
+	}))
+	defer sunucu.Close()
+
+	bas := time.Unix(1000, 0)
+	bit := time.Unix(2000, 0)
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	if _, err := o.Ara("SELECT * FROM x", bas, bit, 50, 10); err != nil {
+		t.Fatalf("Ara: %v", err)
+	}
+
+	if yol != "/api/default/_search" {
+		t.Errorf("yol = %q", yol)
+	}
+	if govde.Query.SQL != "SELECT * FROM x" {
+		t.Errorf("sql = %q", govde.Query.SQL)
+	}
+	// Mikrosaniye olmali.
+	if govde.Query.StartTime != 1000*1000000 {
+		t.Errorf("start_time = %d, mikrosaniye olmaliydi", govde.Query.StartTime)
+	}
+	if govde.Query.EndTime != 2000*1000000 {
+		t.Errorf("end_time = %d", govde.Query.EndTime)
+	}
+	if govde.Query.Size != 50 || govde.Query.From != 10 {
+		t.Errorf("size/from = %d/%d", govde.Query.Size, govde.Query.From)
+	}
+}
+
+func TestAraSonuclariDondurur(t *testing.T) {
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"hits":[
+			{"_timestamp":1787213801000000,"client_ip":"10.0.0.1","latency_ms":12.5},
+			{"_timestamp":1787213802000000,"client_ip":"10.0.0.2","latency_ms":1.2}
+		],"total":2,"is_partial":false}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s, err := o.Ara("SELECT 1", time.Unix(0, 0), time.Unix(100, 0), 10, 0)
+	if err != nil {
+		t.Fatalf("Ara: %v", err)
+	}
+	if s.Total != 2 || len(s.Hits) != 2 {
+		t.Fatalf("total=%d hits=%d", s.Total, len(s.Hits))
+	}
+	if s.Hits[0]["client_ip"] != "10.0.0.1" {
+		t.Errorf("ilk kayit: %+v", s.Hits[0])
 	}
 }

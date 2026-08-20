@@ -127,3 +127,49 @@ func (o *ObserveIstemci) istek(yontem, url string, govde []byte, zamanAsimi time
 	}
 	return b.Bytes(), nil
 }
+
+// AramaSonucu, _search ucunun bize gereken alanlari.
+type AramaSonucu struct {
+	Hits      []map[string]any `json:"hits"`
+	Total     int              `json:"total"`
+	IsPartial bool             `json:"is_partial"`
+}
+
+// Ara, SQL sorgusunu calistirir.
+//
+// Zaman araligi ZORUNLU: verilmezse OpenObserve tum veriyi tarar.
+// Mikrosaniye cinsinden gonderiliyor.
+func (o *ObserveIstemci) Ara(sql string, baslangic, bitis time.Time, limit, offset int) (*AramaSonucu, error) {
+	istek := map[string]any{
+		"query": map[string]any{
+			"sql":        sql,
+			"start_time": baslangic.UnixMicro(),
+			"end_time":   bitis.UnixMicro(),
+			"from":       offset,
+			"size":       limit,
+		},
+	}
+	govde, err := json.Marshal(istek)
+	if err != nil {
+		return nil, fmt.Errorf("sorgu kodlanamadi: %w", err)
+	}
+
+	url := fmt.Sprintf("%s/api/%s/_search", o.adres, o.org)
+	yanit, err := o.istek(http.MethodPost, url, govde, sorguZamanAsimi)
+	if err != nil {
+		return nil, err
+	}
+
+	var s AramaSonucu
+	if err := json.Unmarshal(yanit, &s); err != nil {
+		return nil, fmt.Errorf("arama yaniti cozumlenemedi: %w", err)
+	}
+
+	// is_partial: OpenObserve kismi sonuc donebiliyor (adim 0 olcumu).
+	// Sayima veya listelemeye dayanan hicbir karar eksik veriyle
+	// alinmamali -- sessizce yanlis rakam gostermektense hata veriyoruz.
+	if s.IsPartial {
+		return nil, fmt.Errorf("openobserve kismi sonuc dondu, sorgu guvenilir degil")
+	}
+	return &s, nil
+}
