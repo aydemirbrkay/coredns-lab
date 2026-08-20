@@ -46,7 +46,7 @@ Her görevin gereksinimleri bu bölümü örtük olarak içerir.
 
 ---
 
-## Görev 1: OpenObserve istemcisi — ingest
+## Task 1: OpenObserve istemcisi — ingest
 
 **Dosyalar:**
 - Oluştur: `storage/openobserve.go`
@@ -330,7 +330,7 @@ ayri goroutine'de kosuyor. Asil sebep kopya kayit -- zaman asimi
 
 ---
 
-## Görev 2: OpenObserve istemcisi — arama
+## Task 2: OpenObserve istemcisi — arama
 
 **Dosyalar:**
 - Değiştir: `storage/openobserve.go`
@@ -511,7 +511,7 @@ guvenirse panel sessizce yanlis rakam gosterir. Kismi yanit hata sayiliyor."
 
 ---
 
-## Görev 3: OpenObserve istemcisi — zaman aralığı silme
+## Task 3: OpenObserve istemcisi — zaman aralığı silme
 
 **Dosyalar:**
 - Değiştir: `storage/openobserve.go`
@@ -669,7 +669,7 @@ Cagiran isin bitmesini beklemiyor: silme ertelenmis ve dosyalar en erken
 
 ---
 
-## Görev 4: SQL üretimi
+## Task 4: SQL üretimi
 
 **Dosyalar:**
 - Oluştur: `storage/sorgu.go`
@@ -916,7 +916,7 @@ UTC kabul edip cozuyor."
 
 ---
 
-## Görev 5: Disk kuyruğu
+## Task 5: Disk kuyruğu
 
 **Dosyalar:**
 - Oluştur: `storage/kuyruk.go`
@@ -1267,7 +1267,7 @@ yuzunden DNS'in etkilenmesi kabul edilemez."
 
 ---
 
-## Görev 6: `storage.Store` cepheye dönüşür
+## Task 6: `storage.Store` cepheye dönüşür
 
 **Dosyalar:**
 - Değiştir: `storage/store.go`
@@ -1491,7 +1491,7 @@ WriteBatch basarisizlikta kayitlari kuyruga aliyor."
 
 ---
 
-## Görev 7: Tahliye döngüsü
+## Task 7: Tahliye döngüsü
 
 **Dosyalar:**
 - Değiştir: `storage/kuyruk.go`
@@ -1578,7 +1578,7 @@ gibi bırak.
 
 ---
 
-## Görev 8: Gizleme listesi
+## Task 8: Gizleme listesi
 
 **Dosyalar:**
 - Oluştur: `storage/gizleme.go`
@@ -1614,7 +1614,7 @@ Panel **"silindi" demeyecek** — karşılanamayan bir KVKK vaadi olurdu.
 
 ---
 
-## Görev 9: Yapılandırma, kurulum betiği ve belgeler
+## Task 9: Yapılandırma, kurulum betiği ve belgeler
 
 **Dosyalar:**
 - Değiştir: `querylog/setup.go` (openobserve bloğu)
@@ -1641,7 +1641,7 @@ güncellenecek — sessizce geçilmeyecek.
 
 ---
 
-## Görev 10: Uçtan uca doğrulama
+## Task 10: Uçtan uca doğrulama
 
 **Dosyalar:** yok (doğrulama görevi)
 
