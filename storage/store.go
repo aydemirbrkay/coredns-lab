@@ -66,6 +66,10 @@ type QueryFilter struct {
 	// cihazlar" atandiginda, ClientIP filtresini elle degistirerek kapsam
 	// disina cikamamali.
 	OnlyIPs []string
+
+	// GizliIPs, gizleme listesindeki adresler. Okuma sorgularindan
+	// TAMAMEN dislanir. Bkz. gizleme.go.
+	GizliIPs []string
 }
 
 // StatsFilter, ozet sorgusunun kapsamini belirler.
@@ -86,6 +90,10 @@ type StatsFilter struct {
 	// cihazlar" atandiginda, ClientIP filtresini elle degistirerek kapsam
 	// disina cikamamali.
 	OnlyIPs []string
+
+	// GizliIPs, gizleme listesindeki adresler. Okuma sorgularindan
+	// TAMAMEN dislanir. Bkz. gizleme.go.
+	GizliIPs []string
 }
 
 // DeviceFilter, cihaz listesinin kapsamini belirler.
@@ -100,6 +108,10 @@ type DeviceFilter struct {
 	// cihazlar" atandiginda, ClientIP filtresini elle degistirerek kapsam
 	// disina cikamamali.
 	OnlyIPs []string
+
+	// GizliIPs, gizleme listesindeki adresler. Okuma sorgularindan
+	// TAMAMEN dislanir. Bkz. gizleme.go.
+	GizliIPs []string
 }
 
 // excludeClause, verilen adresleri disarida birakan SQL parcasini ve
