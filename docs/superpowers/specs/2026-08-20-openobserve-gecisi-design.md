@@ -213,17 +213,50 @@ eski veriyi siliyor. `sakla 0` temizliği kapatır.
 
 ## 8. Hata yönetimi
 
+**Tek kural: gönderemiyorsan kuyruğa yaz.** Başarısızlığın sebebi (servis
+kapalı, kimlik bilgisi yok, ağ hatası, zaman aşımı) davranışı değiştirmez.
+Sebep başına farklı davranış, en çok ihtiyaç duyulan anda en şaşırtıcı sonucu
+verir.
+
 | Durum | Davranış |
 |---|---|
 | OpenObserve kapalı, DNS sorgusu | **DNS çalışır**, kayıt kuyruğa yazılır, servis dönünce gönderilir |
+| **Kimlik bilgisi yok/yanlış** | **Aynı**: kuyruğa yazılır. Yapılandırma düzeltilince kuyruk tahliye edilir |
 | OpenObserve kapalı, denetim olayı | Yerel kalıcı dosyaya yazılır **ve** kuyruğa alınır |
 | OpenObserve kapalı, panel okuma | **503 + açık mesaj.** Sessizce boş grafik gösterilmez |
 | OpenObserve kapalı, açılış | CoreDNS normal başlar; bağlantı denenir, başarısızsa loglanır |
 | Kuyruk dizini dolu | En eski atılır, uyarı basılır |
-| Yeniden yazma işi yarıda kalır | Gün gün ilerlediği için yalnızca o gün etkilenir; iş yeniden başlatılabilir |
 
-Zaman aşımları: ingest **2 sn tek deneme** (DNS yolunu yavaşlatmamak için),
-sorgu **10 sn**, silme işleri **60 sn**.
+Kimlik bilgisi eksikliği bilinçli olarak "kayıt tutma" anlamına **gelmiyor**:
+biri `.env` dosyasını yanlışlıkla silerse ya da servis yapılandırmasız
+başlarsa, o süredeki kayıtlar geri kazanılamadan kaybolurdu. Kuyruğun üst
+sınırı olduğu için kalıcı yanlış yapılandırmada da sınırsız büyüme yok.
+
+### Zaman aşımları ve kopya kayıt riski
+
+| İşlem | Zaman aşımı |
+|---|---|
+| Ingest | 15 sn |
+| Sorgu | 10 sn |
+| Silme işi (poll dahil) | 120 sn |
+
+Ingest zaman aşımı **DNS gecikmesini etkilemiyor**: `ServeDNS` yalnızca
+bloklamayan `Sink.Push`'u çağırıyor, `WriteBatch` ayrı goroutine'de koşuyor.
+Yavaş ingest'in tek etkisi kuyruğun (8192) dolmaya başlaması — ev yükünde
+saatlerce, 600 sorgu/sn yük testinde bile ~13 saniyelik tampon.
+
+Bu yüzden zaman aşımı bilerek **uzun** tutuluyor, ve sebebi şu:
+
+**Zaman aşımı "yazılmadı" demek değil, "cevabı görmedim" demek.** Kayıt
+sunucuya ulaşmış olabilir. Kuyruğa alıp yeniden göndermek o durumda **kopya
+kayıt** üretir ve panelin gösterdiği sayımları şişirir. OpenObserve'ün
+ingest'inde idempotency anahtarı yok, yani sunucu tarafında tekilleştirme
+mümkün değil.
+
+Kabul edilen ödünleşim: **kayıp yerine kopya.** Bir izleme sisteminde eksik
+kayıt, fazladan kayıttan daha zararlı. Zaman aşımını uzun tutmak belirsiz
+durumu nadirleştiriyor; bağlantı reddi gibi kesin hatalarda zaten kopya riski
+yok. Bu ödünleşim `docs/openobserve.md`'de kullanıcıya da yazılacak.
 
 ## 9. Gerçek silme: gizleme + yeniden yazma
 
@@ -232,21 +265,71 @@ sorgu **10 sn**, silme işleri **60 sn**.
 1. `gizlenen_cihazlar`'a satır yazılır → **panel o cihazı anında hiçbir yerde
    göstermez** (kayıtlar, istatistik, cihaz listesi, canlı akış)
 2. Denetim kaydı yazılır
-3. Arka plan işi kuyruğa alınır ve **gün gün** ilerler:
-   - O günün kayıtlarını oku, silinecek cihazı **hariç tutarak**
-   - Kalanları **diske** yaz (`spool/yenidenyazma-<gün>.jsonl`) — belleğe değil:
-     iş yarıda kalırsa veri kaybolmasın
-   - `data_by_time_range` ile o günü sil
-   - Diskteki dosyadan geri yaz
-   - Geri yazma doğrulandıktan **sonra** geçici dosyayı sil
-   - Tüm günler bitince `gizlenen_cihazlar.silindi` doldurulur
+3. Arka plan işi kuyruğa alınır
 
-Sıra önemli: **önce oku ve diske al, sonra sil, sonra geri yaz.** Silme adımı,
-geçici dosya diske yazılıp `fsync` edilmeden çalıştırılmaz.
+### Yalnızca kapanmış günler işlenir
 
-Açılışta `spool/yenidenyazma-*.jsonl` dosyası bulunursa, önceki iş yarıda
-kalmış demektir: dosya geri yazılır ve sonra silinir. Bu, çökme sonrası
-kurtarma yolu.
+İş **bugünü işlemez.** Sebebi bir yarış: bugünün kayıtlarını okuyup diske
+alırken DNS trafiği aynı güne yazmaya devam eder; sonra o gün **tamamen**
+silinip yalnızca anlık görüntü geri yazılırsa, arada gelen bütün sorgular
+kalıcı olarak kaybolur — hem de silinmesi istenmeyen cihazlarınki.
+
+Bu yüzden iş yalnızca **UTC gece yarısından önce kapanmış** günleri işler.
+Talebin geldiği gün, ertesi gün kapandığında işlenir. Dolayısıyla iş tek
+seferlik değil, **günlük tekrar eden** bir iş; `gizlenen_cihazlar.silindi`
+ancak talep gününün kendisi de işlendikten sonra dolar.
+
+Bu arada kullanıcı için veri zaten görünmez — gizleme listesi ilk adımda
+yazılıyor.
+
+### Gün başına akış
+
+Her kapanmış gün için:
+
+1. O günün kayıtlarını oku, silinecek cihazı **hariç tutarak**
+2. Kalanları **diske** yaz (`spool/yenidenyazma-<gün>.jsonl`) ve `fsync` et —
+   belleğe değil: iş yarıda kalırsa veri kaybolmasın
+3. `data_by_time_range` ile o günü sil
+4. **Silme işinin bittiğini `status/{id}` ile doğrula** (aşağıya bak)
+5. Diskteki dosyadan geri yaz
+6. Geri yazma doğrulandıktan **sonra** geçici dosyayı sil
+
+### Silme işi asenkron — beklenmek zorunda
+
+`data_by_time_range` anında tamamlanmıyor, bir **job** başlatıp id dönüyor.
+Job bitmeden 5. adıma geçilirse **silinmekte olan aralık, yeni yazdığımız
+kayıtları da götürebilir** — yani silme talebi, silinmemesi gereken veriyi
+siler.
+
+Bu yüzden 4. adım zorunlu: `GET .../data_by_time_range/status/{id}` `Completed`
+dönene kadar poll edilir (2 sn aralık, 120 sn üst sınır). Zaman aşımına
+uğrarsa o gün işlenmemiş sayılır, geçici dosya **silinmez** ve bir sonraki
+turda yeniden denenir.
+
+### Çökme kurtarma: her zaman "önce sil, sonra geri yaz"
+
+Açılışta `spool/yenidenyazma-<gün>.jsonl` bulunması işin yarıda kaldığını
+gösterir — ama **hangi adımda kaldığını göstermez.** İki farklı durum var ve
+ayırt edilemezler:
+
+- Çökme **silmeden önce** olduysa: orijinal veri hâlâ OpenObserve'de. Doğrudan
+  geri yazmak o günün verisini **ikinci kez** yazar (kopya).
+- Çökme **sildikten sonra** olduysa: veri gerçekten gitti, geri yazmak doğru.
+
+Çözüm, durumu bilmeye çalışmak değil, **akışı idempotent yapmak**: kurtarma
+her zaman gün aralığını **yeniden siler** (zaten silinmişse etkisiz), job'ın
+bitmesini bekler, sonra dosyadan geri yazar. Bu, yarım kalmış bir geri
+yazmadan sonra bile doğru sonuç verir — çünkü silme, yarım yazılmış veriyi de
+temizler.
+
+Dosya adındaki `<gün>` hangi aralığın silineceğini belirler; ayrı bir durum
+kaydı tutmak gerekmiyor.
+
+### Gizleme kaydının ömrü
+
+Gizleme kaydı iş bittikten sonra da **kalır**, ama `silindi` dolduktan sonra
+artık filtre uygulamaz. Sebep: aynı IP'yi sonradan alan başka bir cihaz, eski
+bir silme talebi yüzünden görünmez kalmamalı.
 
 Gizleme kaydı iş bittikten sonra da **kalır**: aynı IP'yi tekrar alan yeni bir
 cihazın eski silme talebinden etkilenmemesi için gizleme yalnızca `silindi`
@@ -278,21 +361,39 @@ querylog {
 Kimlik bilgileri iki katmanlı okunur:
 
 1. `OPENOBSERVE_KULLANICI` / `OPENOBSERVE_PAROLA` ortam değişkenleri
-2. Yoksa `openobserve.env` dosyası (`.gitignore`'da)
+2. Yoksa **`Corefile` ile aynı dizindeki** `openobserve.env` dosyası
+   (`.gitignore`'da; `KEY=VALUE` biçimi)
 
-İkinci katman **M9 için gerekli**: Windows servisleri kullanıcı ortam
-değişkenlerini devralmaz. Dosya, `tools/izinleri-sikistir.ps1` kapsamına
-alınacak.
+İkinci katman **M9 için gerekli**: Windows servisleri *kullanıcı* ortam
+değişkenlerini devralmaz.
+
+Dosyayı **kurulum betiği oluşturur** (`tools/openobserve-baslat.ps1`) ve
+**izinlerini aynı adımda sıkıştırır** — ayrı bir sertleştirme adımı gerekmez.
+
+**Neden makine seviyesi ortam değişkeni değil.** `setx /M` ile yazılan sistem
+değişkenleri servisler tarafından görülür ve kurulumu tek adıma indirir; ilk
+bakışta çekici. Ama `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
+anahtarı **standart kullanıcılar tarafından okunabilir.** Parolayı oraya
+koymak, K6'da "makinedeki her yerel hesap veritabanını okuyabiliyor" diye
+kapattığımız açığın parola versiyonunu açardı — az önce sıkıştırdığımızı geri
+gevşetmek olurdu. ACL'i daraltılmış dosya, aynı erişilebilirliği daha dar bir
+okuyucu kümesiyle sağlıyor.
 
 Kimlik bilgisi hiç bulunamazsa: hata loglanır, **DNS çalışmaya devam eder**,
-kayıt tutulmaz.
+kayıtlar **kuyruğa yazılır** (bkz. bölüm 8) ve yapılandırma düzeltilince
+gönderilir.
 
 ## 11. Kurulum
 
-- OpenObserve Windows binary'si indirilir, `.gitignore`'a eklenir (büyük dosya)
-- `tools/openobserve-baslat.ps1`: veri dizinini, portu ve kimlik bilgilerini
-  ayarlayıp servisi başlatır
-- `docs/openobserve.md`: kurulum, ilk çalıştırma, stream'lere bakma, sorun giderme
+- OpenObserve Windows binary'si indirilir, sürümü sabitlenir, `.gitignore`'a
+  eklenir (büyük dosya)
+- `tools/openobserve-baslat.ps1`:
+  - veri dizinini ve portu ayarlar, servisi başlatır
+  - `openobserve.env` yoksa **oluşturur** (rastgele parola üretir) ve
+    **izinlerini aynı adımda sıkıştırır** — ayrı sertleştirme adımı yok
+  - dosya `Corefile` ile aynı dizine yazılır
+- `docs/openobserve.md`: kurulum, ilk çalıştırma, stream'lere bakma, sorun
+  giderme, ve kopya kayıt ödünleşiminin açıklaması
 
 ## 12. Test stratejisi
 
@@ -314,25 +415,50 @@ korunur. Cephe deseni sayesinde `controlpanel` testleri değişmez.
 
 ## 13. Uygulama sırası
 
+**0. Gerçek OpenObserve'ü ayağa kaldır ve API'yi yokla.** Binary indirilir,
+çalıştırılır; ingest, `_search`, `histogram()` ve `data_by_time_range`
+uçlarına elle istek atılıp **gerçek yanıt biçimleri kaydedilir.**
+
+Bu adım en başta olmak zorunda. Belgenin "açık kalan riskler" kısmı zaten
+`histogram()` çıktı biçiminin doğrulanması gerektiğini söylüyor; gerçek servise
+ilk kez son adımda dokunulursa, 1-6 arası tüm sahte sunucu testleri
+doğrulanmamış varsayımlar üzerine kurulmuş olur ve yanlışsa altı adım birden
+geri gelir. Sahte sunucu **gerçek davranışa göre kalibre edilecek.**
+
 1. `storage/openobserve.go` — istemci + sahte sunucu testleri
 2. `storage/sorgu.go` — SQL üretimi + testleri
 3. `storage/kuyruk.go` — disk kuyruğu + testleri
 4. `storage.Store` cepheye dönüşür; `dns_queries` SQLite'tan düşer
 5. `auth.Denetle` → OpenObserve + kalıcı dosya
 6. `storage/gizleme.go` — gizleme listesi + yeniden yazma işi
-7. Yapılandırma, kurulum betiği, belgeler
+7. Yapılandırma, kurulum betiği (tam sürüm), belgeler
 8. Uçtan uca doğrulama
 
 Her adım kendi testleriyle ve ayrı commit'le.
+
+Bağımlılıklar: 1-3 birbirinden bağımsız ve sahte sunucuyla test edilebilir;
+4 onlara bağlı. 5 yalnızca 1-3'e bağlı (4'e değil), istenirse paralel
+yapılabilir. 6 hem 4'e (OpenObserve tek doğruluk kaynağı olmalı) hem 5'e
+(denetim yeni yoldan yazılmalı) bağlı.
 
 ---
 
 ## Açık kalan riskler
 
-- **`histogram()` çıktı biçimi** ilk uygulamada doğrulanmalı; kova etiketlerinin
-  panelin beklediği biçimle eşleşmesi gerekiyor.
+- **Kopya kayıt (kabul edilmiş ödünleşim).** Zaman aşımına uğrayan bir ingest
+  aslında sunucuya ulaşmış olabilir; kuyruktan yeniden gönderim kopya üretir ve
+  sayımları şişirir. Uzun zaman aşımı bunu nadirleştiriyor ama sıfırlamıyor.
+  Karar bilinçli: **kayıp yerine kopya.** İlk gerçek yük testinde kopya oranı
+  ölçülmeli.
 - **Yeniden yazma işinin maliyeti** ev ölçeğinde ölçülmedi. 30 günlük veri ~1.5M
   kayıt; gün gün ilerlediği için tek seferde ~50k kayıt işlenecek. Kabul
   edilebilir görünüyor ama ilk gerçek çalıştırmada ölçülmeli.
 - **OpenObserve sürüm uyumu**: kullanılan API uçları sürüme bağlı. Kurulum
   betiği sürümü sabitleyecek.
+- **`data_by_time_range` idempotentliği** adım 0'da doğrulanmalı. Kurtarma
+  akışı "zaten silinmiş aralığı yeniden silmek etkisizdir" varsayımına
+  dayanıyor; bu varsayım tutmazsa kurtarma tasarımı gözden geçirilmeli.
+
+> `histogram()` çıktı biçimi riski **kapandı**: uygulama sırası artık gerçek
+> OpenObserve'ü yoklamakla başlıyor (adım 0), sahte sunucu ona göre kalibre
+> edilecek.
