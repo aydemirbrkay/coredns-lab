@@ -70,10 +70,14 @@ func TestKuyrukSil(t *testing.T) {
 // Ust sinir: disk dolmasi yuzunden DNS'in etkilenmesi kabul edilemez.
 // Budama stratejisi: en eski dosyalari sil ama en yeni kayitlari asla
 // atma. Tek batch kendi icinde ust siniri asiyorsa, kuyruk o batch
-// boyutunca geçici olarak sınırın üstünde kalabilir.
+// boyutunca gecici olarak sinirin ustunde kalabilir.
+//
+// Test hesabi: her kayit (20x/batch) ~1060 bayt; ust sinir 3500.
+// Beklenen: 3. yazma icin 3180, 4. yazma budama ile 3180 kalir.
+// Sonuc: 5 yazma sonra 3 dosya, toplam 3180 < 3500.
 func TestKuyrukUstSinirEnEskileriAtarEnYeniyiKorur(t *testing.T) {
 	dizin := t.TempDir()
-	k, _ := YeniKuyruk(dizin, 400) // cok kucuk sinir
+	k, _ := YeniKuyruk(dizin, 3500) // ust sinir: 3 dosya kadar
 
 	buyuk := make([]map[string]any, 20)
 	for i := range buyuk {
@@ -87,18 +91,18 @@ func TestKuyrukUstSinirEnEskileriAtarEnYeniyiKorur(t *testing.T) {
 
 	d, _ := k.Dosyalar()
 
-	// Davranis 1: 5 yazma sonra, 5'ten az dosya kalmalı (budama çalışmış)
+	// Davranis 1: 5 yazma sonra, 5'ten az dosya kaldir (budama calismis)
 	if len(d) >= 5 {
 		t.Errorf("budama basarisiz: %d dosya, 5'den az olmali", len(d))
 	}
 
-	// Davranis 2: en az 1 dosya kalmalı (en yeni asla silinmez)
+	// Davranis 2: en az 1 dosya kaldi (en yeni asla silinmez)
 	if len(d) == 0 {
 		t.Error("hepsi silinmis, en yenisi kalmaliydi")
 	}
 
-	// Davranis 3: en son yazilan dosya (sonuncu) kalmali
-	// Dosyalar eskiden yeniye siralanir; son dosya en yeni
+	// Davranis 3: en son yazilan dosya (sonuncu) kalir, onceki dosyalarin
+	// toplami ust sinirin altinda. Dosyalar eskiden yeniye siralanir.
 	var toplamSonHaric int64
 	for i := 0; i < len(d)-1; i++ {
 		bilgi, err := dosyaBoyutu(d[i].Yol)
@@ -107,8 +111,8 @@ func TestKuyrukUstSinirEnEskileriAtarEnYeniyiKorur(t *testing.T) {
 		}
 		toplamSonHaric += bilgi
 	}
-	// Eski dosyalar (son hariç) toplamı, ust sinirin altında olmalı
-	if toplamSonHaric > 400 {
-		t.Errorf("eski dosyalar %d bayt, ust sinir 400", toplamSonHaric)
+	// Eski dosyalarin (son haric) toplami, ust sinir altinda olmali
+	if toplamSonHaric > 3500 {
+		t.Errorf("eski dosyalar %d bayt, ust sinir 3500", toplamSonHaric)
 	}
 }

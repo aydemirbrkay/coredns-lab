@@ -73,13 +73,13 @@ func (k *Kuyruk) Yaz(stream string, kayitlar []map[string]any, belirsizDeneme in
 // buda, kuyruk ust siniri asildiysa en ESKI dosyalari atar.
 //
 // Stratejisi: en eski dosyalari sil ama en yeni dosya asla silme.
-// Sebep: kuyruk verilerimizi kaydetmek için var; en yeni kayıtları
-// atma amacın tam tersi olurdu.
+// Sebep: kuyruk verilerimizi kaydetmek icin var; en yeni kayitlari
+// atma amacin tam tersi olurdu.
 //
-// Ödünleşim: tek batch kendi içinde ust siniri aşıyorsa, kuyruk
-// geçici olarak sınırın üstünde kalabilir (1 dosya boyutunca).
-// Diskin dolması açısından bunu ihmal edilebilir; bunu almamak yok,
-// çünkü batch boyutu denetim dışı.
+// Odunlesim: tek batch kendi icinde ust siniri asiyorsa, kuyruk
+// gecici olarak sinirin ustunde kalabilir (1 dosya boyutunca).
+// Diskin dolmasi acisinden bunu ihmal edilebilir; bunu almamak yok,
+// cunku batch boyutu denetim disi.
 //
 // Disk dolmasi yuzunden DNS'in etkilenmesi kabul edilemez; en yeni
 // kayitlari tutup gurultulu sekilde uyariyoruz.
@@ -100,7 +100,7 @@ func (k *Kuyruk) buda() error {
 		toplam += n
 	}
 
-	// dosyalarKilitsiz eskiden yeniye siralı doner.
+	// dosyalarKilitsiz eskiden yeniye sirali doner.
 	for i := 0; i < len(dosyalar)-1 && toplam > k.ustSinir; i++ {
 		if err := os.Remove(dosyalar[i].Yol); err == nil {
 			toplam -= boyutlar[dosyalar[i].Yol]
