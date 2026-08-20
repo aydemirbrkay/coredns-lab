@@ -265,12 +265,10 @@ func (s *Store) TahliyeTuru() (gonderilen, dusurulen int, err error) {
 			//
 			// Diger okuma hatalari (izin reddi, Windows'ta bir AV/indeksleyici
 			// kilidi -- paylasim ihlali) GECICI olabilir; dosyaya DOKUNULMAZ,
-			// bir sonraki turda yeniden denenir. Iki durumda da davranis ayni
-			// (continue, dosya silinmez) ama neden farkli: biri "zaten yok",
-			// digeri "simdi okunamiyor olabilir, sonra denenir".
-			if errors.Is(rerr, os.ErrNotExist) {
-				continue
-			}
+			// bir sonraki turda yeniden denenir.
+			//
+			// Iki durum da AYNI eylemi gerektirdigi icin ayri dal yok:
+			// dosya silinmez, sonraki dosyaya gecilir.
 			continue
 		}
 
