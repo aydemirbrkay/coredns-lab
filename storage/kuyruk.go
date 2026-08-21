@@ -77,6 +77,16 @@ const adAdaySayisi = 5
 // eder ki Dosyalar()'in dayandigi dosya adi string siralamasi kronolojik
 // kalsin, sayac sadece AYNI tik icindeki sirayi belirler.
 //
+// Genislik 20 hanedir (%020d), 6 hane DEGIL: uint64'un ust siniri
+// (18446744073709551615) tam 20 hanedir, yani dosyaSayaci hicbir zaman bu
+// genisligi asamaz -- tasma matematiksel olarak imkansiz. Daha dar bir
+// genislik (orn. 6 hane) dosyaSayaci surec omru boyunca artip 999999'u
+// astiginda 7 haneye tasar ve Dosyalar()'in dayandigi string
+// karsilastirmasini bozardi: "999999..." > "1000000..." cikar ('9' >
+// '1'), yani numerik olarak SONRA uretilen dosya siralamada ONCE
+// gorunurdu -- buda()'nin "en yeni dosyayi asla silme" guvencesini kirip
+// gercek en yeni dosyanin silinmesine yol acardi.
+//
 // Sayacin surec yeniden baslayinca sifirlanmasi sorun degil: yeni surecte
 // uretilecek ilk zaman damgasi onceki surecin en buyuk damgasindan daima
 // buyuk olacagi icin genel siralama yine de kronolojik kalir.
@@ -114,7 +124,7 @@ func (k *Kuyruk) Yaz(stream string, kayitlar []map[string]any, belirsizDeneme in
 	var sonHata error
 	for deneme := 0; deneme < adAdaySayisi; deneme++ {
 		sayac := dosyaSayaci.Add(1)
-		ad := fmt.Sprintf("%s-%d-%06d-%d.jsonl", stream, zaman, sayac, belirsizDeneme)
+		ad := fmt.Sprintf("%s-%d-%020d-%d.jsonl", stream, zaman, sayac, belirsizDeneme)
 		yol := filepath.Join(k.dizin, ad)
 
 		acilan, err := os.OpenFile(yol, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -237,16 +247,23 @@ func adiCoz(ad string) (stream string, deneme int, ok bool) {
 	deneme = d
 	govde = govde[:son]
 
-	// sayac segmentini soy
+	// sayac segmentini soy -- sayisal olmali, aksi halde kuyruk dizinine
+	// dusmus alakasiz bir dosya kuyruk kaydi sanilir.
 	son = strings.LastIndexByte(govde, '-')
 	if son < 0 {
 		return "", 0, false
 	}
+	if _, err := strconv.Atoi(govde[son+1:]); err != nil {
+		return "", 0, false
+	}
 	govde = govde[:son]
 
-	// zaman segmentini soy
+	// zaman segmentini soy -- ayni gerekceyle sayisal dogrulanir.
 	son = strings.LastIndexByte(govde, '-')
 	if son < 0 {
+		return "", 0, false
+	}
+	if _, err := strconv.Atoi(govde[son+1:]); err != nil {
 		return "", 0, false
 	}
 	return govde[:son], deneme, true

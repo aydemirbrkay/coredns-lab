@@ -80,10 +80,7 @@ func setup(c *caddy.Controller) error {
 	// bosuna yeniden kurulmaz ve state.OpenObserveBaglaTekSefer zaten
 	// ikinci gercek baglanmayi engeller.
 	c.OnStartup(func() error {
-		if state.Ready() && !state.OpenObserveHazir() {
-			openobserveKur(cfg.o2, filepath.Dir(c.File()))
-		}
-		return nil
+		return openobserveOnStartup(cfg.o2, filepath.Dir(c.File()))
 	})
 
 	c.OnStartup(func() error {
@@ -156,6 +153,23 @@ func setup(c *caddy.Controller) error {
 		return QueryLog{Next: next, Sink: sink, Console: cfg.console}
 	})
 
+	return nil
+}
+
+// openobserveOnStartup, OpenObserve baglantisini kurmayi dener.
+//
+// openobserveKurFn (ag baglantisi, dosya sistemi) ANA goroutine'de
+// senkron cagrilir: olasi bir panik sarilmadan birakilsaydi dogrudan DNS
+// baslangicini cokertirdi. Projenin geri kalani (sink.go:guvenliCalistir,
+// temizlikDongusu, tahliyeDongusu) ayni riski hep guvenliCalistir ile
+// kapatiyor; burasi da OnStartup NIL DONER, panik olsa da CoreDNS baslar --
+// OpenObserve baglanmamis olur, kayitlar kuyruga yazilmaya devam eder.
+func openobserveOnStartup(cfg o2Config, corefileDir string) error {
+	if state.Ready() && !state.OpenObserveHazir() {
+		guvenliCalistir("openobserve kurulumu", func() {
+			openobserveKurFn(cfg, corefileDir)
+		})
+	}
 	return nil
 }
 

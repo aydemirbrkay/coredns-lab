@@ -1,9 +1,40 @@
 package querylog
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/aydemirbrkay/coredns-lab/internal/state"
 )
+
+// openobserveOnStartup, openobserveKurFn'i (ag baglantisi, dosya sistemi
+// iceren gercek is) guvenliCalistir ile sarmali: panik ana goroutine'de
+// senkron olustugu icin sarilmazsa dogrudan DNS baslangicini cokertirdi
+// (bkz. Bulgu 2). Bu test openobserveKurFn'i panik atan bir kancayla
+// degistirip openobserveOnStartup'in yine de nil donup donmedigini
+// dogruluyor -- gercek ag/dosya sistemine hic dokunmadan.
+func TestOpenobserveOnStartupPanigiYutar(t *testing.T) {
+	dizin := t.TempDir()
+	t.Cleanup(func() { _ = state.Close() })
+	if err := state.Init(filepath.Join(dizin, "querylog.db")); err != nil {
+		t.Fatalf("state.Init: %v", err)
+	}
+
+	eskiFn := openobserveKurFn
+	defer func() { openobserveKurFn = eskiFn }()
+	openobserveKurFn = func(o2Config, string) {
+		panic("openobserveKur paniklendi (test)")
+	}
+
+	err := openobserveOnStartup(o2Config{}, dizin)
+	if err != nil {
+		t.Fatalf("openobserveOnStartup panik sonrasi hata donmemeliydi, DNS baslamali: %v", err)
+	}
+	if state.OpenObserveHazir() {
+		t.Error("panik atan openobserveKurFn sonrasi OpenObserveHazir true olmamaliydi")
+	}
+}
 
 // tahliyeSonrakiAralik: bir dosya gonderildiyse servis donmus demektir,
 // aralik baslangica sifirlanir (hizlan). Aksi halde (bos ya da basarisiz

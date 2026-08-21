@@ -77,8 +77,18 @@ func envDosyasiOku(yol string) (kullanici, parola string, err error) {
 	defer f.Close()
 
 	sc := bufio.NewScanner(f)
+	ilkSatir := true
 	for sc.Scan() {
-		satir := strings.TrimSpace(sc.Text())
+		satir := sc.Text()
+		if ilkSatir {
+			// PowerShell'in Out-File/> yonlendirmesi VARSAYILAN olarak
+			// BOM'lu (UTF-8 BOM) dosya uretir; openobserve.env de boyle
+			// yazilabilir (bkz. Gorev 9b). BOM soyulmezse ilk anahtar
+			// hicbir case ile eslesmeyip sessizce yok sayilir.
+			satir = strings.TrimPrefix(satir, "\uFEFF")
+			ilkSatir = false
+		}
+		satir = strings.TrimSpace(satir)
 		if satir == "" || strings.HasPrefix(satir, "#") {
 			continue
 		}

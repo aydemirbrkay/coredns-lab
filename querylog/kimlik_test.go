@@ -111,6 +111,31 @@ func TestKimlikOkuTekTirnakliDegerSoyulur(t *testing.T) {
 	}
 }
 
+// PowerShell'in Out-File/> yonlendirmesi VARSAYILAN olarak BOM'lu (UTF-8
+// BOM, EF BB BF) dosya uretir -- Gorev 9b'nin kurulum betigi openobserve.env
+// dosyasini tam da bu sekilde yazacak. BOM soyulmezse ilk satirdaki anahtar
+// BOM ile birlikte okunur, hicbir case ile eslesmez ve sessizce yok sayilir
+// -- dosya gozle dogru gorunur ama sistem "kimlik yok" der.
+func TestKimlikOkuBomluDosyayiDogruAyristirir(t *testing.T) {
+	t.Setenv("OPENOBSERVE_KULLANICI", "")
+	t.Setenv("OPENOBSERVE_PAROLA", "")
+
+	dizin := t.TempDir()
+	bom := "\xEF\xBB\xBF" // UTF-8 BOM, ham baytlar
+	icerik := bom + "OPENOBSERVE_KULLANICI=admin\nOPENOBSERVE_PAROLA=gizli123\n"
+	if err := os.WriteFile(filepath.Join(dizin, "openobserve.env"), []byte(icerik), 0o600); err != nil {
+		t.Fatalf("dosya yazilamadi: %v", err)
+	}
+
+	kullanici, parola, err := kimlikOku(dizin)
+	if err != nil {
+		t.Fatalf("beklenmeyen hata: %v", err)
+	}
+	if kullanici != "admin" || parola != "gizli123" {
+		t.Errorf("kullanici=%q parola=%q, beklenen admin/gizli123 (BOM soyulmemis olabilir)", kullanici, parola)
+	}
+}
+
 func TestKimlikOkuHicbirYerdeYoksaHataDoner(t *testing.T) {
 	t.Setenv("OPENOBSERVE_KULLANICI", "")
 	t.Setenv("OPENOBSERVE_PAROLA", "")

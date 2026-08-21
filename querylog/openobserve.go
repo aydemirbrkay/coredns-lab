@@ -117,6 +117,13 @@ const kuyrukUstSinirBayt = 200 * 1024 * 1024 // 200 MB
 // cagrilsa da yalnizca ILK cagri gercekten baglar; cagiran (setup.go)
 // bu yuzden ayrica state.OpenObserveHazir() ile ONCEDEN kontrol edip
 // Kuyruk/ObserveIstemci'yi bosuna kurmaktan kacinir.
+//
+// PANIK GUVENLIGI: cagiran (setup.go, OnStartup) bu fonksiyonu
+// guvenliCalistir ile sarar. openobserveKur bugun bariz bir panik yolu
+// icermese de dogrudan ana goroutine'de senkron cagrildigi icin olasi bir
+// panik DNS baslangicini cokertirdi -- projenin geri kalani (sink.go,
+// temizlikDongusu, tahliyeDongusu) ayni riski hep guvenliCalistir ile
+// kapatiyor, burasi istisna olmamali.
 func openobserveKur(cfg o2Config, corefileDir string) {
 	kuyrukDizin := cfg.kuyruk
 	if !filepath.IsAbs(kuyrukDizin) {
@@ -142,3 +149,10 @@ func openobserveKur(cfg o2Config, corefileDir string) {
 			cfg.adres, cfg.org, cfg.stream, kuyrukDizin)
 	}
 }
+
+// openobserveKurFn, setup.go'nun OnStartup icinde cagirdigi kanca.
+// Degisken olmasinin tek sebebi: testler panik senaryosunu (guvenliCalistir
+// sarmalayicisinin gercekten koruyup korumadigini) openobserveKur'un
+// GERCEK ic mantigina (dosya sistemi, ag) dokunmadan taklit edebilsin --
+// tipki storage/kuyruk.go'daki "simdi" kancasi gibi.
+var openobserveKurFn = openobserveKur

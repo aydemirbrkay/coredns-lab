@@ -234,7 +234,7 @@ func TestYazVarOlanAdaCarpismaSessizceUstuneYazmaz(t *testing.T) {
 	// Yaz'in bir sonraki cagrida uretecegi TAM adi onceden tahmin edip o
 	// dosyayi elle olusturarak carpismayi kesin olarak zorluyoruz.
 	sonrakiSayac := dosyaSayaci.Load() + 1
-	celismeYolu := filepath.Join(dizin, fmt.Sprintf("dns_queries-42-%06d-0.jsonl", sonrakiSayac))
+	celismeYolu := filepath.Join(dizin, fmt.Sprintf("dns_queries-42-%020d-0.jsonl", sonrakiSayac))
 	oncedenVarIcerik := []byte("onceden-var-olan-icerik\n")
 	if err := os.WriteFile(celismeYolu, oncedenVarIcerik, 0o600); err != nil {
 		t.Fatalf("on-hazirlik yazilamadi: %v", err)
@@ -278,7 +278,10 @@ func TestAdiCoz(t *testing.T) {
 		{"dns-queries-1700000000000000000-000042-2.jsonl", true, "dns-queries", 2},
 		{"a-b-c-1700000000000000000-000001-3.jsonl", true, "a-b-c", 3},
 		{"eksik-segment.jsonl", false, "", 0},
-		{"stream-zaman-sayac-deneme.jsonl", false, "", 0}, // deneme sayi degil
+		{"stream-zaman-sayac-deneme.jsonl", false, "", 0},                // deneme sayi degil
+		{"not-a-queue-file-0.jsonl", false, "", 0},                       // zaman VE sayac segmenti sayi degil ("a-queue" / "file")
+		{"dns_queries-1700000000000000000-abcdef-0.jsonl", false, "", 0}, // sayac segmenti sayi degil
+		{"dns_queries-cokeski-000001-0.jsonl", false, "", 0},             // zaman segmenti sayi degil
 	}
 	for _, d := range durumlar {
 		t.Run(d.ad, func(t *testing.T) {
@@ -321,6 +324,93 @@ func TestYazStreamAdindaTireOlanDurumuDogruCozer(t *testing.T) {
 	}
 	if d[0].BelirsizDeneme != 1 {
 		t.Errorf("deneme = %d, 1 bekleniyordu", d[0].BelirsizDeneme)
+	}
+}
+
+// Kuyruk dizinine dusmus, gercek bir Yaz cagrisiyla uretilmemis alakasiz
+// bir dosya Dosyalar() ciktisina GIRMEMELI. "not-a-queue-file-0.jsonl"
+// deneme segmentinde ("0") sayisal gorunse de zaman/sayac konumundaki
+// segmentler ("a-queue" / "file") sayi DEGIL -- adiCoz bunlari da sayisal
+// dogrulamazsa dosya yanlislikla bir kuyruk kaydi sanilir.
+func TestDosyalarAlakasizDosyayiYokSayar(t *testing.T) {
+	dizin := t.TempDir()
+	k, err := YeniKuyruk(dizin, 1<<20)
+	if err != nil {
+		t.Fatalf("YeniKuyruk: %v", err)
+	}
+	if err := k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0); err != nil {
+		t.Fatalf("Yaz: %v", err)
+	}
+	alakasizYol := filepath.Join(dizin, "not-a-queue-file-0.jsonl")
+	if err := os.WriteFile(alakasizYol, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("alakasiz dosya yazilamadi: %v", err)
+	}
+
+	d, err := k.Dosyalar()
+	if err != nil {
+		t.Fatalf("Dosyalar: %v", err)
+	}
+	if len(d) != 1 {
+		t.Fatalf("%d dosya bulundu, yalnizca gercek kuyruk dosyasi (1) beklenirdi: %+v", len(d), d)
+	}
+	for _, dosya := range d {
+		if dosya.Yol == alakasizYol {
+			t.Errorf("alakasiz dosya kuyruk kaydi sanilmis: %+v", dosya)
+		}
+	}
+}
+
+// Bulgu 1 (RED->GREEN): dosyaSayaci 999999 sinirinin iki yanina dusen iki
+// dosya uretildiginde, dosya adi string siralamasi numerik siralamayla AYNI
+// olmali. Sayac genisligi %06d iken 999999 -> 1000000 gecisinde string
+// karsilastirmasi "999999..." > "1000000..." cikardigi (7. hane tasmasi,
+// '9' > '1') icin numerik olarak SONRA uretilen dosya (sayac=1000000)
+// Dosyalar()'de daha ONCE gorunurdu -- bu da buda()'nin en yeni dosyayi asla
+// silmeme guvencesini kirip GERCEK en yeni dosyanin silinmesine yol acardi.
+func TestDosyalarSayacTasmasiSiralamayiBozmaz(t *testing.T) {
+	eskiSimdi := simdi
+	defer func() { simdi = eskiSimdi }()
+	simdi = func() int64 { return 777 } // her iki dosya da AYNI zaman damgasini alsin
+
+	dizin := t.TempDir()
+	k, err := YeniKuyruk(dizin, 1<<30)
+	if err != nil {
+		t.Fatalf("YeniKuyruk: %v", err)
+	}
+
+	// sayaci sinirin hemen altina kur: ilk Yaz sayaci 999999'a, ikinci
+	// Yaz 1000000'a tasir (7 haneye gecis).
+	dosyaSayaci.Store(999998)
+
+	if err := k.Yaz("dns_queries", []map[string]any{{"idx": 0}}, 0); err != nil {
+		t.Fatalf("Yaz (idx=0, sayac=999999): %v", err)
+	}
+	if err := k.Yaz("dns_queries", []map[string]any{{"idx": 1}}, 0); err != nil {
+		t.Fatalf("Yaz (idx=1, sayac=1000000): %v", err)
+	}
+
+	d, err := k.Dosyalar()
+	if err != nil {
+		t.Fatalf("Dosyalar: %v", err)
+	}
+	if len(d) != 2 {
+		t.Fatalf("%d dosya, 2 olmaliydi: %+v", len(d), d)
+	}
+
+	// Dosyalar() eskiden yeniye doner: idx=0 (sayac 999999, ONCE uretildi)
+	// idx=1'den (sayac 1000000, SONRA uretildi) ONCE gelmeli.
+	ilkKayit, err := KuyruktanOku(d[0].Yol)
+	if err != nil {
+		t.Fatalf("KuyruktanOku(%s): %v", d[0].Yol, err)
+	}
+	if len(ilkKayit) != 1 {
+		t.Fatalf("ilk dosyada %d kayit, 1 olmaliydi", len(ilkKayit))
+	}
+	ilkIdx, _ := ilkKayit[0]["idx"].(float64)
+	if int(ilkIdx) != 0 {
+		t.Errorf("siralama bozuldu: Dosyalar()[0].idx = %v, 0 olmaliydi "+
+			"(sayac tasmasi (999999->1000000) string siralamasini bozdu, dosya=%s)",
+			ilkIdx, d[0].Yol)
 	}
 }
 
