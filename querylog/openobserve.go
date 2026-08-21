@@ -12,16 +12,15 @@ import (
 // o2Config, "openobserve" alt blogundan okunan ayarlar (bkz. tasarim
 // belgesi bolum 10).
 //
-// denetimStream BURADA AYRISTIRILIYOR AMA HICBIR YERE BAGLANMIYOR: denetim
-// kayitlarinin OpenObserve'e gonderilmesi ayri bir gorev (9c). Alani
-// simdiden ayristirmamizin sebebi Corefile yazarinin sozdizimini ONCEDEN
-// sabitleyebilmemiz -- alan OLU DEGIL, henuz TUKETILMEMIS; 9c bu deger
-// uzerinden denetim akisini OpenObserve'e baglayacak.
+// denetimStream, Gorev 9c ile tuketiliyor: openobserveKur bu degeri
+// storage.Store.OpenObserveBagla'ya gecirir, Store.DenetimYaz kayitlari
+// buraya gonderir (bkz. storage/store.go). DNS kayitlarindan (stream) AYRI
+// bir ad -- ikisi farkli OpenObserve stream'i.
 type o2Config struct {
 	adres         string
 	org           string
 	stream        string
-	denetimStream string // 9c'de tuketilecek (denetim kayitlarini OpenObserve'e gonderme)
+	denetimStream string
 	kuyruk        string
 }
 
@@ -144,9 +143,9 @@ func openobserveKur(cfg o2Config, corefileDir string) {
 	}
 
 	istemci := storage.YeniObserveIstemci(cfg.adres, cfg.org, kullanici, parola)
-	if state.OpenObserveBaglaTekSefer(istemci, kuyruk, cfg.stream) {
-		log.Infof("openobserve baglantisi kuruldu: adres=%s org=%s stream=%s kuyruk=%s",
-			cfg.adres, cfg.org, cfg.stream, kuyrukDizin)
+	if state.OpenObserveBaglaTekSefer(istemci, kuyruk, cfg.stream, cfg.denetimStream) {
+		log.Infof("openobserve baglantisi kuruldu: adres=%s org=%s stream=%s denetim_stream=%s kuyruk=%s",
+			cfg.adres, cfg.org, cfg.stream, cfg.denetimStream, kuyrukDizin)
 	}
 }
 

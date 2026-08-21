@@ -33,7 +33,7 @@ func newTestStoreObserve(t *testing.T) (*Store, *observetest.Sunucu) {
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
 	istemci := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	s.OpenObserveBagla(istemci, kuyruk, "dns_queries")
+	s.OpenObserveBagla(istemci, kuyruk, "dns_queries", "audit")
 	return s, sunucu
 }
 
@@ -388,6 +388,25 @@ func TestEskiKayitlariSilIsiBaslatirVeBeklemez(t *testing.T) {
 	if fark < -time.Hour || fark > time.Hour {
 		t.Errorf("silme siniri %v civarinda bekleniyordu, gelen %v (fark %v)",
 			beklenenSinir, time.UnixMicro(istekler[0].End), fark)
+	}
+}
+
+// Denetim kaydi kurcalanma kaniti -- saklama temizligi ONA DOKUNMAMALI.
+// Bu muafiyet BILINCLI: EskiKayitlariSil sadece s.stream'i (dns_queries)
+// siliyor, denetim stream'i (s.denetimStream) hic gecmiyor. Bu test o
+// bilinc kararini kilitliyor -- ileride biri "hepsini temizle" diye
+// denetimStream'i de silme kapsamina eklerse burada kirilir.
+func TestEskiKayitlariSilDenetimStreamineDokunmaz(t *testing.T) {
+	s, sunucu := newTestStoreObserve(t)
+
+	if _, err := s.EskiKayitlariSil(30 * 24 * time.Hour); err != nil {
+		t.Fatalf("EskiKayitlariSil: %v", err)
+	}
+
+	for _, istek := range sunucu.SilmeIstekleriKopyasi() {
+		if istek.Stream == "audit" {
+			t.Errorf("saklama temizligi denetim stream'ine silme istegi gonderdi: %+v", istek)
+		}
 	}
 }
 

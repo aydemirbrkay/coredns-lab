@@ -38,6 +38,7 @@ type Sunucu struct {
 
 	mu              sync.Mutex
 	silmeIstekleri  []SilmeIstegi
+	ingestIstekleri []IngestIstegi
 	ingestBasarisiz bool
 }
 
@@ -46,6 +47,15 @@ type SilmeIstegi struct {
 	Stream string
 	Start  int64 // mikrosaniye
 	End    int64 // mikrosaniye
+}
+
+// IngestIstegi, _json ucuna gelen bir istegin gozlemi. Hangi stream'e
+// gonderildigini gormek icin var -- eklKilitsiz stream adindan bagimsiz
+// hep ayni test tablosuna yazdigi icin (SQL sema tek stream taklidi), bu
+// olmadan testler "audit" ile "dns_queries"i ayirt edemez.
+type IngestIstegi struct {
+	Stream   string
+	Kayitlar []map[string]any
 }
 
 // Yeni, testin sonunda otomatik kapatilan bir sahte sunucu kurar.
@@ -127,6 +137,15 @@ func (s *Sunucu) SilmeIstekleriKopyasi() []SilmeIstegi {
 	return out
 }
 
+// IngestIstekleriKopyasi, _json ucuna gelen tum istekleri doner.
+func (s *Sunucu) IngestIstekleriKopyasi() []IngestIstegi {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]IngestIstegi, len(s.ingestIstekleri))
+	copy(out, s.ingestIstekleri)
+	return out
+}
+
 // ------------------------------------------------------------------ ingest
 
 func (s *Sunucu) ingest(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +174,7 @@ func (s *Sunucu) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	s.ingestIstekleri = append(s.ingestIstekleri, IngestIstegi{Stream: stream, Kayitlar: kayitlar})
 	err = s.eklKilitsiz(kayitlar)
 	s.mu.Unlock()
 	if err != nil {

@@ -63,7 +63,9 @@ func main() {
 		os.Exit(1)
 	}
 	istemci := storage.YeniObserveIstemci(*o2Adres, *o2Org, kullanici, parola)
-	store.OpenObserveBagla(istemci, nil, *o2Stream)
+	// denetimStream BILEREK bos: dbcheck denetim kaydi yazmiyor (DenetimYaz
+	// hic cagirmiyor), yalnizca dns_queries stream'ini okuyor.
+	store.OpenObserveBagla(istemci, nil, *o2Stream, "")
 
 	// WAL modunda yeni kayitlar bir sure -wal dosyasinda bekler. dbcheck ve
 	// DB Browser gercek SQLite motorunu kullandigi icin ikisini birlestirip

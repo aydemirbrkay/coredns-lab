@@ -215,6 +215,12 @@ type Store struct {
 	o2     *ObserveIstemci
 	kuyruk *Kuyruk
 	stream string
+
+	// denetimStream, DenetimYaz'in kayitlari gonderecegi stream (varsayilan
+	// "audit", bkz. querylog/openobserve.go:defaultO2Config). Bos olabilir
+	// (OpenObserveBagla eski imzayla ya da bos degerle cagrilmis olabilir);
+	// bu durumda DenetimYaz sessizce hicbir sey yapmaz -- bkz. asagida.
+	denetimStream string
 }
 
 // Open, DURUM veritabanini acar ve semayi uygular.
@@ -271,10 +277,16 @@ func Open(dsn string) (*Store, error) {
 // baslamadan once, TEK KEZ cagrilmalidir. Bugun bu kosul saglaniyor; ileride
 // bu metot sunucu/sink calismaya basladiktan SONRA cagrilirsa gercek bir veri
 // yarisi olusur.
-func (s *Store) OpenObserveBagla(o2 *ObserveIstemci, kuyruk *Kuyruk, stream string) {
+// denetimStream, DNS kayitlarindan (stream) AYRI bir stream'e gider (bkz.
+// tasarim belgesi bolum 1: "Denetim kaydi -> OpenObserve audit stream").
+// Ayni Store uzerinden ikisi de kilitsiz yaziliyor/okunuyor -- ustteki
+// ES ZAMANLILIK uyarisi (tek cagri, kurulum sirasinda) denetimStream icin
+// de aynen gecerli.
+func (s *Store) OpenObserveBagla(o2 *ObserveIstemci, kuyruk *Kuyruk, stream, denetimStream string) {
 	s.o2 = o2
 	s.kuyruk = kuyruk
 	s.stream = stream
+	s.denetimStream = denetimStream
 }
 
 // withPragmas, DSN'e modernc surucusunun anladigi pragma parametrelerini ekler.
@@ -418,6 +430,62 @@ func (s *Store) WriteBatch(events []Event) (int, error) {
 		return 0, fmt.Errorf("%w: %v", ErrKuyruklandi, err)
 	}
 	return len(events), nil
+}
+
+// denetimKayda, bir denetim olayini OpenObserve kaydina cevirir.
+//
+// Alanlar auth.Store.denetimDosyasinaYaz'in yerel yalnizca-ekleme dosyaya
+// yazdigiyla TUTARLI (ts, kullanici, eylem, detay, ip) -- ucu kopya ayni
+// olayi farkli bicimde anlatmasin. _timestamp mikrosaniye donusumu
+// eventKayda ile AYNI desen (yukarida) -- OpenObserve zaman indeksleme
+// icin bu alani bekliyor.
+func denetimKayda(ts time.Time, kullanici, eylem, detay, ip string) map[string]any {
+	return map[string]any{
+		"_timestamp": ts.UnixMicro(),
+		"ts":         ts.Format(time.RFC3339Nano),
+		"kullanici":  kullanici,
+		"eylem":      eylem,
+		"detay":      detay,
+		"ip":         ip,
+	}
+}
+
+// DenetimYaz, bir denetim olayini OpenObserve'deki denetim stream'ine
+// (varsayilan "audit") gonderir.
+//
+// Bu UCUNCU bir kopya -- auth.Store.Denetle zaten SQLite audit tablosuna
+// ve yerel yalnizca-ekleme JSONL dosyasina yaziyor (bkz. auth/auth.go);
+// ikisi de KALIYOR, burasi onlarin yerini almiyor (tasarim belgesi bolum
+// 2: "O3 yerinde kaliyor, ustune OpenObserve kopyasi ekleniyor").
+//
+// auth.Store.Denetle ile AYNI sozlesme: HATA DONMEZ, cagirani BLOKLAMAZ.
+// Denetim kaydi OpenObserve'e gonderilemedi diye giris/islem reddedilmemeli
+// -- SQLite ve yerel dosya kopyalari zaten birincil kanit.
+//
+// s.o2 nil ise (OpenObserveBagla hic cagrilmamis, ornegin testlerde ya da
+// baglanti kurulamadiysa) ya da denetimStream bos ise (yapilandirilmamis)
+// SESSIZCE hicbir sey yapmaz.
+//
+// Gonderilemezse (OpenObserve kapali) kayit KUYRUGA yazilir -- WriteBatch
+// ile AYNI yol. Kuyruk stream adini dosya adinda tasidigi icin (bkz.
+// kuyruk.go:Yaz/adiCoz) tahliye dongusu (TahliyeTuru) bunu ozel bir kod
+// olmadan dogru stream'e (audit) gonderir.
+func (s *Store) DenetimYaz(kullanici, eylem, detay, ip string) {
+	if s.o2 == nil || s.denetimStream == "" {
+		return
+	}
+
+	kayitlar := []map[string]any{denetimKayda(time.Now().UTC(), kullanici, eylem, detay, ip)}
+
+	if err := s.o2.Ingest(s.denetimStream, kayitlar); err != nil {
+		if s.kuyruk == nil {
+			log.Printf("denetim kaydi openobserve'e gonderilemedi ve kuyruk yok: %v", err)
+			return
+		}
+		if kerr := s.kuyruk.Yaz(s.denetimStream, kayitlar, 0); kerr != nil {
+			log.Printf("denetim kaydi gonderilemedi (%v) ve kuyruga da yazilamadi: %v", err, kerr)
+		}
+	}
 }
 
 // ------------------------------------------------------------------ okuma
@@ -769,6 +837,13 @@ func (s *Store) Reference() (Reference, error) {
 // erken 1 saat sonra gider). Donen int64 bu yuzden artik GERCEK silinen
 // kayit sayisi DEGIL -- her zaman 0. Isin gercekten yapilip yapilmadigi
 // OpenObserve tarafinda takip edilir; burasi yalnizca isi baslatip loglar.
+//
+// SADECE s.stream (dns_queries) silinir -- s.denetimStream (audit) BILEREK
+// bu fonksiyonun kapsamina ALINMADI. Denetim kaydi kurcalanma kaniti;
+// saklama suresi dolunca DNS gecmisi gibi silinirse kanit da kaybolur.
+// Gorev 9c: bu muafiyet ONCEDEN kazara dogruydu (fonksiyon zaten
+// denetimStream'i hic bilmiyordu); artik BILINCLI -- bkz.
+// TestEskiKayitlariSilDenetimStreamineDokunmaz.
 func (s *Store) EskiKayitlariSil(sakla time.Duration) (int64, error) {
 	if sakla <= 0 {
 		return 0, nil // 0 = temizlik kapali

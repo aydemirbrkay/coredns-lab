@@ -29,7 +29,7 @@ func newTestSink(t *testing.T, buffer, batch int, flush time.Duration) (*Sink, *
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
 	istemci := storage.YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	store.OpenObserveBagla(istemci, kuyruk, "dns_queries")
+	store.OpenObserveBagla(istemci, kuyruk, "dns_queries", "audit")
 
 	bus := state.NewEventBus()
 	return NewSink(store, bus, buffer, batch, flush), store, bus
@@ -80,7 +80,7 @@ func TestSinkKuyruklananFailedSayilmaz(t *testing.T) {
 	if err != nil {
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
-	store.OpenObserveBagla(istemci, kuyruk, "dns_queries")
+	store.OpenObserveBagla(istemci, kuyruk, "dns_queries", "audit")
 
 	bus := state.NewEventBus()
 	s := NewSink(store, bus, 128, 4, 50*time.Millisecond)

@@ -31,7 +31,7 @@ func TestOpenObserveBaglaTekSeferIkinciCagriyiYokSayar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
-	if !OpenObserveBaglaTekSefer(istemci1, kuyruk1, "stream1") {
+	if !OpenObserveBaglaTekSefer(istemci1, kuyruk1, "stream1", "audit1") {
 		t.Fatal("ilk cagri true donmeliydi (gercekten bagladi)")
 	}
 	if !OpenObserveHazir() {
@@ -43,7 +43,7 @@ func TestOpenObserveBaglaTekSeferIkinciCagriyiYokSayar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
-	if OpenObserveBaglaTekSefer(istemci2, kuyruk2, "stream2") {
+	if OpenObserveBaglaTekSefer(istemci2, kuyruk2, "stream2", "audit2") {
 		t.Fatal("ikinci cagri false donmeliydi (reload guvenligi -- ilk baglanti korunmali)")
 	}
 	if !OpenObserveHazir() {
@@ -57,7 +57,7 @@ func TestOpenObserveBaglaTekSeferStoreYoksaFalseDoner(t *testing.T) {
 	t.Cleanup(func() { _ = Close() })
 	_ = Close() // onceki testten kalan durum varsa temizle
 
-	if OpenObserveBaglaTekSefer(nil, nil, "") {
+	if OpenObserveBaglaTekSefer(nil, nil, "", "") {
 		t.Fatal("store kurulmadan bagla true donmemeliydi")
 	}
 	if OpenObserveHazir() {
@@ -78,7 +78,7 @@ func TestCloseOpenObserveBaglantisiniSifirlar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
-	OpenObserveBaglaTekSefer(istemci, kuyruk, "s")
+	OpenObserveBaglaTekSefer(istemci, kuyruk, "s", "a")
 	if !OpenObserveHazir() {
 		t.Fatal("bagla sonrasi hazir olmaliydi")
 	}

@@ -107,14 +107,14 @@ func SinkSayaclari() (yazilan, dusen, basarisiz, kuyruklanan uint64) {
 // cagri mi). querylog bunu yalnizca bilgi logu icin kullanir; kaynaklari
 // (Kuyruk, ObserveIstemci) bosuna kurmamak icin cagiran OpenObserveHazir'i
 // ONCEDEN kontrol etmeli.
-func OpenObserveBaglaTekSefer(o2 *storage.ObserveIstemci, kuyruk *storage.Kuyruk, stream string) bool {
+func OpenObserveBaglaTekSefer(o2 *storage.ObserveIstemci, kuyruk *storage.Kuyruk, stream, denetimStream string) bool {
 	mu.Lock()
 	defer mu.Unlock()
 
 	if o2Baglandi || store == nil {
 		return false
 	}
-	store.OpenObserveBagla(o2, kuyruk, stream)
+	store.OpenObserveBagla(o2, kuyruk, stream, denetimStream)
 	o2Baglandi = true
 	return true
 }

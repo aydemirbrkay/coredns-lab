@@ -47,7 +47,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	istemci := storage.YeniObserveIstemci(observeSunucu.URL, "default", "u", "p")
-	state.Store().OpenObserveBagla(istemci, kuyruk, "dns_queries")
+	state.Store().OpenObserveBagla(istemci, kuyruk, "dns_queries", "audit")
 
 	kod := m.Run()
 
