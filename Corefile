@@ -23,7 +23,7 @@
 
         # Saklama suresi: bu sureden eski kayitlar gunde bir silinir.
         # 0 = temizlik kapali (onerilmez; bkz. docs/gizlilik-notu.md).
-        sakla   720h
+        sakla   168h
     }
 
     # Panel DNS zincirine girmez, yalnizca bir HTTP sunucusu baslatir.

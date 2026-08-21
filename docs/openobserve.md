@@ -1,8 +1,9 @@
 # OpenObserve Kurulumu ve Kullanımı
 
-Bu belge, DNS sorgu ve denetim kayıtlarının tutulduğu OpenObserve
-kapsayıcısını **kurmayı, ilk kez çalıştırmayı, kayıtlara bakmayı, sorun
-gidermeyi** ve sistemin **kopya kayıt üretebilme ödünleşimini** anlatır.
+Bu belge, DNS sorgu kayıtlarının tutulduğu OpenObserve kapsayıcısını
+**kurmayı, ilk kez çalıştırmayı, kayıtlara bakmayı, sorun gidermeyi** ve
+sistemin **kopya kayıt üretebilme ödünleşimini** anlatır. (Denetim kayıtları
+henüz OpenObserve'e taşınmadı, bkz. bölüm 4.)
 
 Neden ayrı bir servis gerektiği ve tasarım kararlarının gerekçesi:
 [docs/projeyi-anlamak.md](projeyi-anlamak.md) (bölüm 1b, "tek süreç" ilkesinin
@@ -89,6 +90,31 @@ docker stop openobserve
 docker start openobserve
 ```
 
+### Kalan risk: parola `docker inspect` ile görünür
+
+`openobserve.env` dosyasının izinleri `docker-users` grubu dışındaki
+hesaplardan gizlenir (bkz. yukarıdaki adım), ama **aynı parola kapsayıcının
+kendi yapılandırmasına da gömülür** (`docker run -e
+ZO_ROOT_USER_PASSWORD=...`). Docker'da bunun **gerçek bir teknik çözümü
+yok**: Docker'a erişimi olan (yalnızca `docker-users` grubu üyeliği yeterli,
+`Administrators` olmak gerekmez) **herhangi bir yerel hesap**
+
+```powershell
+docker inspect openobserve
+```
+
+çalıştırarak kapsayıcının ortam değişkenlerini, dolayısıyla parolayı düz
+metin olarak okuyabilir. `--env-file` kullanmak bunu **çözmez** — `docker
+inspect` sonuçtaki ortam değişkenini yine gösterir, dosyanın kendisini değil
+konteyner yapılandırmasını okur.
+
+Bu, `openobserve.env` dosyasını `icacls` ile sahip/`SYSTEM`/`Administrators`
+üçlüsüne daraltmakla **tutarsızdır**: dosya kilitleniyor ama aynı sır
+kapsayıcı yapılandırmasında daha geniş bir gruba açık kalıyor. Bilinen
+hafifletme: bu makinedeki **`docker-users` grubu üyeliğini dar tut** —
+Docker'a erişimi olan her hesap zaten parolayı `docker inspect` ile
+okuyabildiği için, gerçek sınır dosya izni değil bu grubun üyeliğidir.
+
 ## 4. CoreDNS'in OpenObserve'i bulması
 
 `Corefile`'daki `querylog` bloğuna isteğe bağlı bir `openobserve` alt
@@ -110,6 +136,13 @@ querylog {
 }
 ```
 
+`denetim_stream` ayarı **şu an kullanılmıyor.** Değeri ayrıştırılıyor ama
+hiçbir yere bağlanmıyor — denetim kayıtları henüz OpenObserve'e
+gönderilmiyor, sadece yerelde (`auth.db`, `auth.db.denetim.log`) tutuluyor;
+bkz. [docs/gizlilik-notu.md](gizlilik-notu.md) bölüm 6. Bu ayar, denetim
+kayıtlarının da OpenObserve'e taşınacağı ileriki bir görev (9c) için
+şimdiden Corefile söz dizimini sabitliyor.
+
 Kimlik bilgisi CoreDNS tarafında iki katmanlı okunur: önce
 `OPENOBSERVE_KULLANICI`/`OPENOBSERVE_PAROLA` ortam değişkenleri, yoksa
 `Corefile` ile **aynı dizindeki** `openobserve.env` dosyası — yani
@@ -124,9 +157,11 @@ durması gerekiyor. Windows servisi olarak kurulumda ikinci katman
    `OPENOBSERVE_PAROLA` ile giriş yap.
 3. Sol menüden **Logs** (kayıt/log) bölümüne gir, organizasyon olarak
    `default` seçili olmalı.
-4. Stream açılır listesinden `dns_queries` (DNS sorgu kayıtları) ya da
-   `audit` (denetim kayıtları) seç. Menü adları sürüm güncellemeleriyle
-   değişebilir; aradığın şey "hangi stream'e bakacağını seçtiğin" ekran.
+4. Stream açılır listesinden `dns_queries` (DNS sorgu kayıtları) seç —
+   şu an OpenObserve'de bulunan tek stream bu. (Denetim kayıtları henüz
+   OpenObserve'e gönderilmiyor, bkz. bölüm 4.) Menü adları sürüm
+   güncellemeleriyle değişebilir; aradığın şey "hangi stream'e
+   bakacağını seçtiğin" ekran.
 5. Zaman aralığını seç ve sorguyu çalıştır. SQL sorgusu da yazabilirsin,
    örnek:
 

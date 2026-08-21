@@ -34,10 +34,14 @@ func defaultConfig() config {
 		batch:   256,
 		flush:   500 * time.Millisecond,
 		console: true,
-		// Varsayilan 30 gun. Suresiz DNS gecmisi bir gozetim sisteminde
+		// Varsayilan 7 gun. Suresiz DNS gecmisi bir gozetim sisteminde
 		// olculuLugu asar (KVKK md.4: "islendikleri amac icin gerekli olan
 		// sure kadar") ve tek bir dosya sizintisi yillarin gecmisini verir.
-		sakla: 30 * 24 * time.Hour,
+		// Deger onceden 30 gundu (720h); OpenObserve'e gecisten sonra 7
+		// gune (168h) dusuruldu -- bkz. docs/gizlilik-notu.md bolum 3:
+		// bir silme talebinin gercek tamamlanma suresi artik saklama
+		// suresine esit, kisa saklama ayni zamanda kisa silme demek.
+		sakla: 7 * 24 * time.Hour,
 		o2:    defaultO2Config(),
 	}
 }
@@ -310,7 +314,7 @@ func tahliyeTur() int {
 //	    batch   256
 //	    flush   500ms
 //	    console off
-//	    sakla   720h      (30 gun; 0 = temizlik kapali)
+//	    sakla   168h      (7 gun, varsayilan; 0 = temizlik kapali)
 //
 //	    openobserve {
 //	        adres           http://127.0.0.1:5080

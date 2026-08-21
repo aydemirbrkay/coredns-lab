@@ -8,6 +8,18 @@ import (
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
 )
 
+// defaultConfig().sakla 168 saat (7 gun) olmali -- Bulgu 1: bu deger daha
+// once 720h (30 gun) idi ve docs/gizlilik-notu.md "7 gune dusuruldu" derken
+// aslinda hicbir zaman dusurulmemis bir degisikligi anlatiyordu. Bu test o
+// belgenin artik dogru oldugunu kilitliyor.
+func TestDefaultConfigSaklaYediGun(t *testing.T) {
+	got := defaultConfig().sakla
+	want := 7 * 24 * time.Hour
+	if got != want {
+		t.Errorf("defaultConfig().sakla = %s, %s (168h) olmaliydi", got, want)
+	}
+}
+
 // openobserveOnStartup, openobserveKurFn'i (ag baglantisi, dosya sistemi
 // iceren gercek is) guvenliCalistir ile sarmali: panik ana goroutine'de
 // senkron olustugu icin sarilmazsa dogrudan DNS baslangicini cokertirdi

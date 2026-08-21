@@ -138,10 +138,14 @@ dizinini (Docker named volume) silmek gerekir. Hesaplar ayrı dosyada
 
 | Yer | İçerik |
 |---|---|
-| OpenObserve (Docker named volume, `openobserve-data`) | Sorgu geçmişi (`dns_queries` stream) ve denetim kaydının OpenObserve kopyası (`audit` stream) |
+| OpenObserve (Docker named volume, `openobserve-data`) | Sorgu geçmişi (`dns_queries` stream) |
 | `querylog.db` | Yalnızca cihaz adları ve gizleme listesi — sorgu geçmişi **artık burada değil** |
-| `auth.db` | Hesaplar (Argon2id hash'li parolalar), oturumlar |
+| `auth.db` | Hesaplar (Argon2id hash'li parolalar), oturumlar, **denetim kaydı** |
 | `auth.db.denetim.log` | Denetim kaydının yerel, yalnızca-ekleme kopyası — kurcalanamazlık için |
+
+Denetim kaydı **şu an yalnızca yerelde** (`auth.db` ve `auth.db.denetim.log`)
+tutuluyor, OpenObserve'e gönderilmiyor. Bu ileride eklenecek bir görevin
+konusu — bkz. [docs/openobserve.md](openobserve.md) bölüm 4.
 
 Sorgu geçmişi neden ayrı bir servise (OpenObserve) taşındı: ayrıntı ve
 ödünleşimler [docs/openobserve.md](openobserve.md)'de. Hesap bilgileri

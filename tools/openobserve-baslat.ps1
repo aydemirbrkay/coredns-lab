@@ -60,6 +60,15 @@
     Parola KONSOLA YAZILMAZ (bkz. querylog/kimlik.go: "PAROLA ASLA
     LOGLANMAZ" ilkesiyle tutarli). Gerekirse openobserve.env dosyasindan
     okunabilir.
+
+    KALAN RISK: parola `docker run -e ZO_ROOT_USER_PASSWORD=...` ile
+    kapsayici yapilandirmasina gomuluyor. `docker-users` grubundaki HER
+    yerel hesap (Administrators olmasi gerekmez) `docker inspect
+    openobserve` ile bu parolayi duz metin okuyabilir -- Docker'da bunun
+    teknik bir cozumu yok (`--env-file` de ayni sekilde gorunur olur).
+    openobserve.env'in icacls ile daraltilmasi bu riski KAPATMAZ, sadece
+    ikinci bir yolu kapatir. Ayrinti ve hafifletme:
+    docs/openobserve.md ("Kalan risk: parola docker inspect ile gorunur").
 #>
 [CmdletBinding()]
 param(
@@ -249,6 +258,48 @@ if (Test-Path -LiteralPath $envYol) {
 }
 
 # --- 3. Kapsayiciyi baslat (idempotent) ----------------------------------
+# Yeniden calistirma yolunda (var olan kapsayici bulunursa, calisiyor ya da
+# durmus) SESSIZCE kullanmadan once IMAJINI dogruluyoruz. "Sabitlenmis
+# surum" garantisi degerini yalnizca burada, gercekten kontrol edilirse
+# korur -- aksi halde 'openobserve' adinda ama 'latest' ya da eski bir
+# surumle olusturulmus bir kapsayici sessizce devam ettirilebilir ve
+# surume bagli ingest/arama/saklama silme uclarinin davranisi degisebilir
+# (bkz. docs/openobserve.md bolum 1).
+#
+# `docker inspect` var olmayan bir ad icin stderr'e yazip hata koduyla
+# doner; `docker info` kontrolundeki AYNI GEREKCEYLE (yukaridaki DIKKAT
+# notu) tercih gecici olarak 'Continue'ya cekiliyor.
+$eskiTercih = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$varOlanImajCiktisi = docker inspect -f '{{.Config.Image}}' $KapsayiciAdi 2>$null
+$inspectExit = $LASTEXITCODE
+$ErrorActionPreference = $eskiTercih
+
+$varOlanImaj = $null
+if ($inspectExit -eq 0) {
+    $varOlanImaj = ($varOlanImajCiktisi | Out-String).Trim()
+}
+
+if ($varOlanImaj -and $varOlanImaj -ne $Imaj) {
+    Write-Error @"
+Var olan '$KapsayiciAdi' adli kapsayici BEKLENEN imajla degil.
+
+  Kapsayicidaki imaj : $varOlanImaj
+  Beklenen (sabit) imaj: $Imaj
+
+Bu betik surum uyusmazligini SESSIZCE gecistirmez -- kayit yazma, arama ve
+saklama suresi silme uclarinin davranisi surume bagli (bkz.
+docs/openobserve.md bolum 1). Karari sana birakiyoruz, kapsayiciyi kendi
+basimiza silmiyoruz (veri birimi $VeriBirimi zaten korunuyor):
+
+  1. Kapsayiciyi kaldir (veri birimi SILINMEZ, kalir):
+       docker rm -f $KapsayiciAdi
+  2. Bu betigi tekrar calistir -- dogru, sabitlenmis imajla yeniden
+     olusturulacak.
+"@
+    exit 1
+}
+
 $calisanlar = @(docker ps --filter "name=^/$KapsayiciAdi`$" --format '{{.Names}}')
 if ($calisanlar -contains $KapsayiciAdi) {
     Write-Host "Kapsayici zaten calisiyor: $KapsayiciAdi (ikinci kez baslatilmiyor)"
