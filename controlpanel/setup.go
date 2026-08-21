@@ -26,6 +26,7 @@ import (
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
+	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
 var log = clog.NewWithPlugin("controlpanel")
@@ -210,10 +211,13 @@ func setup(c *caddy.Controller) error {
 	}
 	kimlik := auth.NewHandlers(authStore)
 
-	// Cihaz adi degisikligi de denetim kaydina dussun. Fonksiyon olarak
-	// baglaniyoruz ki controlpanel paketi auth deposunu tasimak zorunda
-	// kalmasin; tek ihtiyaci olan sey bu cagri.
-	DenetimYaziciAyarla(authStore.Denetle)
+	// Cihaz adi degisikligi de denetim kaydina dussun. Gorev 9c: hedef
+	// artik authStore.Denetle TEK BASINA degil -- denetimYazicisiOlustur
+	// SQLite/yerel-dosya (authStore.Denetle) VE OpenObserve (store.DenetimYaz,
+	// varsa) hedeflerinin IKISINE de yazan birlesik bir fonksiyon uretiyor.
+	// Tasarim belgesi bolum 2: "O3 yerinde kaliyor, ustune OpenObserve
+	// kopyasi ekleniyor" -- eski hedef DEGISMIYOR, ucuncusu EKLENIYOR.
+	DenetimYaziciAyarla(denetimYazicisiOlustur(authStore, state.Store()))
 
 	// Uzun omurlu baglantilarin oturumu yeniden dogrulayabilmesi icin.
 	OturumDogrulayiciAyarla(kimlik.OturumGecerliMi)
@@ -261,6 +265,31 @@ func setup(c *caddy.Controller) error {
 
 	// DNS zincirine eklenmiyoruz: AddPlugin cagrisi YOK.
 	return nil
+}
+
+// denetimYazicisiOlustur, HEM SQLite/yerel-dosya (auth.Store.Denetle) HEM
+// OpenObserve (storage.Store.DenetimYaz) hedefine yazan birlesik bir
+// DenetimYazici uretir.
+//
+// SIRA BILEREK auth ONCE, store SONRA: authStore.Denetle senkron ve HIZLI
+// (yerel SQLite + dosya); store.DenetimYaz basarisizlikta ag zaman asimina
+// kadar bekleyebilir (Ingest, bkz. storage/openobserve.go). Once birincil
+// kaniti guvenceye alip sonra ikincil kopyayi denemek, ag yavasligi
+// yuzunden SQLite yazisini geciktirmemek icin.
+//
+// store nil OLABILIR (savunmaci): state.Store() teorik olarak Init hic
+// cagrilmadan cagrilirsa nil doner. Bu durumda OpenObserve kopyasi
+// atlanir, SQLite/dosya kopyasi ETKILENMEZ -- storage.Store.DenetimYaz'in
+// kendisi de s.o2 nil ise zaten sessiz kalir, ama store'un KENDISI nil
+// olursa metot cagirmak panige yol acardi, o yuzden burada ayrica kontrol
+// ediliyor.
+func denetimYazicisiOlustur(authStore *auth.Store, store *storage.Store) DenetimYazici {
+	return func(kullanici, eylem, detay, ip string) {
+		authStore.Denetle(kullanici, eylem, detay, ip)
+		if store != nil {
+			store.DenetimYaz(kullanici, eylem, detay, ip)
+		}
+	}
 }
 
 // parse, su bicimleri kabul eder:
