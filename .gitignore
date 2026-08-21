@@ -18,3 +18,12 @@ coredns.exe
 
 # SDD calisma alani (defter, brief, rapor) -- git disi
 .superpowers/
+
+# OpenObserve kimlik bilgisi: kok kullanici parolasi duz metin tutuyor.
+# tools/openobserve-baslat.ps1 olusturur ve izinlerini sikilastirir --
+# ASLA commit edilmemeli.
+openobserve.env
+
+# OpenObserve'e ulasilamadiginda kayitlarin diskte biriktigi kuyruk
+# dizini (bkz. storage/kuyruk.go). Kisisel veri icerir, gecicidir.
+spool/

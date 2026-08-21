@@ -32,8 +32,12 @@ func TestSmokeIngestVeAra(t *testing.T) {
 
 	istek := map[string]any{
 		"query": map[string]any{
-			"sql":        `SELECT _timestamp, client_ip, qname FROM "dns_queries" WHERE client_ip = '10.0.0.1' ORDER BY _timestamp DESC`,
-			"start_time": time.Unix(0, 0).UnixMicro(),
+			"sql": `SELECT _timestamp, client_ip, qname FROM "dns_queries" WHERE client_ip = '10.0.0.1' ORDER BY _timestamp DESC`,
+			// start_time BILEREK 0 DEGIL (1 mikrosaniye): bkz.
+			// TestAramaBaslangicSifirIseGercekOpenObserveGibiHataVerir --
+			// tam 0 GERCEK sunucuda 400 "invalid time range" doner, bu
+			// smoke testin amaci o degil.
+			"start_time": int64(1),
 			"end_time":   time.Now().UnixMicro(),
 			"from":       0,
 			"size":       10,
@@ -108,5 +112,38 @@ func TestSmokeHistogram(t *testing.T) {
 	}
 	if fmt.Sprint(sonuc.Hits[0]["adet"]) != "2" {
 		t.Errorf("ilk kova adet = %v", sonuc.Hits[0]["adet"])
+	}
+}
+
+// TestAramaBaslangicSifirIseGercekOpenObserveGibiHataVerir, GERCEK
+// OpenObserve v0.92.2 sunucusuna karsi Gorev 9b'de tools/dbcheck
+// calistirilirken bulunan, belgelenmemis bir kisiti dogruluyor: start_time
+// TAM OLARAK 0 ise sunucu "invalid time range" ile 400 donuyor -- ayni
+// end_time gecerli olsa bile. 1 mikrosaniye gibi 0'dan farkli, pratikte
+// "epoch"la ayni anlama gelen bir deger sorunsuz calisiyor.
+//
+// storage/store.go:aralik bu yuzden bos Since'i time.Unix(0,0) YERINE
+// time.UnixMicro(1)'e cozuyor -- bu test o kalibrasyonun sahte sunucu
+// tarafini kilitliyor.
+func TestAramaBaslangicSifirIseGercekOpenObserveGibiHataVerir(t *testing.T) {
+	s := Yeni(t)
+
+	istek := map[string]any{
+		"query": map[string]any{
+			"sql":        `SELECT count(*) AS n FROM "dns_queries"`,
+			"start_time": int64(0),
+			"end_time":   time.Now().UnixMicro(),
+			"from":       0,
+			"size":       1,
+		},
+	}
+	ib, _ := json.Marshal(istek)
+	resp, err := http.Post(s.URL+"/api/default/_search", "application/json", bytes.NewReader(ib))
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, beklenen 400 (invalid time range)", resp.StatusCode)
 	}
 }

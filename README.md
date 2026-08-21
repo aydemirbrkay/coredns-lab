@@ -19,6 +19,22 @@ Faz 0 (ortam hazırlığı) senin yapacağın kısım — aşağıda test yolu v
 
 ## Hızlı başlangıç
 
+Sorgu kayıtları artık OpenObserve'de tutuluyor (bkz.
+[docs/openobserve.md](docs/openobserve.md)) — CoreDNS'i çalıştırmadan önce
+onu ayağa kaldır:
+
+```powershell
+.\tools\openobserve-baslat.ps1
+```
+
+Bu betik Docker Desktop'ın çalıştığını kontrol eder, OpenObserve
+kapsayıcısını (sabitlenmiş sürüm) başlatır ve gereken kimlik dosyasını
+(`openobserve.env`) oluşturur. Docker Desktop hiç kurulu değilse
+[docs/openobserve.md](docs/openobserve.md)'deki kurulum adımlarını izle.
+**DNS çözümlemesi bu adım atlansa bile çalışır** — OpenObserve kapalıyken
+yalnızca kayıt tutma ertelenir (kayıtlar diskte kuyruğa yazılıp servis
+dönünce gönderilir), DNS sorguları etkilenmez.
+
 ```
 go build -o coredns.exe .
 coredns.exe -conf Corefile
@@ -26,7 +42,8 @@ coredns.exe -conf Corefile
 
 Güvenlik duvarı uyarısı çıkarsa **"Özel ağlar"** kutusunu işaretle.
 
-Sunucu `0.0.0.0:53` dinler ve kayıtları `querylog.db` dosyasına yazar.
+Sunucu `0.0.0.0:53` dinler; sorgu kayıtları OpenObserve'e (`dns_queries`
+stream), cihaz adları ve gizleme listesi ise `querylog.db` dosyasına yazılır.
 
 ### Faz 0'ı bitirmeden test etmek
 
@@ -69,14 +86,15 @@ go run ./tools/dbcheck -db test.db
 3. Yeni terminalde: `nslookup instagram.com 127.0.0.1` → IP dönmeli
 4. CoreDNS penceresinde `[INFO] plugin/querylog: ...` satırı akmalı
 5. Telefondan bir site aç → satırlar telefonun IP'siyle akmalı (M1 bitti kriteri)
-6. `go run ./tools/dbcheck` → telefondan gelen kayıtlar görünmeli (M2 bitti kriteri)
+6. `go run ./tools/dbcheck` → telefondan gelen kayıtlar görünmeli (M2 bitti
+   kriteri; OpenObserve kapsayıcısının çalışıyor olması gerekir, bkz.
+   [docs/openobserve.md](docs/openobserve.md))
 
-DB Browser for SQLite kuruluysa `querylog.db` dosyasını açıp doğrudan da
-bakabilirsin:
-
-```sql
-SELECT * FROM dns_queries ORDER BY ts DESC LIMIT 20;
-```
+Sorgu kayıtları artık OpenObserve'de tutulduğu için `querylog.db`'yi DB
+Browser for SQLite ile açmak onları göstermez (o dosya artık yalnızca cihaz
+adlarını ve gizleme listesini tutuyor). Kayıtlara bakmak için ya
+`go run ./tools/dbcheck` kullan ya da OpenObserve'in kendi web arayüzü
+(bkz. [docs/openobserve.md, bölüm 5](docs/openobserve.md)).
 
 ---
 

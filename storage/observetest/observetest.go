@@ -238,6 +238,18 @@ func (s *Sunucu) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// start_time TAM OLARAK 0 ise GERCEK OpenObserve (v0.92.2) "invalid time
+	// range" ile 400 donuyor -- Gorev 9b'de tools/dbcheck GERCEK sunucuya
+	// karsi calistirilirken bulundu (storage/store.go:aralik bos Since'i
+	// eskiden time.Unix(0,0)'a cozuyordu). Belgelenmemis bir kisit,
+	// data_by_time_range'in saat hizalamasi gibi -- sahte sunucu bunu
+	// TASIMASA testler bu landmine'i bir daha yakalamaz.
+	if istek.Query.StartTime == 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"code":400,"message":"Error# [file_list] invalid time range"}`)
+		return
+	}
+
 	sqlMetni, args := yenidenYaz(istek.Query.SQL, istek.Query.StartTime, istek.Query.EndTime)
 	if istek.Query.Size > 0 {
 		sqlMetni += " LIMIT ? OFFSET ?"

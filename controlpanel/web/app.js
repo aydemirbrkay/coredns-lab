@@ -105,7 +105,9 @@ function cihazGoster(ip) {
 }
 
 // "?" isareti: kisaltmanin ne demek oldugunu gosterir. Metin sunucudan gelir,
-// buraya gomulmez -- kaynak schema.sql'deki ref_qtype / ref_rcode tablolari.
+// buraya gomulmez -- kaynak storage/referans.go'daki Go sabitleri (qtype/
+// rcode aciklamalari; eski ref_qtype/ref_rcode tablolari Gorev 6a'da
+// kaldirildi, veri artik veritabani gerektirmeyen statik bir sabit).
 function ne(metin) {
   if (!metin) return '';
   return `<span class="ne" data-ne="${esc(metin)}" role="button" tabindex="0"

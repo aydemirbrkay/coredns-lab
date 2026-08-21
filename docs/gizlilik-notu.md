@@ -53,21 +53,26 @@ anlamına gelir. KVKK açısından:
 
 ## 3. Ne kadar süre tutuluyor
 
-**Varsayılan: 30 gün.** Bu süreyi aşan kayıtlar günde bir kez otomatik
-silinir.
+**Varsayılan: 7 gün (168 saat).** Bu süreyi aşan kayıtlar günde bir kez
+otomatik silinir.
 
 Süre `Corefile` içinden değiştirilebilir:
 
 ```
 querylog {
-    sakla 720h     # 30 gün (varsayılan)
-    sakla 168h     # 7 gün
-    sakla 0        # temizliği kapat — önerilmez
+    sakla 168h     # 7 gun (varsayilan)
+    sakla 720h     # 30 gun
+    sakla 0        # temizligi kapat — onerilmez
 }
 ```
 
 KVKK md.4, kişisel verinin "işlendikleri amaç için gerekli olan süre kadar"
 tutulmasını ister. Süresiz DNS geçmişi bu ölçüyü aşar.
+
+Süre daha önce 30 gündü; kayıtlar OpenObserve'e taşındıktan sonra 7 güne
+düşürüldü. Sebep bölüm 5'te anlatılıyor: bir silme talebinin gerçek
+tamamlanma süresi artık saklama süresine eşit, bu yüzden kısa saklama aynı
+zamanda kısa silme demek.
 
 ## 4. Kim görebiliyor
 
@@ -84,32 +89,71 @@ erişilebilir (`127.0.0.1`).
 
 ## 5. Silme talebi
 
-Bir kişi kendi cihazının geçmişinin silinmesini isterse, yönetici panelden
+**Dürüstçe baştan söylemek gerekiyor: bu "anında silme" değil.** Bir kişi
+kendi cihazının geçmişinin kaldırılmasını isterse, yönetici panelden
 **Cihazlar** listesindeki silme işlemini kullanır. Bu işlem:
 
-- O cihaz adresine ait **tüm sorgu geçmişini** siler,
-- Cihazın **adını korur** (geçmiş silindi, cihaz tanımı değil),
-- **Denetim kaydına düşer** — geçmişi yok eden bir yetkinin izi kalmalı.
+- O cihaz adresini **gizleme listesine** ekler,
+- Cihazın **adını korur** (geçmiş gizlendi, cihaz tanımı değil),
+- **Denetim kaydına düşer** — geçmişi kaldıran bir yetkinin izi kalmalı.
 
 Uçtan uca: `DELETE /api/devices/{ip}/queries` (yönetici yetkisi ister).
 
-Tüm veriyi birden silmek için `querylog.db` dosyasını silmek yeterlidir;
-hesaplar ayrı dosyada (`auth.db`) durduğu için etkilenmez.
+### Ne oluyor, ne olmuyor
+
+**Anında olan:** cihaz panelin **hiçbir yerinde** görünmez olur — kayıt
+listesi, istatistikler, cihaz listesi, canlı akış, dışa aktarma. Bu filtre
+sunucu tarafında uygulanır; panele giden hiçbir istek bunu delemez.
+
+**Anında OLMAYAN:** veri diskte durmaya devam eder. Kayıtlar artık
+OpenObserve'de tutuluyor (bkz. bölüm 6) ve OpenObserve'de bir zaman aralığı
+silme işi en erken **1 saat sonra** işleniyor — anlık bir `DELETE` değil.
+Bu yüzden panelde ya da bu belgede **"silindi" ifadesi kullanılmıyor.**
+Doğru ifade şu:
+
+> **Anında görünmez olur, en geç saklama süresi (varsayılan 7 gün) içinde
+> diskten silinir.**
+
+"Silindi" demek, karşılanamayacağını bildiğimiz bir KVKK vaadi vermek
+olurdu — teknik gerçeklik "görünürlükten kaldırıldı ve saklama süresi
+dolunca gerçekten silinecek"tir, "şu an diskte yok" değil.
+
+### Gizlemeyi geri almak
+
+Gizleme **kalıcı değil**: yönetici panelden gizli cihazlar listesini
+(`GET /api/devices/hidden`) görüp bir cihazı yeniden görünür yapabilir
+(`DELETE /api/devices/{ip}/hidden`). Bu da denetim kaydına düşer. Bunun
+sebebi: aynı IP adresini sonradan farklı bir cihaz alabilir (DHCP);
+yönetici o adresi eski gizleme talebinden bağımsız olarak yeniden
+kullanabilmeli.
+
+Tüm veriyi birden kaldırmak için `querylog.db` dosyasını silmek **yeterli
+değil** — o dosya artık yalnızca cihaz adlarını ve gizleme listesini
+tutuyor. Sorgu geçmişi OpenObserve'de; oradaki veriyi tamamen silmek için
+saklama süresinin dolmasını beklemek ya da OpenObserve'ün kendi veri
+dizinini (Docker named volume) silmek gerekir. Hesaplar ayrı dosyada
+(`auth.db`) durduğu için hiçbirinden etkilenmez.
 
 ## 6. Veri nerede duruyor
 
-| Dosya | İçerik |
+| Yer | İçerik |
 |---|---|
-| `querylog.db` | Sorgu geçmişi |
-| `auth.db` | Hesaplar (Argon2id hash'li parolalar), oturumlar, denetim kaydı |
+| OpenObserve (Docker named volume, `openobserve-data`) | Sorgu geçmişi (`dns_queries` stream) ve denetim kaydının OpenObserve kopyası (`audit` stream) |
+| `querylog.db` | Yalnızca cihaz adları ve gizleme listesi — sorgu geçmişi **artık burada değil** |
+| `auth.db` | Hesaplar (Argon2id hash'li parolalar), oturumlar |
+| `auth.db.denetim.log` | Denetim kaydının yerel, yalnızca-ekleme kopyası — kurcalanamazlık için |
 
-İkisi **bilerek ayrı**: ölçüm verisi analiz için dışarı taşınabilir,
-paylaşılabilir, silinebilir — kimlik bilgileri onunla birlikte gitmemeli.
+Sorgu geçmişi neden ayrı bir servise (OpenObserve) taşındı: ayrıntı ve
+ödünleşimler [docs/openobserve.md](openobserve.md)'de. Hesap bilgileri
+**bilerek ayrı** kalmaya devam ediyor: ölçüm verisi analiz için dışarı
+taşınabilir, paylaşılabilir, silinebilir — kimlik bilgileri onunla birlikte
+gitmemeli.
 
 ### Bilinen sınırlar
 
-**Dosyalar şifresiz.** Düz SQLite dosyalarıdır. Diske fiziksel erişimi olan
-biri ya da o hesapla çalışan bir zararlı yazılım doğrudan okuyabilir.
+**Dosyalar/veri şifresiz.** `auth.db` düz bir SQLite dosyasıdır; OpenObserve
+verisi de kendi Docker biriminde şifrelenmeden durur. Diske fiziksel erişimi
+olan biri ya da o hesapla çalışan bir zararlı yazılım doğrudan okuyabilir.
 Disk şifrelemesi (BitLocker) ayrıca yapılmalıdır.
 
 **Dosya izinleri.** Varsayılan konumda dosyalar izinlerini bulundukları

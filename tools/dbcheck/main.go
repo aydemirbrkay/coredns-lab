@@ -1,6 +1,11 @@
-// dbcheck, querylog.db'yi komut satirindan gozle kontrol etmek icin.
+// dbcheck, querylog.db (cihaz adlari, gizleme listesi) VE OpenObserve'deki
+// (dns_queries stream) kayitlari komut satirindan gozle kontrol etmek icin.
 // DB Browser for SQLite kurulu degilse M2'nin "bitti kriteri"ni bununla
 // dogrulayabilirsin.
+//
+// Gorev 9a'dan once dns_queries de SQLite'taydi; gocten sonra Stats/
+// Devices/Query artik OpenObserve'e HTTP uzerinden gidiyor, bu yuzden
+// aractan once tools/openobserve-baslat.ps1 calistirilmis olmali.
 //
 //	go run ./tools/dbcheck -db querylog.db -limit 20
 package main
@@ -11,11 +16,12 @@ import (
 	"os"
 	"time"
 
+	"github.com/aydemirbrkay/coredns-lab/querylog"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
 func main() {
-	dbPath := flag.String("db", "querylog.db", "veritabani dosyasi")
+	dbPath := flag.String("db", "querylog.db", "veritabani dosyasi (cihaz adlari + gizleme listesi)")
 	limit := flag.Int("limit", 20, "gosterilecek kayit sayisi")
 	client := flag.String("client", "", "istemci IP'sine gore filtrele")
 	decision := flag.String("decision", "", "karara gore filtrele (allow/block)")
@@ -23,6 +29,16 @@ func main() {
 	window := flag.Duration("since", 24*time.Hour, "ozet penceresi")
 	checkpoint := flag.Bool("checkpoint", false,
 		"WAL'i ana dosyaya isle; DB Browser / VS Code gibi harici araclar icin")
+	// o2Adres/o2Org/o2Stream varsayilanlari querylog/setup.go:defaultO2Config
+	// ile AYNI DEGERLER -- Corefile'da "openobserve { ... }" alt blogu hic
+	// yazilmamissa (bugunku Corefile'daki durum) uretimde de bu degerler
+	// kullanilir. Buradaki tekrar yalnizca DUZ SABIT DEGERLER (parsing
+	// mantigi degil), degisirse iki yerin senkron kalmasi kolay.
+	o2Adres := flag.String("o2-adres", "http://127.0.0.1:5080", "openobserve adresi")
+	o2Org := flag.String("o2-org", "default", "openobserve organizasyonu")
+	o2Stream := flag.String("o2-stream", "dns_queries", "openobserve dns kayit stream'i")
+	corefileDir := flag.String("corefile-dir", ".",
+		"openobserve.env dosyasinin aranacagi dizin (Corefile ile ayni dizin olmali)")
 	flag.Parse()
 
 	store, err := storage.Open(*dbPath)
@@ -31,6 +47,23 @@ func main() {
 		os.Exit(1)
 	}
 	defer store.Close()
+
+	// OpenObserve baglantisini kur. Bunsuz Stats/Devices/Query her zaman
+	// storage.ErrObserveYok donerdi (bugune kadarki kirik davranis) --
+	// OpenObserveBagla hic cagrilmiyordu. Kuyruk BILEREK nil: dbcheck
+	// salt okunur bir arac, WriteBatch hic cagirmiyor, ve Query/Stats/
+	// Devices/EskiKayitlariSil kuyruga hic dokunmuyor (bkz. storage/
+	// store.go, storage/kuyruk.go:TahliyeTuru). Gercek bir kuyruk dizini
+	// acmak bu aracin sundugu deger karsisinda gereksiz bir yan etki
+	// olurdu.
+	kullanici, parola, kerr := querylog.KimlikOku(*corefileDir)
+	if kerr != nil {
+		fmt.Fprintln(os.Stderr, "OpenObserve'e baglanilamadi: kimlik bilgisi okunamadi:", kerr)
+		fmt.Fprintln(os.Stderr, "tools/openobserve-baslat.ps1 calistirildi mi?")
+		os.Exit(1)
+	}
+	istemci := storage.YeniObserveIstemci(*o2Adres, *o2Org, kullanici, parola)
+	store.OpenObserveBagla(istemci, nil, *o2Stream)
 
 	// WAL modunda yeni kayitlar bir sure -wal dosyasinda bekler. dbcheck ve
 	// DB Browser gercek SQLite motorunu kullandigi icin ikisini birlestirip
@@ -69,16 +102,14 @@ func main() {
 
 	st, err := store.Stats(storage.StatsFilter{Since: since, ClientIP: *client})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "ozet alinamadi:", err)
-		os.Exit(1)
+		openobserveHata("ozet alinamadi", err)
 	}
 	fmt.Printf("son %s: %d sorgu, %d engel, %d bypass, %d cihaz (%d aktif)\n\n",
 		*window, st.Total, st.Blocked, st.Bypass, st.Devices, st.Active)
 
 	devs, err := store.Devices(storage.DeviceFilter{Since: since})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "cihazlar alinamadi:", err)
-		os.Exit(1)
+		openobserveHata("cihazlar alinamadi", err)
 	}
 	if len(devs) > 0 {
 		fmt.Println("CIHAZLAR")
@@ -104,8 +135,7 @@ func main() {
 		Limit:     *limit,
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "sorgu basarisiz:", err)
-		os.Exit(1)
+		openobserveHata("sorgu basarisiz", err)
 	}
 
 	fmt.Printf("SON %d KAYIT\n", len(rows))
@@ -114,4 +144,16 @@ func main() {
 			e.TS.Format("15:04:05"), e.ClientIP, e.QType, e.QName,
 			e.Rcode, e.Decision, e.LatencyMS, e.Answers)
 	}
+}
+
+// openobserveHata, Stats/Devices/Query'den gelen bir hatayi ANLASILIR bir
+// mesajla basip cikar. Bu ucu OpenObserveBagla cagirildiktan sonra
+// cagirilan cagriler artik AGA gidiyor (bkz. Gorev 9b) -- hata genelde
+// "servis kapali" ya da "kimlik bilgisi yanlis" anlamina gelir, ciplak Go
+// hatasi (orn. "dial tcp ...: connectex...") kullaniciya hicbir sey
+// anlatmaz.
+func openobserveHata(baglam string, err error) {
+	fmt.Fprintf(os.Stderr, "OpenObserve'e baglanilamadi: %s: %v\n", baglam, err)
+	fmt.Fprintln(os.Stderr, "tools/openobserve-baslat.ps1 calistirildi mi?")
+	os.Exit(1)
 }

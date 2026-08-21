@@ -36,6 +36,56 @@ ve DNS kayıtlarını gerçek TLS bağlantılarıyla doğrulama var.
 
 ---
 
+## 1b. Mimari ilke güncellemesi: "tek süreç, dış bağımlılık yok" artık literal doğru değil
+
+Bu belgenin M0-M3 anlattığı dönemde proje **tek bir `.exe`** olarak
+çalışıyordu: CoreDNS gömülüydü, veritabanı (`querylog.db`, `auth.db`) aynı
+makinede düz SQLite dosyasıydı, ağ üzerinden konuştuğu tek şey üst akış DNS
+sunucularıydı (`forward`). Ayrı bir servis kurmaya, ayrı bir süreci ayakta
+tutmaya gerek yoktu — "tek süreç, dış bağımlılık yok" bu dönemde **gerçekten
+doğruydu**.
+
+DNS sorgu ve denetim kayıtlarının OpenObserve'e taşınmasıyla (bkz.
+[docs/openobserve.md](openobserve.md) ve tasarım belgesi
+[`docs/superpowers/specs/2026-08-20-openobserve-gecisi-design.md`](superpowers/specs/2026-08-20-openobserve-gecisi-design.md))
+bu artık **literal olarak doğru değil.** Bağımlılık zinciri şimdi dürüstçe
+şu:
+
+```
+CoreDNS kayit tutabilsin diye -> OpenObserve kapsayicisi calismali
+                               -> Docker Desktop calismali
+                               -> WSL2 calismali
+```
+
+OpenObserve OSS'in Windows için yayınlanmış bir binary'si yok (doğrulandı,
+bkz. tasarım belgesi bölüm 11) — bu yüzden Docker Desktop zorunlu bir
+bileşen oldu, "iyi olsa güzel olur"u değil.
+
+**Ama ilkenin *amacı* değişmedi.** "Tek süreç, dış bağımlılık yok"un asıl
+kazandırdığı şey hiçbir zaman "başka hiçbir yazılım çalıştırma" değildi;
+gerçek kazanım şuydu: **bir parça çökünce sistem veri kaybetmesin ve DNS
+durmasın.** Göç bu garantiyi biçim değiştirerek koruyor:
+
+- OpenObserve kapalıyken (Docker Desktop açılmamış, WSL2 henüz ayağa
+  kalkmamış, kapsayıcı durmuş) DNS çözümlemesi **hiç etkilenmez** — bu
+  zincire hiç girmez, `forward` doğrudan çalışmaya devam eder.
+- O sıradaki kayıtlar kaybolmaz: `storage/kuyruk.go`'daki disk kuyruğu
+  (spool) onları biriktirir, servis dönünce arka planda gönderir. Bu
+  aslında **bugünden daha güvenli**: eski tasarımda SQLite yazması
+  başarısız olursa kayıt gerçekten kayboluyordu; kuyruk sayesinde artık
+  kaybolmuyor.
+- Denetim kaydının kurcalanamazlığı da korunuyor: yerel yalnızca-ekleme
+  dosya (`auth.db.denetim.log`) **kalkmadı**, OpenObserve'e giden kopya
+  buna eklendi.
+
+Yani doğru okuma şu: **ilke aynı, gerçekleştirme yolu değişti.** Eskiden
+"dış bağımlılık yok" biçiminde sağlanan dayanıklılık, şimdi "dış
+bağımlılık var ama o bağımlılık kapalıyken de sistem çalışmaya devam
+ediyor ve veri kaybetmiyor" biçiminde sağlanıyor. Bu bilerek yapılmış bir
+ödünleşim, sessizce geçilmiş bir gerileme değil.
+
+---
+
 ## 2. Neden CoreDNS, neden kütüphane olarak
 
 Sıfırdan DNS sunucusu yazmak, protokolün kendisiyle uğraşmak demek: mesaj

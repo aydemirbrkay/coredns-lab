@@ -63,6 +63,21 @@ func kimlikOku(corefileDir string) (kullanici, parola string, err error) {
 	return dosyaKullanici, dosyaParola, nil
 }
 
+// KimlikOku, kimlikOku'nun DISA ACIK sarmalayicisi.
+//
+// NEDEN VAR: tools/dbcheck ayri bir "main" paketi ve querylog paketinin
+// kucuk harfli fonksiyonlarina erisemez. Iki secenek vardi -- (a) dbcheck
+// icinde BOM soyma/tirnak soyma/iki katmanli okuma mantiginin KUCUK BIR
+// ESDEGERINI yazmak ya da (b) tek satirlik bu sarmalayiciyi disa acmak.
+// (a) mantigi IKI YERDE tutmak demek: biri degisirse (ornegin BOM soyma
+// kaldirilsa) digeri sessizce eskir. (b) TEK dogruluk kaynagini koruyor,
+// bu yuzden secildi. kimlikOku'nun kendisi kucuk harfli KALDI (mevcut
+// testler ve openobserve.go cagirisi degismesin diye); bu yalnizca ince
+// bir disa acma katmani.
+func KimlikOku(corefileDir string) (kullanici, parola string, err error) {
+	return kimlikOku(corefileDir)
+}
+
 // envDosyasiOku, basit bir "KEY=VALUE" .env dosyasini okur.
 //
 // Dayanikli ayristirma: yorum satirlari (#), bos satirlar, '=' etrafindaki

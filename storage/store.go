@@ -426,9 +426,19 @@ func (s *Store) WriteBatch(events []Event) (int, error) {
 // varsayilanlari verir. _search ucu zaman araligini ZORUNLU tutuyor; eski
 // SQLite surumunde "sinirsiz" anlamina gelen sifir deger burada [epoch, su
 // an] araligina cevriliyor.
+//
+// BAS ICIN time.Unix(0, 0) DEGIL time.UnixMicro(1) KULLANILIYOR: Gorev 9b'de
+// tools/dbcheck GERCEK bir OpenObserve v0.92.2 sunucusuna karsi calistirilirken
+// bulundu -- start_time TAM OLARAK 0 mikrosaniye ise sunucu "invalid time
+// range" ile 400 doner (end_time gecerli olsa bile). Bu belgelenmemis bir
+// kisit, data_by_time_range'in saat hizalamasi zorunlulugu gibi (bkz.
+// openobserve.go:SaatBasinaYuvarla). 1 mikrosaniye pratikte "epoch"la ayni
+// anlama geliyor (sistemde bu kadar eski kayit olamaz) ama bu landmine'a
+// girmiyor. storage/observetest/observetest.go bu davranisi taklit edecek
+// sekilde kalibre edildi (bkz. TestAramaBaslangicSifirIseGercekOpenObserveGibiHataVerir).
 func aralik(bas, bit time.Time) (time.Time, time.Time) {
 	if bas.IsZero() {
-		bas = time.Unix(0, 0)
+		bas = time.UnixMicro(1)
 	}
 	if bit.IsZero() {
 		bit = time.Now()
