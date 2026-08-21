@@ -7,6 +7,7 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -128,11 +129,50 @@ func (o *ObserveIstemci) istek(yontem, url string, govde []byte, zamanAsimi time
 	}
 
 	if yanit.StatusCode < 200 || yanit.StatusCode >= 300 {
-		return nil, fmt.Errorf("openobserve %d: %s", yanit.StatusCode,
-			strings.TrimSpace(b.String()))
+		// Govdedeki "code" alanini AYRICA cikariyoruz: HTTP durum kodu
+		// (orn. 400) birden fazla farkli anlama gelebiliyor -- "arama
+		// yapilan stream henuz olusturulmadi" (code 20002, veri yok
+		// demek) ile gercek bir sorgu hatasi (orn. gecersiz zaman
+		// araligi) ikisi de 400 donuyor. Ara() bu ikisini AYIRT ETMEK
+		// zorunda (bkz. asagida govdeKodu), duz metin karsilastirmasi
+		// (HTTP govdesinde "not found" arama gibi) kirilgan olurdu --
+		// mesaj metni surumler arasi degisebilir, kod alani sabit.
+		var govdeYaniti struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		}
+		mesaj := strings.TrimSpace(b.String())
+		if json.Unmarshal(b.Bytes(), &govdeYaniti) == nil && govdeYaniti.Code != 0 {
+			return nil, &observeHatasi{httpKod: yanit.StatusCode, govdeKodu: govdeYaniti.Code, mesaj: mesaj}
+		}
+		return nil, fmt.Errorf("openobserve %d: %s", yanit.StatusCode, mesaj)
 	}
 	return b.Bytes(), nil
 }
+
+// observeHatasi, OpenObserve'un JSON govdesindeki "code" alanini tasiyan
+// bir HTTP hatasi. Ara() bu alana bakarak "stream henuz yok" (20002,
+// veri kaybi degil) ile gercek hatalari ayirt eder -- bkz. asagida
+// aramaStreamYokKodu.
+type observeHatasi struct {
+	httpKod   int
+	govdeKodu int
+	mesaj     string
+}
+
+func (e *observeHatasi) Error() string {
+	return fmt.Sprintf("openobserve %d: %s", e.httpKod, e.mesaj)
+}
+
+// aramaStreamYokKodu, OpenObserve'un (v0.92.2, adim 0 olcumu) hic ingest
+// edilmemis bir stream'e _search yapilinca dondugu govde kodu:
+//
+//	HTTP 400 {"code":20002,"message":"Search stream not found: dns_queries"}
+//
+// Taze bir kurulumda ilk DNS sorgusu ingest edilmeden panel bu hatayi
+// alir. Bu VERI KAYBI degil -- henuz veri YOK demektir; Ara() bunu bos
+// sonuc olarak ele alir (bkz. asagida).
+const aramaStreamYokKodu = 20002
 
 // AramaSonucu, _search ucunun bize gereken alanlari.
 type AramaSonucu struct {
@@ -163,6 +203,13 @@ func (o *ObserveIstemci) Ara(sql string, baslangic, bitis time.Time, limit, offs
 	url := fmt.Sprintf("%s/api/%s/_search", o.adres, o.org)
 	yanit, err := o.istek(http.MethodPost, url, govde, sorguZamanAsimi)
 	if err != nil {
+		var oe *observeHatasi
+		if errors.As(err, &oe) && oe.govdeKodu == aramaStreamYokKodu {
+			// Stream henuz olusturulmadi (hic ingest edilmemis): veri
+			// yok demek, hata degil. Taze kurulumda ilk DNS sorgusu
+			// gelmeden panel hata gostermemeli -- bos gostermeli.
+			return &AramaSonucu{}, nil
+		}
 		return nil, err
 	}
 

@@ -119,6 +119,47 @@ func TestAraIsPartialGelinceHataDondurur(t *testing.T) {
 	}
 }
 
+// Gorev 10: GERCEK sunucuya karsi bulundu. Taze bir kurulumda dns_queries
+// stream'i ilk DNS sorgusu ingest edilmeden var olmuyor; o ana kadar
+// _search'e her cagri HTTP 400 + {"code":20002,...} donuyor. Bu VERI KAYBI
+// degil -- henuz veri YOK demektir. Duzeltmeden once Ara() bunu genel bir
+// HTTP hatasi sayip donduruyordu, panel taze kurulumda "bos gosterge
+// panosu" yerine hata gosteriyordu.
+func TestAraStreamYokBosSonucDoner(t *testing.T) {
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"code":20002,"message":"Search stream not found: dns_queries","error_detail":"","trace_id":"x"}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s, err := o.Ara(`SELECT count(*) FROM "dns_queries"`, time.Unix(0, 1), time.Unix(100, 0), 10, 0)
+	if err != nil {
+		t.Fatalf("stream henuz yokken hata donmemeliydi: %v", err)
+	}
+	if s == nil || len(s.Hits) != 0 || s.Total != 0 || s.IsPartial {
+		t.Errorf("bos sonuc bekleniyordu, alinan: %+v", s)
+	}
+}
+
+// Ayni HTTP durum kodu (400) baska bir govde koduyla gelirse ozel muamele
+// GORMEMELI -- yalnizca 20002 "veri yok" anlamina gelir, baska bir 400
+// gercek bir hatadir (orn. gecersiz SQL, gecersiz zaman araligi) ve
+// sessizce yutulmamali.
+func TestAraBaskaGovdeKoduHataOlarakKalir(t *testing.T) {
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"code":10000,"message":"Error# [file_list] invalid time range"}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	_, err := o.Ara(`SELECT count(*) FROM "dns_queries"`, time.Unix(0, 1), time.Unix(100, 0), 10, 0)
+	if err == nil {
+		t.Fatal("baska bir govde kodu icin hata bekleniyordu")
+	}
+}
+
 func TestAraSorguGovdesiniDogruKurar(t *testing.T) {
 	var govde struct {
 		Query struct {

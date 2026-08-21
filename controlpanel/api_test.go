@@ -167,6 +167,38 @@ func TestStatsUcuOzetDoner(t *testing.T) {
 	}
 }
 
+// Gorev 10: GERCEK OpenObserve'e karsi bulundu. Taze bir kurulumda
+// dns_queries stream'i ilk DNS sorgusu ingest edilmeden var olmuyor;
+// storage.Ara duzeltilmeden once bu durumda panel /api/stats ve
+// /api/devices'ta hata donduruyordu ("bos gosterge panosu" yerine
+// hata ekrani) -- kullanicinin "hicbir sekilde hata kabul edilmiyor"
+// sartini ihlal ediyordu. Bu test observetest'in StreamYokOlarakIsaretle
+// ile o davranisi taklit ederek ucun 200 + bos veri dondugunu dogrular.
+func TestStatsVeDevicesUcuStreamHenuzYokkenHataVermez(t *testing.T) {
+	observeSunucu.StreamYokOlarakIsaretle(true)
+	defer observeSunucu.StreamYokOlarakIsaretle(false)
+
+	rec := istek(t, handleStats, "/api/stats?range=1h")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stats: beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+	var st storage.Stats
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("stats: json cozulemedi: %v", err)
+	}
+	if st.Total != 0 || st.Devices != 0 {
+		t.Errorf("stats: bos sonuc bekleniyordu, gelen: %+v", st)
+	}
+
+	rec = istek(t, handleDevices, "/api/devices?range=1h")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("devices: beklenen 200, gelen %d: %s", rec.Code, rec.Body)
+	}
+	if govde := strings.TrimSpace(rec.Body.String()); govde != "[]" {
+		t.Errorf("devices: bos dizi bekleniyordu, gelen: %s", govde)
+	}
+}
+
 func TestDevicesUcuBosDaOlsaDiziDoner(t *testing.T) {
 	// Cok dar bir pencere: hicbir kayit dusmemeli ama JSON "null" degil "[]"
 	// olmali, yoksa arayuzde .map patlar.

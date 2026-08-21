@@ -40,6 +40,7 @@ type Sunucu struct {
 	silmeIstekleri  []SilmeIstegi
 	ingestIstekleri []IngestIstegi
 	ingestBasarisiz bool
+	streamYok       bool
 }
 
 // SilmeIstegi, data_by_time_range ucuna gelen bir istegin gozlemi.
@@ -126,6 +127,21 @@ func (s *Sunucu) IngestBasarisizOlustur(basarisiz bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ingestBasarisiz = basarisiz
+}
+
+// StreamYokOlarakIsaretle, sonraki _search isteklerinin GERCEK
+// OpenObserve'un (v0.92.2) hic ingest edilmemis bir stream'e sorgu
+// gelince dondugu davranisi taklit etmesini saglar: HTTP 400 +
+// {"code":20002,"message":"Search stream not found: ..."}.
+//
+// Gorev 10'da GERCEK sunucuya karsi bulundu: taze bir kurulumda dns_queries
+// stream'i ilk DNS sorgusu ingest edilmeden var olmuyor. Bu paketteki
+// db her testin basinda tabloyu ONCEDEN olusturdugu icin (bkz. Yeni),
+// bu bayrak olmadan testler bu senaryoyu hic goremezdi.
+func (s *Sunucu) StreamYokOlarakIsaretle(yok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.streamYok = yok
 }
 
 // SilmeIstekleri, data_by_time_range ucuna gelen tum istekleri doner.
@@ -237,6 +253,15 @@ func sayiDegeri(v any) float64 {
 // ------------------------------------------------------------------ search
 
 func (s *Sunucu) search(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	streamYok := s.streamYok
+	s.mu.Unlock()
+	if streamYok {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"code":20002,"message":"Search stream not found: dns_queries","error_detail":"","trace_id":"observetest"}`)
+		return
+	}
+
 	var istek struct {
 		Query struct {
 			SQL       string `json:"sql"`
