@@ -138,14 +138,25 @@ dizinini (Docker named volume) silmek gerekir. Hesaplar ayrı dosyada
 
 | Yer | İçerik |
 |---|---|
-| OpenObserve (Docker named volume, `openobserve-data`) | Sorgu geçmişi (`dns_queries` stream) |
+| OpenObserve (Docker named volume, `openobserve-data`) | Sorgu geçmişi (`dns_queries` stream), denetim kaydının kopyası (`audit` stream) |
 | `querylog.db` | Yalnızca cihaz adları ve gizleme listesi — sorgu geçmişi **artık burada değil** |
 | `auth.db` | Hesaplar (Argon2id hash'li parolalar), oturumlar, **denetim kaydı** |
 | `auth.db.denetim.log` | Denetim kaydının yerel, yalnızca-ekleme kopyası — kurcalanamazlık için |
 
-Denetim kaydı **şu an yalnızca yerelde** (`auth.db` ve `auth.db.denetim.log`)
-tutuluyor, OpenObserve'e gönderilmiyor. Bu ileride eklenecek bir görevin
-konusu — bkz. [docs/openobserve.md](openobserve.md) bölüm 4.
+Denetim kaydı artık **üç** yerde tutuluyor: `auth.db` (SQLite `audit`
+tablosu), `auth.db.denetim.log` (yerel yalnızca-ekleme dosya) ve
+OpenObserve'in `audit` stream'i. İlk iki hedef panelin okuma yolu
+(`/api/audit`, yönetici rolü) hâlâ kullanıyor; OpenObserve kopyası şimdilik
+yalnızca üçüncü bir kanıt — bkz. [docs/openobserve.md](openobserve.md)
+bölüm 4. OpenObserve gönderimi başarısız olursa (servis kapalı) kayıt
+diske kuyruklanır ve servis geri gelince gönderilir; SQLite/dosya
+kopyaları bu durumdan etkilenmez, denetim asla sessizce kaybolmaz.
+
+**Saklama süresi denetim kaydını kapsamaz.** `dns_queries` stream'i 7
+günde bir otomatik temizlenirken (bkz. bölüm 3), `audit` stream'i bu
+temizlikten **muaf** — denetim kaydı kurcalanma kanıtı olduğu için süresiz
+tutulur (SQLite ve yerel dosya kopyaları zaten hiç silinmiyordu, bu
+sadece üçüncü kopyanın da aynı kurala uymasını sağlıyor).
 
 Sorgu geçmişi neden ayrı bir servise (OpenObserve) taşındı: ayrıntı ve
 ödünleşimler [docs/openobserve.md](openobserve.md)'de. Hesap bilgileri

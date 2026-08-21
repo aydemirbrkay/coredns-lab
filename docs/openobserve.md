@@ -136,12 +136,15 @@ querylog {
 }
 ```
 
-`denetim_stream` ayarı **şu an kullanılmıyor.** Değeri ayrıştırılıyor ama
-hiçbir yere bağlanmıyor — denetim kayıtları henüz OpenObserve'e
-gönderilmiyor, sadece yerelde (`auth.db`, `auth.db.denetim.log`) tutuluyor;
-bkz. [docs/gizlilik-notu.md](gizlilik-notu.md) bölüm 6. Bu ayar, denetim
-kayıtlarının da OpenObserve'e taşınacağı ileriki bir görev (9c) için
-şimdiden Corefile söz dizimini sabitliyor.
+`denetim_stream` ayarı (Görev 9c) panelin ürettiği denetim kayıtlarının
+(giriş, cihaz adı değişikliği, "beni sil" vb.) gönderileceği OpenObserve
+stream'inin adı. Denetim kaydı artık **üç** yerde tutuluyor: `auth.db`
+(SQLite `audit` tablosu), `auth.db.denetim.log` (yerel yalnızca-ekleme
+dosya) ve bu stream — bkz. [docs/gizlilik-notu.md](gizlilik-notu.md)
+bölüm 6. İlk iki hedef **değişmedi**, OpenObserve kopyası **eklendi**;
+panelin `/api/audit` ucu hâlâ SQLite'tan okuyor. Bu stream, saklama
+süresi temizliğinden (7 günlük varsayılan) **muaf** — denetim kaydı
+kurcalanma kanıtı, `dns_queries` gibi otomatik silinmiyor.
 
 Kimlik bilgisi CoreDNS tarafında iki katmanlı okunur: önce
 `OPENOBSERVE_KULLANICI`/`OPENOBSERVE_PAROLA` ortam değişkenleri, yoksa
