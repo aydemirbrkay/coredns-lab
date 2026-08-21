@@ -2,8 +2,8 @@
 
 Bu belge, DNS sorgu kayıtlarının tutulduğu OpenObserve kapsayıcısını
 **kurmayı, ilk kez çalıştırmayı, kayıtlara bakmayı, sorun gidermeyi** ve
-sistemin **kopya kayıt üretebilme ödünleşimini** anlatır. (Denetim kayıtları
-henüz OpenObserve'e taşınmadı, bkz. bölüm 4.)
+sistemin **kopya kayıt üretebilme ödünleşimini** anlatır. (Denetim kaydı da
+OpenObserve'e ayrı bir stream olarak gönderiliyor, bkz. bölüm 4.)
 
 Neden ayrı bir servis gerektiği ve tasarım kararlarının gerekçesi:
 [docs/projeyi-anlamak.md](projeyi-anlamak.md) (bölüm 1b, "tek süreç" ilkesinin
@@ -160,11 +160,10 @@ durması gerekiyor. Windows servisi olarak kurulumda ikinci katman
    `OPENOBSERVE_PAROLA` ile giriş yap.
 3. Sol menüden **Logs** (kayıt/log) bölümüne gir, organizasyon olarak
    `default` seçili olmalı.
-4. Stream açılır listesinden `dns_queries` (DNS sorgu kayıtları) seç —
-   şu an OpenObserve'de bulunan tek stream bu. (Denetim kayıtları henüz
-   OpenObserve'e gönderilmiyor, bkz. bölüm 4.) Menü adları sürüm
-   güncellemeleriyle değişebilir; aradığın şey "hangi stream'e
-   bakacağını seçtiğin" ekran.
+4. Stream açılır listesinden `dns_queries` (DNS sorgu kayıtları) ya da
+   `audit` (panelin ürettiği denetim kaydının kopyası, bkz. bölüm 4) seç.
+   Menü adları sürüm güncellemeleriyle değişebilir; aradığın şey "hangi
+   stream'e bakacağını seçtiğin" ekran.
 5. Zaman aralığını seç ve sorguyu çalıştır. SQL sorgusu da yazabilirsin,
    örnek:
 

@@ -111,6 +111,36 @@ type Store struct {
 	// sahteHash, var olmayan bir kullanici adi denendiginde dogrulanan
 	// kayit. Bkz. Giris -- zamanlama sizintisini kapatir.
 	sahteHash string
+
+	// ekDenetim, Denetle'nin SQLite/dosya kopyalarina EK olarak cagirdigi
+	// istege bagli ucuncu hedef (bkz. EkDenetimYazici).
+	//
+	// atomic.Pointer: controlpanel/setup.go reload sirasinda YAZIYOR (yeni
+	// authStore acilinca EkDenetimYazici tekrar cagrilir), Denetle ise HTTP
+	// handler goroutine'lerinden OKUYOR -- controlpanel/api.go'daki
+	// denetimYazici alaniyla AYNI risk, ayni koruma (duz bir fonksiyon
+	// degiskeni yaris kosuluna yol acardi).
+	ekDenetim atomic.Pointer[func(kullanici, eylem, detay, ip string)]
+}
+
+// EkDenetimYazici, denetim kaydinin GONDERILECEGI ek bir hedef baglar.
+//
+// Denetle bu paketin ICINDEKI iki hedefe (SQLite audit tablosu, yerel
+// yalnizca-ekleme dosya) yazdiktan SONRA bu kancayi da cagirir. auth paketi
+// storage'i IMPORT ETMEZ (katmanlama korunuyor, bkz. paket yorumu) -- bu
+// yuzden kanca somut bir OpenObserve/storage.Store tipi degil, duz bir
+// func aliyor; baglantiyi controlpanel/setup.go kurar.
+//
+// f nil verilirse kanca kaldirilir (Denetle sessizce atlar). Kanca panik
+// atarsa Denetle'nin geri kalanini etkilememesi cagiranin sorumlulugunda
+// degil -- ayri bir goroutine'de (bkz. controlpanel'deki denetim sink'i)
+// calistirmak cagiranin isi, burasi yalnizca senkron cagirir.
+func (s *Store) EkDenetimYazici(f func(kullanici, eylem, detay, ip string)) {
+	if f == nil {
+		s.ekDenetim.Store(nil)
+		return
+	}
+	s.ekDenetim.Store(&f)
 }
 
 // Open, auth veritabanini acar ve semayi uygular.
@@ -688,6 +718,15 @@ type AuditKaydi struct {
 
 // Denetle, bir olayi denetim kaydina yazar. Hata durumunda cagiran tarafi
 // bloklamaz -- denetim kaydi yazilamadi diye giris reddedilmemeli.
+//
+// Iki dahili hedefe (SQLite audit tablosu, yerel yalnizca-ekleme dosya)
+// yazdiktan SONRA, kayitliysa EkDenetimYazici kancasini da cagirir (bkz.
+// yukarida) -- bu, auth/api.go'nun DOGRUDAN cagirdigi TUM denetim
+// olaylarinin (giris, cikis, parola_degistir, kullanici yonetimi, kurulum)
+// ucuncu bir hedefe (OpenObserve, controlpanel/setup.go baglar) de
+// ulasmasini saglar. Eskiden bu baglanti yalnizca controlpanel paketindeki
+// bir sarmalayicidaydi ve auth/api.go'nun 13 dogrudan Denetle cagrisi o
+// sarmalayicidan HIC gecmiyordu (Gorev 9c inceleme Bulgu 1).
 func (s *Store) Denetle(kullanici, eylem, detay, ip string) {
 	simdi := time.Now().UTC()
 
@@ -699,6 +738,10 @@ func (s *Store) Denetle(kullanici, eylem, detay, ip string) {
 	}
 
 	s.denetimDosyasinaYaz(simdi, kullanici, eylem, detay, ip)
+
+	if f := s.ekDenetim.Load(); f != nil {
+		(*f)(kullanici, eylem, detay, ip)
+	}
 }
 
 // denetimDosyasinaYaz, kaydi yalnizca-ekleme dosyaya da dusurur.

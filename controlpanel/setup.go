@@ -26,7 +26,6 @@ import (
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
-	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
 var log = clog.NewWithPlugin("controlpanel")
@@ -211,13 +210,42 @@ func setup(c *caddy.Controller) error {
 	}
 	kimlik := auth.NewHandlers(authStore)
 
-	// Cihaz adi degisikligi de denetim kaydina dussun. Gorev 9c: hedef
-	// artik authStore.Denetle TEK BASINA degil -- denetimYazicisiOlustur
-	// SQLite/yerel-dosya (authStore.Denetle) VE OpenObserve (store.DenetimYaz,
-	// varsa) hedeflerinin IKISINE de yazan birlesik bir fonksiyon uretiyor.
-	// Tasarim belgesi bolum 2: "O3 yerinde kaliyor, ustune OpenObserve
-	// kopyasi ekleniyor" -- eski hedef DEGISMIYOR, ucuncusu EKLENIYOR.
-	DenetimYaziciAyarla(denetimYazicisiOlustur(authStore, state.Store()))
+	// Gorev 9c inceleme duzeltmesi (Bulgu 1): OpenObserve kopyasi eskiden
+	// BURADAN, yalnizca controlpanel'in kendi denetle() sarmalayicisindan
+	// gecen 3 olay (cihaz_adi, gecmis_gizle, gecmis_goster) icin baglaniyordu.
+	// auth/api.go'nun DOGRUDAN h.store.Denetle cagirdigi 13 olay (giris,
+	// cikis, parola_degistir, kullanici yonetimi, kurulum) o sarmalayicidan
+	// HIC gecmiyordu -- panelin en guvenlik-kritik olaylari OpenObserve'e
+	// hic ulasmiyordu.
+	//
+	// Duzeltme: kanca artik auth.Store.Denetle'nin KENDISINE baglaniyor
+	// (EkDenetimYazici) -- boylece TUM yollar (bu paketin sarmalayicisi
+	// dahil, cunku o da authStore.Denetle'yi cagiriyor) OpenObserve'e ulasir.
+	//
+	// Bulgu 2: gonderim ASENKRON -- denetimSink kucuk tamponlu bir kanal +
+	// tek isci goroutine ile Ingest ag cagrisini istek yolundan ayirir.
+	// Aksi halde (kanca dogrudan store.DenetimYaz cagirsaydi) her giris/
+	// parola_degistir/vb. istegi OpenObserve yavaslarsa/asilirsa
+	// ingestZamanAsimi'na (15sn, bkz. storage/openobserve.go) kadar
+	// bloklanirdi -- Bulgu 1 duzeltmesiyle bu artik TUM denetim olaylarini
+	// etkilerdi, yalnizca 3'unu degil.
+	//
+	// store nil OLABILIR (state.Init hic cagrilmadan state.Store()
+	// cagrilirsa): bu durumda kanca hic baglanmiyor, SQLite/dosya kopyasi
+	// (asagidaki DenetimYaziciAyarla) ETKILENMEZ.
+	var dSink *denetimSink
+	if store := state.Store(); store != nil {
+		dSink = yeniDenetimSink(store, denetimKanalTamponu)
+		authStore.EkDenetimYazici(dSink.Push)
+	}
+
+	// controlpanel'in KENDI denetim uclarindan (cihaz_adi, gecmis_gizle,
+	// gecmis_goster) gelen olaylar da authStore.Denetle'yi cagirir --
+	// imzalari zaten birebir ayni (DenetimYazici), ayrica bir sarmalayici
+	// GEREKMIYOR. authStore.Denetle'nin OpenObserve kancasi zaten yukarida
+	// baglandigi icin burada AYRICA store.DenetimYaz cagirmiyoruz -- aksi
+	// halde ayni olay OpenObserve'e IKI KEZ giderdi (cift yazma).
+	DenetimYaziciAyarla(authStore.Denetle)
 
 	// Uzun omurlu baglantilarin oturumu yeniden dogrulayabilmesi icin.
 	OturumDogrulayiciAyarla(kimlik.OturumGecerliMi)
@@ -241,6 +269,15 @@ func setup(c *caddy.Controller) error {
 			"auth.GuvenliCerezAyarla")
 	}
 
+	// denetimSink isci goroutine'i: reload ile eslenik yasam donguyu
+	// authStore ile ayni (asagida OnShutdown'da authStore.Close ile birlikte
+	// kapatiliyor). Start/Close nil aliciyla guvenli (store nil oldugunda
+	// dSink de nil kalir, bkz. yukarida).
+	c.OnStartup(func() error {
+		dSink.Start()
+		return nil
+	})
+
 	c.OnStartup(func() error {
 		// Yonlendirme tablosu her zaman guncelleniyor: reload'da dinleyici
 		// ayni kalsa da handler yenisiyle degisir.
@@ -252,6 +289,7 @@ func setup(c *caddy.Controller) error {
 	// RELOAD'da dinleyici kapatilmiyor, yalnizca eski auth baglantisi
 	// kapaniyor. OnStartup zaten yeni handler'i takti.
 	c.OnShutdown(func() error {
+		dSink.Close()
 		authStore.Close()
 		return nil
 	})
@@ -265,31 +303,6 @@ func setup(c *caddy.Controller) error {
 
 	// DNS zincirine eklenmiyoruz: AddPlugin cagrisi YOK.
 	return nil
-}
-
-// denetimYazicisiOlustur, HEM SQLite/yerel-dosya (auth.Store.Denetle) HEM
-// OpenObserve (storage.Store.DenetimYaz) hedefine yazan birlesik bir
-// DenetimYazici uretir.
-//
-// SIRA BILEREK auth ONCE, store SONRA: authStore.Denetle senkron ve HIZLI
-// (yerel SQLite + dosya); store.DenetimYaz basarisizlikta ag zaman asimina
-// kadar bekleyebilir (Ingest, bkz. storage/openobserve.go). Once birincil
-// kaniti guvenceye alip sonra ikincil kopyayi denemek, ag yavasligi
-// yuzunden SQLite yazisini geciktirmemek icin.
-//
-// store nil OLABILIR (savunmaci): state.Store() teorik olarak Init hic
-// cagrilmadan cagrilirsa nil doner. Bu durumda OpenObserve kopyasi
-// atlanir, SQLite/dosya kopyasi ETKILENMEZ -- storage.Store.DenetimYaz'in
-// kendisi de s.o2 nil ise zaten sessiz kalir, ama store'un KENDISI nil
-// olursa metot cagirmak panige yol acardi, o yuzden burada ayrica kontrol
-// ediliyor.
-func denetimYazicisiOlustur(authStore *auth.Store, store *storage.Store) DenetimYazici {
-	return func(kullanici, eylem, detay, ip string) {
-		authStore.Denetle(kullanici, eylem, detay, ip)
-		if store != nil {
-			store.DenetimYaz(kullanici, eylem, detay, ip)
-		}
-	}
 }
 
 // parse, su bicimleri kabul eder:

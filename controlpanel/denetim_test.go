@@ -3,19 +3,32 @@ package controlpanel
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 	"github.com/aydemirbrkay/coredns-lab/storage/observetest"
 )
 
-// denetimYazicisiOlustur, hem SQLite/yerel-dosya (auth.Store.Denetle) hem
-// OpenObserve (storage.Store.DenetimYaz) hedefine BIRLIKTE yazan bir
-// DenetimYazici uretir. Gorev 9c: setup.go daha once YALNIZCA
-// authStore.Denetle'yi bagliyordu, OpenObserve kopyasi HIC gitmiyordu --
-// tasarim belgesi bolum 2 ("O3 yerinde kaliyor, ustune OpenObserve
-// kopyasi ekleniyor") ihlal ediliyordu.
-func TestDenetimYazicisiOlusturHerIkiHedefeDeYazar(t *testing.T) {
+// Gorev 9c inceleme duzeltmesi: eskiden bu dosya denetimYazicisiOlustur adli
+// bir sarmalayicinin authStore.Denetle VE store.DenetimYaz'i AYNI ANDA,
+// SENKRON cagirdigini test ediyordu. Bu, iki inceleme bulgusuna yol acti:
+//
+//   - Bulgu 1: auth/api.go'nun DOGRUDAN h.store.Denetle cagirdigi 13 olay
+//     (giris, cikis, parola_degistir, kullanici yonetimi, kurulum) bu
+//     sarmalayicidan HIC gecmiyordu -- yalnizca controlpanel'in kendi 3
+//     olayi (cihaz_adi, gecmis_gizle, gecmis_goster) OpenObserve'e ulasiyordu.
+//   - Bulgu 2: store.DenetimYaz -> Ingest SENKRON ve HTTP handler icinden
+//     cagriliyordu; OpenObserve asilirsa istek 15sn'ye kadar bloklanirdi.
+//
+// Duzeltme: OpenObserve kancasi artik auth.Store.EkDenetimYazici ile
+// auth.Store.Denetle'nin ICINE baglaniyor (TUM olaylari kapsar) ve gonderim
+// denetimSink (kucuk tamponlu kanal + isci goroutine) uzerinden ASENKRON
+// yapiliyor (istek yolunu bloklamaz). controlpanel'in denetle() sarmalayicisi
+// artik SADECE authStore.Denetle'yi cagiriyor -- ayrica store.DenetimYaz
+// cagirmiyor, aksi halde authStore.Denetle'nin kendi kancasi zaten
+// OpenObserve'e yazdigi icin ayni olay IKI KEZ gonderilirdi (cift yazma).
+func TestDenetleSarmalayicisiHemSQLiteHemOpenObserveyeUlasirCiftYazmaYok(t *testing.T) {
 	authStore, err := auth.Open(filepath.Join(t.TempDir(), "auth.db"))
 	if err != nil {
 		t.Fatalf("auth.Open: %v", err)
@@ -36,40 +49,69 @@ func TestDenetimYazicisiOlusturHerIkiHedefeDeYazar(t *testing.T) {
 	istemci := storage.YeniObserveIstemci(sunucu.URL, "default", "u", "p")
 	store.OpenObserveBagla(istemci, kuyruk, "dns_queries", "audit")
 
-	yaz := denetimYazicisiOlustur(authStore, store)
-	yaz("yonetici1", "cihaz_adi", "10.0.0.5 -> salon", "127.0.0.1")
+	// setup.go'daki GERCEK baglanti sirasi: EkDenetimYazici (asenkron sink)
+	// + DenetimYaziciAyarla(authStore.Denetle) (SQLite/dosya, senkron).
+	sink := yeniDenetimSink(store, denetimKanalTamponu)
+	sink.Start()
+	t.Cleanup(sink.Close)
+	authStore.EkDenetimYazici(sink.Push)
+	DenetimYaziciAyarla(authStore.Denetle)
 
-	// SQLite kaydi hala olusuyor mu -- yalnizca OpenObserve'e BAKMIYORUZ,
-	// eski hedef SESSIZCE devre disi kalmis olmasin diye ayrica dogruluyoruz.
+	denetle("yonetici1", "cihaz_adi", "10.0.0.5 -> salon", "127.0.0.1")
+
+	// SQLite kaydi SENKRON olusmus olmali.
 	kayitlar, err := authStore.DenetimKayitlari(10)
 	if err != nil {
 		t.Fatalf("DenetimKayitlari: %v", err)
 	}
-	if len(kayitlar) != 1 {
-		t.Fatalf("SQLite'ta 1 denetim kaydi bekleniyordu, gelen: %d", len(kayitlar))
-	}
-	if kayitlar[0].Eylem != "cihaz_adi" {
-		t.Errorf("eylem = %q", kayitlar[0].Eylem)
+	if len(kayitlar) != 1 || kayitlar[0].Eylem != "cihaz_adi" {
+		t.Fatalf("SQLite'ta 1 denetim kaydi bekleniyordu, gelen: %+v", kayitlar)
 	}
 
-	// OpenObserve'e de gitmis mi.
-	istekler := sunucu.IngestIstekleriKopyasi()
-	if len(istekler) != 1 || istekler[0].Stream != "audit" {
-		t.Fatalf("audit stream'ine 1 ingest bekleniyordu, gelen: %+v", istekler)
+	// OpenObserve'e ASENKRON gider (denetimSink kanal+isci) -- kisa bir
+	// yoklamayla bekleniyor.
+	var istekler []observetest.IngestIstegi
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		istekler = sunucu.IngestIstekleriKopyasi()
+		if len(istekler) > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// TAM OLARAK 1 istek: cift yazma OLMAMALI (authStore.Denetle'nin kendi
+	// kancasi zaten OpenObserve'e yaziyor; denetle() sarmalayicisi AYRICA
+	// store.DenetimYaz cagirsaydi bu sayi 2 olurdu).
+	if len(istekler) != 1 {
+		t.Fatalf("TAM OLARAK 1 ingest istegi bekleniyordu (cift yazma olmamali), gelen: %d (%+v)",
+			len(istekler), istekler)
+	}
+	if istekler[0].Stream != "audit" {
+		t.Errorf("stream = %q, beklenen audit", istekler[0].Stream)
+	}
+	if len(istekler[0].Kayitlar) != 1 {
+		t.Fatalf("1 kayit bekleniyordu, gelen: %d", len(istekler[0].Kayitlar))
+	}
+	k := istekler[0].Kayitlar[0]
+	if k["kullanici"] != "yonetici1" || k["eylem"] != "cihaz_adi" {
+		t.Errorf("kayit yanlis: %+v", k)
 	}
 }
 
-// store nil olabilir (savunmaci): panik atmamali, SQLite kaydi yine de
-// olusmali -- OpenObserve tarafi opsiyonel, SQLite/dosya kopyasi degil.
-func TestDenetimYazicisiOlusturStoreNilIsePanikYokSQLiteYineDeYazar(t *testing.T) {
+// EkDenetimYazici hic baglanmadiysa (store nil, setup.go'daki savunmaci
+// kontrol) denetle() -> authStore.Denetle YINE DE SQLite/dosya kopyalarina
+// yazmali -- OpenObserve tarafi opsiyonel, SQLite/dosya kopyasi degil.
+func TestDenetleSarmalayicisiEkDenetimYaziciYokkenYineDeSQLiteYazar(t *testing.T) {
 	authStore, err := auth.Open(filepath.Join(t.TempDir(), "auth.db"))
 	if err != nil {
 		t.Fatalf("auth.Open: %v", err)
 	}
 	t.Cleanup(func() { authStore.Close() })
 
-	yaz := denetimYazicisiOlustur(authStore, nil)
-	yaz("yonetici1", "giris", "", "127.0.0.1")
+	DenetimYaziciAyarla(authStore.Denetle)
+
+	denetle("yonetici1", "giris", "", "127.0.0.1")
 
 	kayitlar, err := authStore.DenetimKayitlari(10)
 	if err != nil {

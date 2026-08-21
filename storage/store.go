@@ -488,6 +488,33 @@ func (s *Store) DenetimYaz(kullanici, eylem, detay, ip string) {
 	}
 }
 
+// DenetimKuyrukla, bir denetim olayini Ingest'i HIC DENEMEDEN dogrudan
+// diske kuyruklar (Gorev 9c inceleme Bulgu 2).
+//
+// DenetimYaz'dan (yukarida) FARKI: DenetimYaz once ag uzerinden Ingest'i
+// dener, yalnizca BASARISIZ olursa kuyruga duser -- yani en kotu durumda
+// ingestZamanAsimi (15sn, bkz. openobserve.go) kadar bloklayabilir.
+// Bu metot ag'a HIC dokunmaz, dogrudan yerel bir dosya yazmasidir.
+//
+// Kullanim yeri: controlpanel'deki denetim gonderim kanali DOLDUGUNDA
+// (cagiran HTTP handler'ini bloklamadan kaydi kaybetmemek icin) -- normal
+// akiste kanal isciyisi DenetimYaz'i kullanmaya devam eder, bu metot yalnizca
+// o ender "kanal dolu" durumunun kacis yolu.
+//
+// s.kuyruk nil ise (OpenObserveBagla hic cagrilmamis) ya da denetimStream
+// bos ise (yapilandirilmamis) SESSIZCE hicbir sey yapmaz -- DenetimYaz ile
+// AYNI guvenli-varsayilan davranis.
+func (s *Store) DenetimKuyrukla(kullanici, eylem, detay, ip string) {
+	if s.kuyruk == nil || s.denetimStream == "" {
+		return
+	}
+
+	kayitlar := []map[string]any{denetimKayda(time.Now().UTC(), kullanici, eylem, detay, ip)}
+	if err := s.kuyruk.Yaz(s.denetimStream, kayitlar, 0); err != nil {
+		log.Printf("denetim kaydi (kanal doluydu) kuyruga yazilamadi: %v", err)
+	}
+}
+
 // ------------------------------------------------------------------ okuma
 
 // aralik, bos birakilmis zaman sinirlarina OpenObserve'in kabul edecegi
