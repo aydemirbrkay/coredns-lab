@@ -161,6 +161,169 @@ func TestKuyrukUstSinirEnEskileriAtarEnYeniyiKorur(t *testing.T) {
 	}
 }
 
+// Ayni tikte (saat cozunurlugu kaba -- Windows'ta olculen adim ~0.5ms) art
+// arda cagrilan Yaz, HER batch icin AYRI bir dosya uretmeli. Gercek saate
+// guvenmek yerine "simdi" kancasi donduruluyor: bu, testi zamanlama
+// sansina degil, gercekten ayni ana denk gelen bir carpismaya dayandirir.
+// Ad carpismasi varsa eski os.WriteFile sessizce ustune yazar ve bir batch
+// kaybolur -- bu test tam da bu veri kaybini yakalamak icin var.
+func TestYazAyniTiktekiCagrilarBirbirininUstuneYazmaz(t *testing.T) {
+	eskiSimdi := simdi
+	defer func() { simdi = eskiSimdi }()
+	simdi = func() int64 { return 1755781200000000000 }
+
+	k, err := YeniKuyruk(t.TempDir(), 1<<30)
+	if err != nil {
+		t.Fatalf("YeniKuyruk: %v", err)
+	}
+
+	const n = 500
+	for i := 0; i < n; i++ {
+		if err := k.Yaz("dns_queries", []map[string]any{{"idx": i}}, 0); err != nil {
+			t.Fatalf("Yaz %d: %v", i, err)
+		}
+	}
+
+	dosyalar, err := k.Dosyalar()
+	if err != nil {
+		t.Fatalf("Dosyalar: %v", err)
+	}
+
+	gorulen := make(map[int]bool, n)
+	for _, d := range dosyalar {
+		kayitlar, err := KuyruktanOku(d.Yol)
+		if err != nil {
+			t.Fatalf("KuyruktanOku(%s): %v", d.Yol, err)
+		}
+		for _, kayit := range kayitlar {
+			idxF, ok := kayit["idx"].(float64)
+			if !ok {
+				t.Fatalf("beklenmeyen kayit: %+v", kayit)
+			}
+			gorulen[int(idxF)] = true
+		}
+	}
+
+	if len(gorulen) != n {
+		var eksik []int
+		for i := 0; i < n; i++ {
+			if !gorulen[i] {
+				eksik = append(eksik, i)
+			}
+		}
+		t.Fatalf("carpisma nedeniyle veri kayboldu: %d/%d batch bulundu, eksik idx: %v (dosya sayisi=%d)",
+			len(gorulen), n, eksik, len(dosyalar))
+	}
+}
+
+// Var olan bir dosya adiyla carpisma zorlandiginda (Yaz'in bir sonraki
+// cagrida uretecegi tam adi elle onceden olusturarak) Yaz sessizce ustune
+// yazmamali: sayaci artirip farkli bir ada yazmali. O_EXCL olmadan eski
+// os.WriteFile bu durumda var olan dosyanin icerigini sessizce silerdi.
+func TestYazVarOlanAdaCarpismaSessizceUstuneYazmaz(t *testing.T) {
+	eskiSimdi := simdi
+	defer func() { simdi = eskiSimdi }()
+	simdi = func() int64 { return 42 }
+
+	dizin := t.TempDir()
+	k, err := YeniKuyruk(dizin, 1<<20)
+	if err != nil {
+		t.Fatalf("YeniKuyruk: %v", err)
+	}
+
+	// Yaz'in bir sonraki cagrida uretecegi TAM adi onceden tahmin edip o
+	// dosyayi elle olusturarak carpismayi kesin olarak zorluyoruz.
+	sonrakiSayac := dosyaSayaci.Load() + 1
+	celismeYolu := filepath.Join(dizin, fmt.Sprintf("dns_queries-42-%06d-0.jsonl", sonrakiSayac))
+	oncedenVarIcerik := []byte("onceden-var-olan-icerik\n")
+	if err := os.WriteFile(celismeYolu, oncedenVarIcerik, 0o600); err != nil {
+		t.Fatalf("on-hazirlik yazilamadi: %v", err)
+	}
+
+	if err := k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0); err != nil {
+		t.Fatalf("Yaz: %v", err)
+	}
+
+	sonIcerik, err := os.ReadFile(celismeYolu)
+	if err != nil {
+		t.Fatalf("onceden var olan dosya kaybolmus: %v", err)
+	}
+	if string(sonIcerik) != string(oncedenVarIcerik) {
+		t.Errorf("onceden var olan dosyanin ustune yazilmis: %q", sonIcerik)
+	}
+
+	d, err := k.Dosyalar()
+	if err != nil {
+		t.Fatalf("Dosyalar: %v", err)
+	}
+	// onceden var olan dosya + Yaz'in urettigi (carpismayi asip farkli
+	// adla yazdigi) yeni dosya.
+	if len(d) != 2 {
+		t.Fatalf("2 dosya bekleniyordu (biri onceden var olan, biri yeni), bulundu: %+v", d)
+	}
+}
+
+// adiCoz, dosya adini sondan sabit sayida (deneme, sayac, zaman) segment
+// soyerek parcalar; kalan govde -- icinde '-' olsa bile -- stream sayilir.
+// Bu tabloda hem duz bir stream adi hem de '-' iceren bir stream adi
+// (dns-queries) doguruluyor.
+func TestAdiCoz(t *testing.T) {
+	durumlar := []struct {
+		ad           string
+		istenenOk    bool
+		istenenAkis  string
+		istenenDenem int
+	}{
+		{"dns_queries-1700000000000000000-000001-0.jsonl", true, "dns_queries", 0},
+		{"dns-queries-1700000000000000000-000042-2.jsonl", true, "dns-queries", 2},
+		{"a-b-c-1700000000000000000-000001-3.jsonl", true, "a-b-c", 3},
+		{"eksik-segment.jsonl", false, "", 0},
+		{"stream-zaman-sayac-deneme.jsonl", false, "", 0}, // deneme sayi degil
+	}
+	for _, d := range durumlar {
+		t.Run(d.ad, func(t *testing.T) {
+			akis, deneme, ok := adiCoz(d.ad)
+			if ok != d.istenenOk {
+				t.Fatalf("ok = %v, %v bekleniyordu", ok, d.istenenOk)
+			}
+			if !ok {
+				return
+			}
+			if akis != d.istenenAkis {
+				t.Errorf("stream = %q, %q bekleniyordu", akis, d.istenenAkis)
+			}
+			if deneme != d.istenenDenem {
+				t.Errorf("deneme = %d, %d bekleniyordu", deneme, d.istenenDenem)
+			}
+		})
+	}
+}
+
+// Ucdan uca: stream adinda '-' olan gercek bir Yaz/Dosyalar dongusu de
+// dogru calismali (adiCoz'un sentetik tablo testinin otesinde).
+func TestYazStreamAdindaTireOlanDurumuDogruCozer(t *testing.T) {
+	k, err := YeniKuyruk(t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatalf("YeniKuyruk: %v", err)
+	}
+	if err := k.Yaz("dns-queries", []map[string]any{{"a": 1}}, 1); err != nil {
+		t.Fatalf("Yaz: %v", err)
+	}
+	d, err := k.Dosyalar()
+	if err != nil {
+		t.Fatalf("Dosyalar: %v", err)
+	}
+	if len(d) != 1 {
+		t.Fatalf("%d dosya, 1 olmaliydi", len(d))
+	}
+	if d[0].Stream != "dns-queries" {
+		t.Errorf("stream = %q, \"dns-queries\" bekleniyordu", d[0].Stream)
+	}
+	if d[0].BelirsizDeneme != 1 {
+		t.Errorf("deneme = %d, 1 bekleniyordu", d[0].BelirsizDeneme)
+	}
+}
+
 // ------------------------------------------------------------- TahliyeTuru
 
 // Basarili gonderim dosyayi siler.
@@ -431,7 +594,7 @@ func TestTahliyeBaglantiReddiKesinSayilirTuruBitirir(t *testing.T) {
 func TestTahliyeTamamenBozukDosyaIngestCagrilmaz(t *testing.T) {
 	dizin := t.TempDir()
 	k, _ := YeniKuyruk(dizin, 1<<20)
-	bozukYol := filepath.Join(dizin, "dns_queries-1-0.jsonl")
+	bozukYol := filepath.Join(dizin, "dns_queries-1-000000-0.jsonl")
 	if err := os.WriteFile(bozukYol, []byte("bu gecerli json degil\n{de gecersiz\n"), 0o600); err != nil {
 		t.Fatalf("bozuk dosya yazilamadi: %v", err)
 	}
@@ -468,7 +631,7 @@ func TestTahliyeTamamenBozukDosyaIngestCagrilmaz(t *testing.T) {
 func TestTahliyeKismenBozukDosyaSaglamKayitlariGonderir(t *testing.T) {
 	dizin := t.TempDir()
 	k, _ := YeniKuyruk(dizin, 1<<20)
-	yol := filepath.Join(dizin, "dns_queries-1-0.jsonl")
+	yol := filepath.Join(dizin, "dns_queries-1-000000-0.jsonl")
 	icerik := "{\"client_ip\":\"10.0.0.1\"}\nbu satir gecersiz json\n{\"client_ip\":\"10.0.0.2\"}\n"
 	if err := os.WriteFile(yol, []byte(icerik), 0o600); err != nil {
 		t.Fatalf("dosya yazilamadi: %v", err)

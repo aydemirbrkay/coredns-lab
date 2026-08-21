@@ -21,9 +21,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+// simdi, "su an"i UnixNano olarak doner. Degisken olmasinin tek sebebi:
+// testler saati sabitleyip ayni-tik carpismasini gercek saat sansina
+// bel baglamadan deterministik olarak zorlayabilsin.
+var simdi = func() int64 { return time.Now().UnixNano() }
+
+// dosyaSayaci, surec ici benzersizlik icin kullanilan atomik sayac. Ad
+// carpismasi artik SADECE saat cozunurlugune bagli degil: her Yaz cagrisi
+// bu sayactan farkli bir deger alir. Surec yeniden baslayinca sayac
+// sifirlanir ama bu sorun degil -- yeni zaman damgasi bir onceki surecin
+// en buyuk damgasindan daima buyuk olacagi icin dosya adi siralamasi
+// (Dosyalar()'in dayandigi string karsilastirmasi) kronolojik kalir.
+var dosyaSayaci atomic.Uint64
 
 type Kuyruk struct {
 	dizin    string
@@ -44,10 +58,37 @@ func YeniKuyruk(dizin string, ustSinirBayt int64) (*Kuyruk, error) {
 	return &Kuyruk{dizin: dizin, ustSinir: ustSinirBayt}, nil
 }
 
+// adAdaySayisi, ayni dosya adiyla karsilasilirsa Yaz'in kac kez farkli bir
+// sayac degeriyle yeniden denedigi. Sayac atomik ve her denemede kesin
+// olarak artan bir deger urettigi icin pratikte ilk denemede basarili
+// olunur; bu sinir sadece "sonsuz donguye girme" garantisi icindir.
+const adAdaySayisi = 5
+
 // Yaz, bir batch'i kuyruga alir.
 //
-// Dosya adi: <stream>-<zaman>-<deneme>.jsonl
-// Deneme sayaci ADDA tutuluyor ki cokme sonrasi da korunsun.
+// Dosya adi: <stream>-<zaman>-<sayac>-<deneme>.jsonl
+//
+// Benzersizlik saat cozunurlugune bel baglamiyor: Windows'ta time.Now()
+// cozunurlugu kaba oldugu icin (bu makinede olculdu: bos dongude art
+// arda 2000 cagrinin 2000'i ayni nanosaniye degerini dondurdu) ayni tikte
+// yazilan iki batch, sadece zaman damgasina guvenilseydi ayni adi
+// uretebilirdi. Sayac (surec ici atomik, sifir dolgulu sabit genislikte)
+// bu carpismayi zamanlamadan bagimsiz cozer -- zaman once gelmeye devam
+// eder ki Dosyalar()'in dayandigi dosya adi string siralamasi kronolojik
+// kalsin, sayac sadece AYNI tik icindeki sirayi belirler.
+//
+// Sayacin surec yeniden baslayinca sifirlanmasi sorun degil: yeni surecte
+// uretilecek ilk zaman damgasi onceki surecin en buyuk damgasindan daima
+// buyuk olacagi icin genel siralama yine de kronolojik kalir.
+//
+// O_EXCL ile ad carpismasi ayrica sessiz olmaktan cikariliyor: dosya zaten
+// varsa (ayni ad her nedense once uretilmis olsun) ustune YAZILMAZ, sayaci
+// artirip yeniden denenir; adAdaySayisi tukenirse hata donulur. Boylece
+// carpisma ya cozulur ya da gorunur bir hata olur -- asla sessiz veri
+// kaybi olmaz.
+//
+// Deneme sayaci (belirsizDeneme) ADDA tutuluyor ki cokme sonrasi da
+// korunsun.
 func (k *Kuyruk) Yaz(stream string, kayitlar []map[string]any, belirsizDeneme int) error {
 	if len(kayitlar) == 0 {
 		return nil
@@ -62,16 +103,39 @@ func (k *Kuyruk) Yaz(stream string, kayitlar []map[string]any, belirsizDeneme in
 		b.Write(satir)
 		b.WriteByte('\n')
 	}
+	icerik := []byte(b.String())
 
-	ad := fmt.Sprintf("%s-%d-%d.jsonl", stream, time.Now().UnixNano(), belirsizDeneme)
-	yol := filepath.Join(k.dizin, ad)
+	zaman := simdi()
 
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	if err := os.WriteFile(yol, []byte(b.String()), 0o600); err != nil {
+	var f *os.File
+	var sonHata error
+	for deneme := 0; deneme < adAdaySayisi; deneme++ {
+		sayac := dosyaSayaci.Add(1)
+		ad := fmt.Sprintf("%s-%d-%06d-%d.jsonl", stream, zaman, sayac, belirsizDeneme)
+		yol := filepath.Join(k.dizin, ad)
+
+		acilan, err := os.OpenFile(yol, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			f = acilan
+			break
+		}
+		if !os.IsExist(err) {
+			return fmt.Errorf("kuyruga yazilamadi: %w", err)
+		}
+		sonHata = err
+	}
+	if f == nil {
+		return fmt.Errorf("kuyruga yazilamadi: ad carpismasi %d denemede cozulemedi: %w", adAdaySayisi, sonHata)
+	}
+	defer f.Close()
+
+	if _, err := f.Write(icerik); err != nil {
 		return fmt.Errorf("kuyruga yazilamadi: %w", err)
 	}
+
 	return k.buda()
 }
 
@@ -154,9 +218,14 @@ func (k *Kuyruk) dosyalarKilitsiz() ([]KuyrukDosyasi, error) {
 	return out, nil
 }
 
-// adiCoz, "<stream>-<zaman>-<deneme>.jsonl" adini parcalar.
+// adiCoz, "<stream>-<zaman>-<sayac>-<deneme>.jsonl" adini parcalar.
+//
+// Stream adinda '-' bulunabilecegi icin (orn. "dns-queries") bastan
+// bolmek yerine sondan sabit sayida (deneme, sayac, zaman) segment
+// soyulur; kalan govde -- ne olursa olsun -- stream sayilir.
 func adiCoz(ad string) (stream string, deneme int, ok bool) {
 	govde := strings.TrimSuffix(ad, ".jsonl")
+
 	son := strings.LastIndexByte(govde, '-')
 	if son < 0 {
 		return "", 0, false
@@ -165,12 +234,22 @@ func adiCoz(ad string) (stream string, deneme int, ok bool) {
 	if err != nil {
 		return "", 0, false
 	}
+	deneme = d
 	govde = govde[:son]
+
+	// sayac segmentini soy
 	son = strings.LastIndexByte(govde, '-')
 	if son < 0 {
 		return "", 0, false
 	}
-	return govde[:son], d, true
+	govde = govde[:son]
+
+	// zaman segmentini soy
+	son = strings.LastIndexByte(govde, '-')
+	if son < 0 {
+		return "", 0, false
+	}
+	return govde[:son], deneme, true
 }
 
 func (k *Kuyruk) Sil(yol string) error {
