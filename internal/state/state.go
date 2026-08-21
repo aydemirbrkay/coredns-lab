@@ -20,6 +20,7 @@ var (
 	store      *storage.Store
 	bus        *EventBus
 	kurulanDSN string
+	o2Baglandi bool
 )
 
 // Init, paylasilan durumu bir kez kurar. Birden fazla eklenti setup'i
@@ -89,6 +90,45 @@ func SinkSayaclari() (yazilan, dusen, basarisiz, kuyruklanan uint64) {
 	return 0, 0, 0, 0
 }
 
+// OpenObserveBaglaTekSefer, store'a OpenObserve baglantisini SADECE hic
+// kurulmamissa baglar.
+//
+// storage.Store.OpenObserveBagla'nin kendi dokumantasyonu acikca soyluyor:
+// bu metot o2/kuyruk/stream alanlarini KILITSIZ yazar ve YALNIZCA kurulum
+// sirasinda, sunucu/sink baslamadan once, TEK KEZ cagrilmalidir; sonradan
+// tekrar cagrilirsa GERCEK bir veri yarisi olusur. CoreDNS ise OnStartup'i
+// HER reload'da yeniden calistirir -- store singleton oldugu (reload'lar
+// arasi AYNI nesne, bkz. Init) icin ikinci bir baglama cagrisi, o anda
+// hala calismakta olan ONCEKI sink'in kilitsiz okudugu alanlara tam da o
+// veri yarisini yaratirdi. Bu fonksiyon farki tek yerde kapatiyor: ikinci
+// ve sonraki cagrilar SESSIZCE hicbir sey yapmaz, ilk baglanti korunur.
+//
+// Donen deger: bu cagrinin GERCEKTEN baglayip baglamadigi (ilk basarili
+// cagri mi). querylog bunu yalnizca bilgi logu icin kullanir; kaynaklari
+// (Kuyruk, ObserveIstemci) bosuna kurmamak icin cagiran OpenObserveHazir'i
+// ONCEDEN kontrol etmeli.
+func OpenObserveBaglaTekSefer(o2 *storage.ObserveIstemci, kuyruk *storage.Kuyruk, stream string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+
+	if o2Baglandi || store == nil {
+		return false
+	}
+	store.OpenObserveBagla(o2, kuyruk, stream)
+	o2Baglandi = true
+	return true
+}
+
+// OpenObserveHazir, OpenObserveBaglaTekSefer'in daha once basariyla
+// cagrilip cagrilmadigini soyler. querylog OnStartup'ta Kuyruk/
+// ObserveIstemci gibi kaynaklari reload'larda bosuna yeniden kurmamak
+// icin bunu once kontrol eder.
+func OpenObserveHazir() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return o2Baglandi
+}
+
 // KurulanDSN, veritabaninin GERCEKTEN hangi dosyayla acildigini doner.
 //
 // Reload'da Corefile'daki dsn degistirilse bile ilk acilan dosya
@@ -128,6 +168,6 @@ func Close() error {
 	}
 
 	err := store.Close()
-	store, kurulanDSN = nil, ""
+	store, kurulanDSN, o2Baglandi = nil, "", false
 	return err
 }

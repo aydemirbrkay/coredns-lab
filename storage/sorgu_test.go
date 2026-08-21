@@ -118,3 +118,37 @@ func TestKovaSorgusuBeyazlisteKontrol(t *testing.T) {
 		t.Errorf("bilinmeyen aralik 1h varsayilan olmaliydi: %s", q2)
 	}
 }
+
+// bucketFor/bucketEtiket (store.go) BUGUN tam olarak kovaSorgusu'nun
+// beyaz listesiyle (kovaBeyazListe) birebir eslesiyor -- ama bu eslesme
+// KAZARA dogru, kilitleyen bir test yoktu. Eger biri ileride bucketFor'a
+// yeni bir genislik eklerse (ya da beyazlisteyi daraltirsa) kovaSorgusu
+// bunu SESSIZCE "1h" yedegine dusurur ve panelin histogrami operatore
+// hicbir hata gorunmeden yanlis genislikte cizilir.
+//
+// Bu test bucketFor'un URETEBILECEGI HER genislik icin bucketEtiket'in
+// donen etiketin GERCEKTEN kovaBeyazListe'de (kovaSorgusu'nun kullandigi
+// TEK kaynak, sorgu.go) oldugunu dogruluyor. bucketFor dort dalli: <=1h,
+// <=6h, <=24h, digerleri; her dalin sinirini ve icini sinayarak dordunu
+// de kapsiyoruz.
+func TestBucketEtiketHerZamanBeyazlistede(t *testing.T) {
+	pencereler := []time.Duration{
+		time.Minute,         // <=1h dali, ic
+		time.Hour,           // <=1h dali, sinir
+		3 * time.Hour,       // <=6h dali, ic
+		6 * time.Hour,       // <=6h dali, sinir
+		12 * time.Hour,      // <=24h dali, ic
+		24 * time.Hour,      // <=24h dali, sinir
+		48 * time.Hour,      // digerleri dali, ic
+		30 * 24 * time.Hour, // digerleri dali, genis
+	}
+	for _, pencere := range pencereler {
+		kova := bucketFor(pencere)
+		etiket := bucketEtiket(kova)
+		if !kovaBeyazListe[etiket] {
+			t.Errorf("bucketFor(%s) = %s -> bucketEtiket = %q, kovaSorgusu'nun "+
+				"beyaz listesinde YOK; kovaSorgusu bunu sessizce 1h'e dusurur",
+				pencere, kova, etiket)
+		}
+	}
+}

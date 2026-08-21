@@ -1,6 +1,7 @@
 package querylog
 
 import (
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -23,6 +24,7 @@ type config struct {
 	flush   time.Duration
 	console bool
 	sakla   time.Duration // saklama suresi; 0 = temizlik kapali
+	o2      o2Config      // openobserve alt blogu; bkz. openobserve.go
 }
 
 func defaultConfig() config {
@@ -36,6 +38,7 @@ func defaultConfig() config {
 		// olculuLugu asar (KVKK md.4: "islendikleri amac icin gerekli olan
 		// sure kadar") ve tek bir dosya sizintisi yillarin gecmisini verir.
 		sakla: 30 * 24 * time.Hour,
+		o2:    defaultO2Config(),
 	}
 }
 
@@ -67,6 +70,21 @@ func setup(c *caddy.Controller) error {
 	// Sayaclari panele acalim: onceden written/dropped/failed hicbir HTTP
 	// ucundan gorunmuyordu, yani operator kac kayit dustugunu goremiyordu.
 	state.SinkSayaclariAyarla(sink.Stats)
+
+	// OpenObserve baglantisini kur. Sink'in kendi OnStartup'indan ONCE
+	// KAYDEDILIYOR: sink baslamadan once o2/kuyruk baglanmis olmali,
+	// aksi halde storage.Store.OpenObserveBagla'nin uyardigi veri
+	// yarisina duseriz (bkz. storage/store.go). state.OpenObserveHazir()
+	// kontrolu IDEMPOTENT calismasini saglar: reload'da tekrar
+	// cagrilirsa (store singleton, ayni nesne) Kuyruk/ObserveIstemci
+	// bosuna yeniden kurulmaz ve state.OpenObserveBaglaTekSefer zaten
+	// ikinci gercek baglanmayi engeller.
+	c.OnStartup(func() error {
+		if state.Ready() && !state.OpenObserveHazir() {
+			openobserveKur(cfg.o2, filepath.Dir(c.File()))
+		}
+		return nil
+	})
 
 	c.OnStartup(func() error {
 		if sink == nil {
@@ -279,6 +297,14 @@ func tahliyeTur() int {
 //	    flush   500ms
 //	    console off
 //	    sakla   720h      (30 gun; 0 = temizlik kapali)
+//
+//	    openobserve {
+//	        adres           http://127.0.0.1:5080
+//	        org             default
+//	        stream          dns_queries
+//	        denetim_stream  audit
+//	        kuyruk          spool
+//	    }
 //	}
 func parse(c *caddy.Controller) (config, error) {
 	cfg := defaultConfig()
@@ -365,6 +391,11 @@ func parse(c *caddy.Controller) (config, error) {
 					return cfg, c.Errf("sakla suresi negatif olamaz")
 				}
 				cfg.sakla = d
+
+			case "openobserve":
+				if err := parseOpenObserve(c, &cfg.o2); err != nil {
+					return cfg, err
+				}
 
 			default:
 				return cfg, c.Errf("bilinmeyen ayar %q", c.Val())

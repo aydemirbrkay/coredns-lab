@@ -81,6 +81,20 @@ func cihazSorgusu(f DeviceFilter) string {
 	return q + " GROUP BY client_ip ORDER BY adet DESC"
 }
 
+// kovaBeyazListe, kovaSorgusu'nun kabul ettigi histogram araliklarinin TEK
+// kaynagi -- panelin guncel pencere genislikleri. Paket seviyesinde tutulur
+// (fonksiyon icinde degil) ki bucketFor/bucketEtiket'in (store.go) URETTIGI
+// her deger BUNA karsi test edilebilsin: bkz. sorgu_test.go:
+// TestBucketEtiketHerZamanBeyazlistede. Bu iki yer birbirinden BAGIMSIZ
+// duplike bir liste tutsaydi, biri guncellenip digeri unutulunca test bunu
+// yakalayamazdi -- ayni kaynagi paylasmalari sart.
+var kovaBeyazListe = map[string]bool{
+	"5m":  true,
+	"15m": true,
+	"1h":  true,
+	"6h":  true,
+}
+
 // kovaSorgusu, zaman ekseni icin histogram sorgusu.
 //
 // Kova etiketi SQL parcasi, deger degil: histogram()'un araligi saat dilimi
@@ -88,14 +102,7 @@ func cihazSorgusu(f DeviceFilter) string {
 // kullanir. Kova etiketi METIN donuyor ("2026-08-20T08:15:00", saat dilimi
 // yok) -- adim 0 olcumu. Cagiran UTC kabul edip yerele cevirecek.
 func kovaSorgusu(f StatsFilter, kova string) string {
-	// Beyaz liste: panelin guncel pencere genlikleri.
-	beyazliste := map[string]bool{
-		"5m":  true,
-		"15m": true,
-		"1h":  true,
-		"6h":  true,
-	}
-	if !beyazliste[kova] {
+	if !kovaBeyazListe[kova] {
 		// Bilinmeyen araligi sessiz kalmayip 1h varsayilan sec.
 		kova = "1h"
 	}
