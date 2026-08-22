@@ -272,6 +272,69 @@ async function yukleOzet() {
   chizTopDomains(st.top_domains);
 }
 
+// ------------------------------------------------------------ sistem durumu
+
+// Bayti okunabilir hale getirir. Kuyruk boyutu bayt cinsinden gelir ama
+// "209715200" kimseye bir sey anlatmaz.
+function bayt(n) {
+  if (!n) return '0 B';
+  const birim = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  while (n >= 1024 && i < birim.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n : n.toFixed(1)) + ' ' + birim[i];
+}
+
+const sayi = (n) => Number(n ?? 0).toLocaleString('tr-TR');
+
+// Sistem durumu: kayit boru hattinin sagligi.
+//
+// Neden ayri bir bolum: kayit kaybinin IKI kaynagi var ve ikisi de daha
+// once yalnizca log satirlarindan gorulebiliyordu.
+//   1) Sink tamponu (buffer) dolarsa Push kaydi duserir  -> "dusen"
+//   2) Disk kuyrugu ust siniri asarsa en eski dosyalar SILINIR -> "budanan"
+// Ikisi de GERCEK kayip. "kuyruklanan" ise kayip DEGIL: OpenObserve'e
+// ulasilamadi, kayitlar diskte bekliyor ve servis donunce gonderilecek --
+// kuyrugun var olma sebebi tam olarak bu. Ayrimi bozmamak onemli, aksi
+// halde kuyruk isini yaptigi anda panel yaniltici sekilde kirmizi olurdu.
+async function yukleSistem() {
+  const h = await getir('/api/health');
+  const k = h.kayit || {};
+  const q = h.kuyruk || {};
+
+  const saatler = h.saklama_saat ?? 0;
+  const saklama = saatler === 0
+    ? 'süresiz (temizlik kapalı)'
+    : (saatler % 24 === 0 ? `${saatler / 24} gün` : `${saatler} saat`);
+
+  const satirlar = [
+    ['Yazılan',     sayi(k.yazilan),     'OpenObserve'e başarıyla gönderilen kayıt'],
+    ['Düşen',       sayi(k.dusen),       'tampon dolu olduğu için atılan kayıt — GERÇEK kayıp'],
+    ['Kuyruklanan', sayi(k.kuyruklanan), 'OpenObserve'e ulaşılamadı, diskte bekliyor — kayıp değil'],
+    ['Başarısız',   sayi(k.basarisiz),   'ne gönderilebildi ne kuyruğa yazılabildi — GERÇEK kayıp'],
+    ['Kuyruk',      `${sayi(q.dosya)} dosya · ${bayt(q.bayt)}`, 'gönderilmeyi bekleyen disk kuyruğu'],
+    ['Budanan',     `${sayi(q.budanan_dosya)} dosya · ${bayt(q.budanan_bayt)}`,
+                    'kuyruk üst sınırı (200 MB) aşıldığı için silinen en eski dosyalar — GERÇEK kayıp'],
+    ['Saklama',     saklama,             'kayıtlar bu süre sonunda OpenObserve'den silinir'],
+    ['Veritabanı',  h.veritabani_hazir ? 'hazır' : 'kapalı', 'durum verisinin tutulduğu SQLite'],
+  ];
+
+  $('sistem').innerHTML = satirlar.map(([ad, deger, aciklama]) => `
+    <div class="sistem-oge">
+      <span class="sistem-ad">${esc(ad)} ${ne(aciklama)}</span>
+      <span class="sistem-deger">${esc(deger)}</span>
+    </div>`).join('');
+
+  // Kayip varsa sessiz gecme. Kuyruklanan burada BILEREK sayilmiyor.
+  const kayip = Number(k.dusen ?? 0) + Number(k.basarisiz ?? 0) + Number(q.budanan_dosya ?? 0);
+  const uyari = $('sistem-uyari');
+  uyari.hidden = kayip === 0;
+  if (kayip > 0) {
+    uyari.textContent = 'Kayıt kaybı var: ' +
+      `${sayi(k.dusen)} düşen, ${sayi(k.basarisiz)} başarısız, ${sayi(q.budanan_dosya)} budanan dosya. ` +
+      'Düşen sayısı artıyorsa Corefile'da querylog buffer değerini artır.';
+  }
+}
+
 // Cihaz etiketini uretir: isim verilmisse "Salon TV (192.168.1.50)".
 function cihazEtiketi(d) {
   return d.client_name ? `${d.client_name} (${d.client_ip})` : d.client_ip;
@@ -779,7 +842,7 @@ function olaylariBagla() {
 
 async function tazele() {
   try {
-    await Promise.all([yukleOzet(), yukleCihazlar()]);
+    await Promise.all([yukleOzet(), yukleCihazlar(), yukleSistem()]);
     if (!$('tab-kayitlar').hidden) await yukleKayitlar();
     hata(null);
   } catch (e) {

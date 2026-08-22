@@ -574,6 +574,24 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 			"hesap":         akisHesap,
 		},
 		"argon2_zirve_eszamanlilik": auth.ArgonZirve(),
+		// Saklama suresi: "verim ne kadar duruyor" sorusunun cevabi.
+		// 0 = temizlik kapali (kayitlar suresiz durur).
+		"saklama_saat": state.Saklama().Hours(),
+	}
+
+	// Kuyruk durumu: OpenObserve'e ulasilamayinca kayitlar diske yazilir
+	// (kayip DEGIL). Ama ust sinir asilirsa en eski dosyalar SILINIR -- o
+	// gercek kayiptir ve tek gorunur oldugu yer burasi.
+	//
+	// Hata sessizce yutuluyor: saglik ucu, kuyruk dizini okunamadi diye
+	// tamamen cevapsiz kalmamali; diger sayaclar hala degerli.
+	if kd, err := state.Store().KuyrukDurumu(); err == nil {
+		govde["kuyruk"] = map[string]any{
+			"dosya":         kd.DosyaSayisi,
+			"bayt":          kd.ToplamBayt,
+			"budanan_dosya": kd.BudananDosya, // ust sinir asildi, SILINDI = kayip
+			"budanan_bayt":  kd.BudananBayt,
+		}
 	}
 	if b := state.Bus(); b != nil {
 		govde["yayin"] = map[string]any{

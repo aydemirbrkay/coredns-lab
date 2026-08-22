@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -43,6 +44,13 @@ type Kuyruk struct {
 	dizin    string
 	ustSinir int64
 	mu       sync.Mutex
+
+	// Budama sayaclari: ust sinir asildigi icin SILINEN dosyalar. Bu
+	// gercek veri kaybidir (kayitlar OpenObserve'e hic ulasmadi) ve
+	// daha once hicbir yere yansimiyordu. Atomik, cunku Durum() mu'yu
+	// tutmayan cagiranlardan da okunabilsin.
+	budananDosya atomic.Uint64
+	budananBayt  atomic.Uint64
 }
 
 type KuyrukDosyasi struct {
@@ -180,10 +188,27 @@ func (k *Kuyruk) buda() error {
 	}
 
 	// dosyalarKilitsiz eskiden yeniye sirali doner.
+	var silinen int
+	var silinenBayt int64
 	for i := 0; i < len(dosyalar)-1 && toplam > k.ustSinir; i++ {
 		if err := os.Remove(dosyalar[i].Yol); err == nil {
-			toplam -= boyutlar[dosyalar[i].Yol]
+			n := boyutlar[dosyalar[i].Yol]
+			toplam -= n
+			silinen++
+			silinenBayt += n
 		}
+	}
+
+	// Budama GERCEK veri kaybidir: bu dosyalar OpenObserve'e hic
+	// gonderilemeden gitti. Sessiz kalmasi kabul edilemez. Hem sayaca
+	// islenir (panel /api/health uzerinden gosterir) hem de loglanir --
+	// kod yorumu bastan beri "gurultulu sekilde uyariyoruz" diyordu ama
+	// ortada ne uyari ne sayac vardi.
+	if silinen > 0 {
+		k.budananDosya.Add(uint64(silinen))
+		k.budananBayt.Add(uint64(silinenBayt))
+		log.Printf("kuyruk ust siniri asildi: %d dosya (%d bayt) SILINDI, bu kayitlar KAYBOLDU; surec basindan beri budanan: %d dosya",
+			silinen, silinenBayt, k.budananDosya.Load())
 	}
 	return nil
 }
@@ -426,4 +451,57 @@ func KuyruktanOku(yol string) ([]map[string]any, error) {
 		out = append(out, kayit)
 	}
 	return out, nil
+}
+
+// ------------------------------------------------------------ kuyruk durumu
+
+// KuyrukDurumu, kuyrugun o anki halini tek bir yapida toplar.
+//
+// Neden gerekli: kuyruk "kayip degil, ertelendi" vaadinin tasiyicisi. Ama
+// ust sinir asildiginda buda() en eski dosyalari SILER -- bu gercek veri
+// kaybidir ve daha once hicbir sayaca, hicbir loga yansimiyordu. Operatorun
+// gorebilecegi tek yer yoktu. Budanan* alanlari bu kaybi gorunur kilar.
+type KuyrukDurumu struct {
+	DosyaSayisi  int    // gonderilmeyi bekleyen dosya
+	ToplamBayt   int64  // bu dosyalarin toplam boyutu
+	BudananDosya uint64 // ust sinir asildigi icin SILINEN dosya (surec omru)
+	BudananBayt  uint64 // silinen dosyalarin toplam boyutu
+}
+
+// Durum, kuyrugu tek gecisde olcer. nil alici guvenli.
+func (k *Kuyruk) Durum() (KuyrukDurumu, error) {
+	if k == nil {
+		return KuyrukDurumu{}, nil
+	}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	dosyalar, err := k.dosyalarKilitsiz()
+	if err != nil {
+		return KuyrukDurumu{}, err
+	}
+
+	d := KuyrukDurumu{
+		DosyaSayisi:  len(dosyalar),
+		BudananDosya: k.budananDosya.Load(),
+		BudananBayt:  k.budananBayt.Load(),
+	}
+	for _, f := range dosyalar {
+		n, err := dosyaBoyutu(f.Yol)
+		if err != nil {
+			continue // arada silinmis olabilir; sayim yaklasik kalir
+		}
+		d.ToplamBayt += n
+	}
+	return d, nil
+}
+
+// KuyrukDurumu, kuyruk baglanmamissa (OpenObserveBagla hic cagrilmadi)
+// sifir doner -- /api/health her durumda cevap verebilmeli.
+func (s *Store) KuyrukDurumu() (KuyrukDurumu, error) {
+	if s == nil {
+		return KuyrukDurumu{}, nil
+	}
+	return s.kuyruk.Durum()
 }

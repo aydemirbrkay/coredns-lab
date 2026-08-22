@@ -11,6 +11,7 @@ import (
 	"log"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
@@ -171,3 +172,17 @@ func Close() error {
 	store, kurulanDSN, o2Baglandi = nil, "", false
 	return err
 }
+
+// ----------------------------------------------------------- saklama suresi
+
+// saklama, DNS kayitlarinin ne kadar sure saklandigi (querylog'un "sakla"
+// ayari). Panelde gosterilebilmesi icin buraya kopyalaniyor: controlpanel
+// querylog'u import etmiyor (ve etmemeli), SinkSayaclari ile ayni gerekce.
+var saklama atomic.Int64
+
+// SaklamaAyarla, querylog tarafindan setup sirasinda cagrilir. 0 = temizlik
+// kapali (kayitlar suresiz durur).
+func SaklamaAyarla(d time.Duration) { saklama.Store(int64(d)) }
+
+// Saklama, ayarlanmadiysa 0 doner.
+func Saklama() time.Duration { return time.Duration(saklama.Load()) }

@@ -75,6 +75,11 @@ func setup(c *caddy.Controller) error {
 	// ucundan gorunmuyordu, yani operator kac kayit dustugunu goremiyordu.
 	state.SinkSayaclariAyarla(sink.Stats)
 
+	// Saklama suresi de panele acilsin: kaydi tutulan kisinin ilk sordugu
+	// sey "verim ne kadar duruyor". Ayar burada (Corefile'da "sakla"), ama
+	// controlpanel bu paketi import etmiyor -- kopru state uzerinden.
+	state.SaklamaAyarla(cfg.sakla)
+
 	// OpenObserve baglantisini kur. Sink'in kendi OnStartup'indan ONCE
 	// KAYDEDILIYOR: sink baslamadan once o2/kuyruk baglanmis olmali,
 	// aksi halde storage.Store.OpenObserveBagla'nin uyardigi veri

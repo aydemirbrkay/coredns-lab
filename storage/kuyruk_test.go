@@ -744,3 +744,84 @@ func TestTahliyeKismenBozukDosyaSaglamKayitlariGonderir(t *testing.T) {
 		t.Errorf("saglam kayitlar gonderildikten sonra dosya kalmis: %+v", d)
 	}
 }
+
+// ------------------------------------------------------------ kuyruk durumu
+
+// Budama SESSIZ veri kaybiydi: buda() en eski dosyalari siliyor ama hicbir
+// sayac artmiyor, hicbir log basilmiyordu (kod yorumu "gurultulu sekilde
+// uyariyoruz" dedigi halde). Operatorun kuyrugun tastigini ve kayit
+// kaybettigini gorebilecegi hicbir yer yoktu.
+func TestBudamaSilinenDosyalariSayar(t *testing.T) {
+	k, _ := YeniKuyruk(t.TempDir(), 3500) // ust sinir: ~3 dosya kadar
+
+	buyuk := make([]map[string]any, 20)
+	for i := range buyuk {
+		buyuk[i] = map[string]any{"dolgu": "0123456789012345678901234567890123456789"}
+	}
+	for i := 0; i < 5; i++ {
+		if err := k.Yaz("dns_queries", buyuk, 0); err != nil {
+			t.Fatalf("Yaz %d: %v", i, err)
+		}
+	}
+
+	d, err := k.Durum()
+	if err != nil {
+		t.Fatalf("Durum: %v", err)
+	}
+	if d.BudananDosya == 0 {
+		t.Error("budanan dosya sayaci 0; budama sessiz kaldi")
+	}
+	if d.BudananBayt == 0 {
+		t.Error("budanan bayt sayaci 0; silinen dosyalarin boyutu sayilmadi")
+	}
+}
+
+// Panelin "kuyrukta ne kadar veri bekliyor" sorusuna cevap verebilmesi icin
+// dosya sayisi ve toplam boyut tek cagrida donmeli.
+func TestKuyrukDurumuDosyaSayisiVeBoyutDoner(t *testing.T) {
+	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
+	for i := 0; i < 3; i++ {
+		if err := k.Yaz("dns_queries", []map[string]any{{"client_ip": "10.0.0.1"}}, 0); err != nil {
+			t.Fatalf("Yaz %d: %v", i, err)
+		}
+	}
+
+	d, err := k.Durum()
+	if err != nil {
+		t.Fatalf("Durum: %v", err)
+	}
+	if d.DosyaSayisi != 3 {
+		t.Errorf("dosya sayisi = %d, 3 olmaliydi", d.DosyaSayisi)
+	}
+	if d.ToplamBayt <= 0 {
+		t.Errorf("toplam bayt = %d, pozitif olmaliydi", d.ToplamBayt)
+	}
+	if d.BudananDosya != 0 {
+		t.Errorf("budanan = %d, ust sinir asilmadi budama olmamaliydi", d.BudananDosya)
+	}
+}
+
+// Kuyruk nil alici guvenli olmali: OpenObserveBagla hic cagrilmamissa
+// (kimlik yok, kurulum yarim) /api/health yine de cevap vermeli.
+func TestKuyrukDurumuNilAliciGuvenli(t *testing.T) {
+	var k *Kuyruk
+	d, err := k.Durum()
+	if err != nil {
+		t.Fatalf("Durum: %v", err)
+	}
+	if d.DosyaSayisi != 0 || d.ToplamBayt != 0 || d.BudananDosya != 0 {
+		t.Errorf("nil kuyrukta sifir beklenirdi: %+v", d)
+	}
+}
+
+// Store.KuyrukDurumu, kuyruk baglanmamissa panige dusmeden sifir donmeli.
+func TestStoreKuyrukDurumuKuyrukYokkenSifirDoner(t *testing.T) {
+	s := &Store{}
+	d, err := s.KuyrukDurumu()
+	if err != nil {
+		t.Fatalf("KuyrukDurumu: %v", err)
+	}
+	if d.DosyaSayisi != 0 || d.ToplamBayt != 0 {
+		t.Errorf("kuyruk yokken sifir olmali: %+v", d)
+	}
+}
