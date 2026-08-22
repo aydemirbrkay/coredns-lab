@@ -108,6 +108,14 @@ function cihazGoster(ip) {
 // buraya gomulmez -- kaynak storage/referans.go'daki Go sabitleri (qtype/
 // rcode aciklamalari; eski ref_qtype/ref_rcode tablolari Gorev 6a'da
 // kaldirildi, veri artik veritabani gerektirmeyen statik bir sabit).
+// Bayrak ipucu metni. Kodun kendisini de yaziyor cunku bazi bayraklar
+// birbirine cok benziyor; ayrica olcumun NEYI gosterdigini soyluyor:
+// sirketin merkezini degil, cevap veren uc noktayi (github.com -> DE gibi).
+function ulkeAciklamasi(kod) {
+  return `${kod} — cevaptaki ilk IP adresinin kayitli oldugu ulke. `
+       + `Sitenin sahibini degil, cevabi veren sunucunun bulundugu yeri gosterir.`;
+}
+
 function ne(metin) {
   if (!metin) return '';
   return `<span class="ne" data-ne="${esc(metin)}" role="button" tabindex="0"
@@ -121,6 +129,14 @@ function satirHTML(r, yeniMi) {
     ? esc(r.answers.join(', '))
     : `<span class="bosluk" data-ne="${esc(r.empty_reason || 'Cevap yok')}">—</span>`;
 
+  // Ulke hucresi: bayrak SUNUCUDAN geliyor (geoflag.CountryToFlag), burada
+  // yeniden uretilmiyor -- formul tek yerde kalsin. Ulke bilinmiyorsa hucre
+  // BOS kalir; her satira sembol koymak cozulmus ulkelerle bilinmeyenleri
+  // gorsel olarak esitlerdi.
+  const ulke = r.country_code
+    ? `<span class="bayrak" data-ne="${esc(ulkeAciklamasi(r.country_code))}">${esc(r.country_flag)}</span>`
+    : '';
+
   const karar = r.decision || '–';
   const sinif = r.rule_id === 'bypass' ? 'bypass' : (karar === 'block' ? 'block' : 'allow');
   const etiketMetni = { allow: 'izin', block: 'engel' }[karar] || karar;
@@ -133,6 +149,7 @@ function satirHTML(r, yeniMi) {
     <td class="qname">${esc(r.qname)}</td>
     <td>${esc(r.rcode)}${ne(referans.rcode[r.rcode])}</td>
     <td>${ips}</td>
+    <td class="ulke">${ulke}</td>
     <td class="num">${(r.latency_ms ?? 0).toFixed(1)} ms</td>
     <td><span class="etiket ${sinif}">${esc(etiketMetni)}</span></td>
   </tr>`;
@@ -431,6 +448,7 @@ async function yukleKayitlar() {
   if (cihazIP)               p.set('client', cihazIP);
   if ($('f-q').value.trim()) p.set('q', $('f-q').value.trim());
   if ($('f-decision').value) p.set('decision', $('f-decision').value);
+  if ($('f-country').value.trim()) p.set('country', $('f-country').value.trim().toUpperCase());
 
   p.set('range', kayitPencere());
   p.set('limit', limit);
@@ -440,7 +458,7 @@ async function yukleKayitlar() {
 
   $('kayitlar').innerHTML = sonuc.rows.length
     ? sonuc.rows.map((r) => satirHTML(r, false)).join('')
-    : '<tr class="bos"><td colspan="8">Bu filtreyle kayıt bulunamadı.</td></tr>';
+    : '<tr class="bos"><td colspan="9">Bu filtreyle kayıt bulunamadı.</td></tr>';
 
   const ilk = sonuc.rows.length ? sonuc.offset + 1 : 0;
   $('p-durum').textContent = `${ilk}–${sonuc.offset + sonuc.rows.length}`;
@@ -630,6 +648,7 @@ function olaylariBagla() {
 
   $('f-uygula').addEventListener('click', () => { sayfa = 0; yukleKayitlar().catch((e) => hata(e.message)); });
   $('f-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('f-uygula').click(); });
+  $('f-country').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('f-uygula').click(); });
   $('f-client').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('f-uygula').click(); });
   // Listeden secim yapildiginda beklemeden uygula.
   $('f-client').addEventListener('change', () => { sayfa = 0; yukleKayitlar().catch((e) => hata(e.message)); });
@@ -804,6 +823,7 @@ function olaylariBagla() {
     $('f-client').value = '';
     $('f-q').value = '';
     $('f-decision').value = '';
+    $('f-country').value = '';
     $('f-range').value = '24h';
     sayfa = 0;
     yukleKayitlar().catch((e) => hata(e.message));

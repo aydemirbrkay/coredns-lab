@@ -483,3 +483,19 @@ dialog#parola-kutu label {
   color: var(--warn);
   font-size: 13px;
 }
+
+/* Ulke bayragi hucresi. Emoji, tarayicinin kendi bayrak fontuyla ciziliyor;
+   Windows'ta bayrak emojisi DESTEKLENMEZ ve iki harfli kod olarak gorunur --
+   bu kabul edilebilir, kod da bilgi tasiyor. */
+.ulke {
+  width: 1%;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.bayrak {
+  font-size: 16px;
+  line-height: 1;
+  cursor: help;
+  border-bottom: 1px dotted var(--line);
+}

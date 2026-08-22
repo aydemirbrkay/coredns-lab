@@ -9,6 +9,7 @@ import (
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
 
+	"github.com/aydemirbrkay/coredns-lab/geoflag"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
 )
 
@@ -25,6 +26,7 @@ type config struct {
 	console bool
 	sakla   time.Duration // saklama suresi; 0 = temizlik kapali
 	o2      o2Config      // openobserve alt blogu; bkz. openobserve.go
+	geoip   geoipConfig   // geoip alt blogu; bkz. geoip.go
 }
 
 func defaultConfig() config {
@@ -43,6 +45,7 @@ func defaultConfig() config {
 		// suresine esit, kisa saklama ayni zamanda kisa silme demek.
 		sakla: 7 * 24 * time.Hour,
 		o2:    defaultO2Config(),
+		geoip: defaultGeoipConfig(),
 	}
 }
 
@@ -140,10 +143,25 @@ func setup(c *caddy.Controller) error {
 		return nil
 	})
 
+	// GeoIP: cozumleyici BOS olarak simdi olusturuluyor ve asagida
+	// QueryLog'a veriliyor; dosyanin acilmasi (ve taze kurulumda
+	// indirilmesi) ARKA PLANDA oluyor. DNS acilisi GeoIP'yi beklemez --
+	// dolana kadar kayitlar yalnizca ulke alani bos olarak yazilir.
+	geoCozumleyici := &geoflag.CountryResolver{}
+	geoipDur := make(chan struct{})
+	c.OnStartup(func() error {
+		go guvenliCalistir("geoip kurulumu", func() {
+			guncelleyici := geoipKur(cfg.geoip, filepath.Dir(c.File()), geoCozumleyici)
+			geoipGuncellemeDongusu(guncelleyici, geoCozumleyici, geoipYolu(cfg.geoip, filepath.Dir(c.File())), cfg.geoip.guncelle, geoipDur)
+		})
+		return nil
+	})
+
 	c.OnShutdown(func() error {
 		sink.Close()
 		close(temizlikDur)
 		close(tahliyeDur)
+		close(geoipDur)
 		return nil
 	})
 
@@ -159,7 +177,7 @@ func setup(c *caddy.Controller) error {
 	})
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
-		return QueryLog{Next: next, Sink: sink, Console: cfg.console}
+		return QueryLog{Next: next, Sink: sink, Console: cfg.console, Geo: geoCozumleyici}
 	})
 
 	return nil
@@ -414,6 +432,11 @@ func parse(c *caddy.Controller) (config, error) {
 					return cfg, c.Errf("sakla suresi negatif olamaz")
 				}
 				cfg.sakla = d
+
+			case "geoip":
+				if err := parseGeoip(c, &cfg.geoip); err != nil {
+					return cfg, err
+				}
 
 			case "openobserve":
 				if err := parseOpenObserve(c, &cfg.o2); err != nil {

@@ -50,12 +50,14 @@ func kimlikOku(corefileDir string) (kullanici, parola string, err error) {
 	}
 
 	yol := filepath.Join(corefileDir, openobserveEnvDosyaAdi)
-	dosyaKullanici, dosyaParola, ferr := envDosyasiOku(yol)
+	degerler, ferr := envDosyasiOku(yol)
 	if ferr != nil {
 		return "", "", fmt.Errorf(
 			"ortam degiskenleri (OPENOBSERVE_KULLANICI/OPENOBSERVE_PAROLA) eksik ve %s okunamadi: %w",
 			yol, ferr)
 	}
+	dosyaKullanici := degerler["OPENOBSERVE_KULLANICI"]
+	dosyaParola := degerler["OPENOBSERVE_PAROLA"]
 	if dosyaKullanici == "" || dosyaParola == "" {
 		return "", "", fmt.Errorf(
 			"%s dosyasinda OPENOBSERVE_KULLANICI ve/veya OPENOBSERVE_PAROLA eksik", yol)
@@ -78,18 +80,27 @@ func KimlikOku(corefileDir string) (kullanici, parola string, err error) {
 	return kimlikOku(corefileDir)
 }
 
-// envDosyasiOku, basit bir "KEY=VALUE" .env dosyasini okur.
+// envDosyasiOku, basit bir "KEY=VALUE" .env dosyasini okuyup TUM
+// anahtarlari doner.
+//
+// Iki anahtara sabitlenmis eski surumu genellestirildi: GeoIP de ayni
+// bicimde bir dosya (geoip.env) okuyor ve BOM soyma / tirnak soyma /
+// "=" icindeki degeri koruma mantiginin IKINCI bir kopyasi olsaydi biri
+// degisince digeri sessizce eskirdi (bkz. KimlikOku yorumundaki ayni
+// gerekce).
 //
 // Dayanikli ayristirma: yorum satirlari (#), bos satirlar, '=' etrafindaki
 // bosluklar, degerin icindeki '=' (satir yalnizca ILK '='den bolunur),
 // tek ya da cift tirnakli degerler (tirnaklar soyulur) -- hepsi
 // destekleniyor.
-func envDosyasiOku(yol string) (kullanici, parola string, err error) {
+func envDosyasiOku(yol string) (map[string]string, error) {
 	f, err := os.Open(yol)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	defer f.Close()
+
+	degerler := make(map[string]string, 4)
 
 	sc := bufio.NewScanner(f)
 	ilkSatir := true
@@ -112,18 +123,12 @@ func envDosyasiOku(yol string) (kullanici, parola string, err error) {
 			continue // '=' yok; bicimsiz satir, sessizce atla
 		}
 		anahtar := strings.TrimSpace(satir[:i])
-		deger := soyTirnak(strings.TrimSpace(satir[i+1:]))
-		switch anahtar {
-		case "OPENOBSERVE_KULLANICI":
-			kullanici = deger
-		case "OPENOBSERVE_PAROLA":
-			parola = deger
-		}
+		degerler[anahtar] = soyTirnak(strings.TrimSpace(satir[i+1:]))
 	}
 	if serr := sc.Err(); serr != nil {
-		return "", "", serr
+		return nil, serr
 	}
-	return kullanici, parola, nil
+	return degerler, nil
 }
 
 // soyTirnak, deger bastan sona tek ya da cift tirnakla sarmalanmissa

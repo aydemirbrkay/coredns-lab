@@ -27,3 +27,11 @@ openobserve.env
 # OpenObserve'e ulasilamadiginda kayitlarin diskte biriktigi kuyruk
 # dizini (bkz. storage/kuyruk.go). Kisisel veri icerir, gecicidir.
 spool/
+
+# MaxMind lisans anahtari: geoflag guncelleyicisinin kimlik bilgisi.
+# openobserve.env ile ayni kural -- ASLA commit edilmemeli.
+geoip.env
+
+# GeoLite2 veritabani dosyasi: ~9 MB ikili, MaxMind lisansina tabi ve
+# haftalik degisiyor. Kaynak agacinda tutulmaz, calisma aninda indirilir.
+*.mmdb

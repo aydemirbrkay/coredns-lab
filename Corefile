@@ -24,6 +24,15 @@
         # Saklama suresi: bu sureden eski kayitlar gunde bir silinir.
         # 0 = temizlik kapali (onerilmez; bkz. docs/gizlilik-notu.md).
         sakla   168h
+
+        # GeoIP: cevaptaki ilk IP adresinin ulkesini kayda ekler, panelde
+        # bayrak olarak gorunur. Dosya yoksa MaxMind kimligiyle (geoip.env)
+        # kendiliginden indirilir; kimlik de yoksa ulke alani bos kalir ve
+        # DNS etkilenmez.
+        geoip {
+            dosya    GeoLite2-Country.mmdb
+            guncelle 168h
+        }
     }
 
     # Panel DNS zincirine girmez, yalnizca bir HTTP sunucusu baslatir.

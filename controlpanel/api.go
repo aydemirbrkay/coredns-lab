@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
+	"github.com/aydemirbrkay/coredns-lab/geoflag"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
@@ -108,6 +109,7 @@ func handleQueries(w http.ResponseWriter, r *http.Request) {
 		ClientIP:  q.Get("client"),
 		Decision:  q.Get("decision"),
 		QNameLike: q.Get("q"),
+		Country:   q.Get("country"),
 		Limit:     limit,
 		Offset:    offset,
 		OnlyIPs:   kullaniciKapsami(r),
@@ -715,15 +717,27 @@ func oturumHalaGecerli(r *http.Request) bool {
 // gondermiyoruz cunku panel iki ek alana ihtiyac duyuyor: bos cevabin sebebi
 // ve gosterime hazir cevap listesi.
 type row struct {
-	TS        time.Time `json:"ts"`
-	ClientIP  string    `json:"client_ip"`
-	QName     string    `json:"qname"`
-	QType     string    `json:"qtype"`
-	Rcode     string    `json:"rcode"`
-	Answers   []string  `json:"answers"`
-	Decision  string    `json:"decision"`
-	RuleID    string    `json:"rule_id,omitempty"`
-	LatencyMS float64   `json:"latency_ms"`
+	TS       time.Time `json:"ts"`
+	ClientIP string    `json:"client_ip"`
+	QName    string    `json:"qname"`
+	QType    string    `json:"qtype"`
+	Rcode    string    `json:"rcode"`
+	Answers  []string  `json:"answers"`
+
+	// CountryCode/CountryFlag, cevaptaki ilk A/AAAA adresinin ulkesi.
+	// Bayrak SUNUCUDA uretiliyor (geoflag.CountryToFlag) ki formul ve
+	// "gecersiz kodda ne olur" kurali tek yerde kalsin; istemcide
+	// ikinci bir kopya tutulsaydi biri degisince digeri eskirdi.
+	//
+	// Ulke bilinmiyorsa IKISI DE bos kalir -- beyaz bayrak degil.
+	// Her satira sembol koymak, cozulmus ulkelerle bilinmeyenleri
+	// gorsel olarak esitlerdi.
+	CountryCode string `json:"country_code,omitempty"`
+	CountryFlag string `json:"country_flag,omitempty"`
+
+	Decision  string  `json:"decision"`
+	RuleID    string  `json:"rule_id,omitempty"`
+	LatencyMS float64 `json:"latency_ms"`
 
 	// EmptyReason, cevap listesi bos oldugunda sebebini soyler. Bos string
 	// "cevap var" demektir.
@@ -742,6 +756,8 @@ func newRow(e storage.Event) row {
 		QType:       e.QType,
 		Rcode:       e.Rcode,
 		Answers:     answers,
+		CountryCode: e.CountryCode,
+		CountryFlag: ulkeBayragi(e.CountryCode),
 		Decision:    e.Decision,
 		RuleID:      e.RuleID,
 		LatencyMS:   e.LatencyMS,
@@ -863,4 +879,14 @@ func writeStoreErr(w http.ResponseWriter, err error) {
 		return
 	}
 	writeErr(w, http.StatusInternalServerError, err)
+}
+
+// ulkeBayragi, ulke kodundan bayrak emojisi uretir. Kod BOSSA bos doner:
+// geoflag.CountryToFlag gecersiz girdide beyaz bayrak dondurur, ama panel
+// "ulke bilinmiyor" durumunda hucreyi BOS birakmali.
+func ulkeBayragi(kod string) string {
+	if kod == "" {
+		return ""
+	}
+	return geoflag.CountryToFlag(kod)
 }

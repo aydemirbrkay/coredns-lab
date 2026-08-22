@@ -92,7 +92,8 @@ func YeniBagimsiz() (*Sunucu, error) {
 		base_domain TEXT,
 		qtype       TEXT,
 		rcode       TEXT,
-		answers     TEXT,
+		answers      TEXT,
+		country_code TEXT,
 		decision    TEXT,
 		rule_id     TEXT,
 		latency_ms  REAL,
@@ -208,8 +209,8 @@ func (s *Sunucu) eklKilitsiz(kayitlar []map[string]any) error {
 	for _, k := range kayitlar {
 		_, err := s.db.Exec(`INSERT INTO dns_queries
 			(_timestamp, client_ip, qname, base_domain, qtype, rcode, answers,
-			 decision, rule_id, latency_ms, profile, service)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 country_code, decision, rule_id, latency_ms, profile, service)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			int64(sayiDegeri(k["_timestamp"])),
 			metinDegeri(k["client_ip"]),
 			metinDegeri(k["qname"]),
@@ -217,6 +218,7 @@ func (s *Sunucu) eklKilitsiz(kayitlar []map[string]any) error {
 			metinDegeri(k["qtype"]),
 			metinDegeri(k["rcode"]),
 			metinDegeri(k["answers"]),
+			metinDegeri(k["country_code"]),
 			metinDegeri(k["decision"]),
 			metinDegeri(k["rule_id"]),
 			sayiDegeri(k["latency_ms"]),

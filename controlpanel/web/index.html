@@ -131,12 +131,13 @@
             <th>Alan adı</th>
             <th>Sonuç</th>
             <th>Cevap IP</th>
+            <th>Ülke</th>
             <th class="num">Süre</th>
             <th>Karar</th>
           </tr>
         </thead>
         <tbody id="canli">
-          <tr class="bos"><td colspan="8">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
+          <tr class="bos"><td colspan="9">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
         </tbody>
       </table>
     </div>
@@ -180,6 +181,10 @@
     <label>Alan adı
       <input id="f-q" type="search" placeholder="örn. instagram" autocomplete="off">
     </label>
+    <label>Ülke
+      <input id="f-country" type="search" placeholder="örn. TR" maxlength="2"
+             size="4" autocomplete="off">
+    </label>
     <label>Karar
       <select id="f-decision">
         <option value="">hepsi</option>
@@ -217,6 +222,7 @@
           <th>Alan adı</th>
           <th>Sonuç</th>
           <th>Cevap IP</th>
+          <th>Ülke</th>
           <th class="num">Süre</th>
           <th>Karar</th>
         </tr>

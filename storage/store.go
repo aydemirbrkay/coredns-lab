@@ -72,9 +72,19 @@ type Event struct {
 	QType      string    `json:"qtype"`
 	Rcode      string    `json:"rcode"`
 	Answers    []string  `json:"answers,omitempty"`
-	Decision   string    `json:"decision,omitempty"`
-	RuleID     string    `json:"rule_id,omitempty"`
-	LatencyMS  float64   `json:"latency_ms"`
+
+	// CountryCode, cevaptaki ILK A/AAAA adresinin ulkesi (ISO 3166-1
+	// alpha-2). Bayrak bundan TURETILIR, ayrica saklanmaz.
+	//
+	// Bos olmasi siradan: ozel/yerel adresler, anycast bloklari
+	// (orn. 1.1.1.1) ve cevapsiz sorgular (NXDOMAIN, HTTPS/tip-65)
+	// GeoLite2'de ulke tasimaz. Ayrica kod, sirketin merkezini degil
+	// cevap veren UC NOKTAYI gosterir (github.com -> DE olabilir).
+	CountryCode string `json:"country_code,omitempty"`
+
+	Decision  string  `json:"decision,omitempty"`
+	RuleID    string  `json:"rule_id,omitempty"`
+	LatencyMS float64 `json:"latency_ms"`
 }
 
 // QueryFilter, M3'teki /api/queries ucunun parametrelerini karsilar.
@@ -83,10 +93,15 @@ type QueryFilter struct {
 	ClientIP  string
 	Decision  string
 	QNameLike string
-	Since     time.Time
-	Until     time.Time
-	Limit     int
-	Offset    int
+
+	// Country, ISO 3166-1 alpha-2 ulke kodu (ornek: "TR"). Bos ise
+	// kisit yok. Karsilastirma buyuk harfe cevrilerek yapilir.
+	Country string
+
+	Since  time.Time
+	Until  time.Time
+	Limit  int
+	Offset int
 
 	// OnlyIPs, YALNIZCA bu adreslerin gorulmesine izin verir. Bos ise
 	// kisit yok (varsayilan davranis).
@@ -337,33 +352,35 @@ func (s *Store) Close() error {
 // kendiliginden guncelleniyor; birlestirme okuma aninda yapiliyor.
 func eventKayda(e Event) map[string]any {
 	return map[string]any{
-		"_timestamp":  e.TS.UnixMicro(),
-		"client_ip":   e.ClientIP,
-		"qname":       e.QName,
-		"base_domain": e.BaseDomain,
-		"qtype":       e.QType,
-		"rcode":       e.Rcode,
-		"answers":     strings.Join(e.Answers, ","),
-		"decision":    e.Decision,
-		"rule_id":     e.RuleID,
-		"latency_ms":  e.LatencyMS,
-		"profile":     e.Profile,
-		"service":     e.Service,
+		"_timestamp":   e.TS.UnixMicro(),
+		"client_ip":    e.ClientIP,
+		"qname":        e.QName,
+		"base_domain":  e.BaseDomain,
+		"qtype":        e.QType,
+		"rcode":        e.Rcode,
+		"answers":      strings.Join(e.Answers, ","),
+		"country_code": e.CountryCode,
+		"decision":     e.Decision,
+		"rule_id":      e.RuleID,
+		"latency_ms":   e.LatencyMS,
+		"profile":      e.Profile,
+		"service":      e.Service,
 	}
 }
 
 func kayitEvent(m map[string]any) Event {
 	e := Event{
-		ClientIP:   metin(m["client_ip"]),
-		QName:      metin(m["qname"]),
-		BaseDomain: metin(m["base_domain"]),
-		QType:      metin(m["qtype"]),
-		Rcode:      metin(m["rcode"]),
-		Decision:   metin(m["decision"]),
-		RuleID:     metin(m["rule_id"]),
-		Profile:    metin(m["profile"]),
-		Service:    metin(m["service"]),
-		LatencyMS:  sayi(m["latency_ms"]),
+		ClientIP:    metin(m["client_ip"]),
+		QName:       metin(m["qname"]),
+		BaseDomain:  metin(m["base_domain"]),
+		QType:       metin(m["qtype"]),
+		Rcode:       metin(m["rcode"]),
+		CountryCode: metin(m["country_code"]),
+		Decision:    metin(m["decision"]),
+		RuleID:      metin(m["rule_id"]),
+		Profile:     metin(m["profile"]),
+		Service:     metin(m["service"]),
+		LatencyMS:   sayi(m["latency_ms"]),
 	}
 	if us := int64(sayi(m["_timestamp"])); us != 0 {
 		e.TS = time.UnixMicro(us)

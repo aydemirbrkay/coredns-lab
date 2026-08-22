@@ -2,6 +2,7 @@ package querylog
 
 import (
 	"context"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 
+	"github.com/aydemirbrkay/coredns-lab/geoflag"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
@@ -29,6 +31,11 @@ type QueryLog struct {
 	// Console, konsola satir basilsin mi. Corefile'da "console off" ile
 	// kapatilabilir; telefon bagliyken cikti cok gurultulu olabiliyor.
 	Console bool
+
+	// Geo, cevap adresinin ulkesini cozer. NIL OLABILIR: Corefile'da
+	// geoip blogu yoksa ya da mmdb dosyasi acilamadiysa GeoIP sessizce
+	// devre disi kalir. Lookup nil alicida guvenli, ek kontrol gerekmez.
+	Geo *geoflag.CountryResolver
 }
 
 func (q QueryLog) Name() string { return "querylog" }
@@ -72,6 +79,14 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	qname := strings.TrimSuffix(st.Name(), ".")
 	rcodeStr := dns.RcodeToString[rcode]
 
+	// Ulke, ILK A/AAAA cevabindan aliniyor. Hepsini aramak DNS yolunda
+	// gereksiz is olurdu: cok cevapli sorgularda (CDN'ler tipik olarak
+	// boyle) adresler nerdeyse her zaman ayni bolgeden gelir.
+	//
+	// Maliyet olculdu: arama basina ~400 ns, 1 ayirma (bkz.
+	// geoflag.BenchmarkLookup). 100k QPS'te tek cekirdegin %4'u.
+	ulkeKodu := ilkCevabinUlkesi(q.Geo, answers)
+
 	if q.Console {
 		log.Infof("%-15s %-6s %-38s -> %v  [%s %.1fms]",
 			st.IP(), st.Type(), qname, answers, rcodeStr, latency)
@@ -81,14 +96,15 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 		// Push asla bloklamaz: kuyruk doluysa kaydi duserir. DNS yolunda
 		// db.Exec CAGIRILMAZ.
 		q.Sink.Push(storage.Event{
-			TS:        start,
-			ClientIP:  st.IP(),
-			QName:     qname,
-			QType:     st.Type(),
-			Rcode:     rcodeStr,
-			Answers:   answers,
-			Decision:  defaultDecision, // M4'te dnsfilter dolduracak
-			LatencyMS: latency,
+			TS:          start,
+			ClientIP:    st.IP(),
+			QName:       qname,
+			QType:       st.Type(),
+			Rcode:       rcodeStr,
+			Answers:     answers,
+			CountryCode: ulkeKodu,
+			Decision:    defaultDecision, // M4'te dnsfilter dolduracak
+			LatencyMS:   latency,
 		})
 	}
 
@@ -123,4 +139,21 @@ func (rc *recorder) WriteMsg(m *dns.Msg) error {
 func (rc *recorder) Write(b []byte) (int, error) {
 	rc.hamYazildi = true
 	return rc.ResponseWriter.Write(b)
+}
+
+// ilkCevabinUlkesi, cevap adreslerinden ILKINI ulke koduna cevirir.
+//
+// Cozumleyici nil ise, cevap yoksa ya da adres ayristirilamiyorsa bos
+// doner -- hicbir durumda panik atmaz. GeoIP bir KOLAYLIK; kayit
+// tutmadaki bir eksiklik DNS cozumlemesini asla durdurmamali.
+func ilkCevabinUlkesi(geo *geoflag.CountryResolver, answers []string) string {
+	if geo == nil || len(answers) == 0 {
+		return ""
+	}
+	ip, err := netip.ParseAddr(answers[0])
+	if err != nil {
+		return ""
+	}
+	kod, _ := geo.Lookup(ip)
+	return kod
 }

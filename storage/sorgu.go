@@ -65,8 +65,21 @@ func whereEkle(q string, w []string) string {
 // kayitSorgusu, kayit listesi sorgusunu uretir.
 func kayitSorgusu(f QueryFilter) string {
 	q := `SELECT _timestamp, client_ip, qname, base_domain, qtype, rcode, ` +
-		`answers, decision, rule_id, latency_ms FROM "dns_queries"`
-	q = whereEkle(q, kosullar(f.ClientIP, f.Decision, f.QNameLike, f.OnlyIPs, f.GizliIPs, nil))
+		`answers, country_code, decision, rule_id, latency_ms FROM "dns_queries"`
+	w := kosullar(f.ClientIP, f.Decision, f.QNameLike, f.OnlyIPs, f.GizliIPs, nil)
+
+	// Ulke kosulu kosullar()'a DEGIL buraya eklendi: o fonksiyon yedi
+	// cagirana ortak olan parcalari uretiyor ve ulke yalnizca kayit
+	// listesini ilgilendiriyor. Yedinci konumsal parametre eklemek tum
+	// cagiranlari kirletirdi.
+	//
+	// sqlMetin ZORUNLU: _search parametreli sorgu kabul etmiyor, deger
+	// dogrudan SQL metnine gomuluyor (bkz. dosya basi yorumu).
+	if f.Country != "" {
+		w = append(w, "country_code = "+sqlMetin(strings.ToUpper(f.Country)))
+	}
+
+	q = whereEkle(q, w)
 	return q + " ORDER BY _timestamp DESC"
 }
 
