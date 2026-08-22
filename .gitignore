@@ -35,3 +35,8 @@ geoip.env
 # GeoLite2 veritabani dosyasi: ~9 MB ikili, MaxMind lisansina tabi ve
 # haftalik degisiyor. Kaynak agacinda tutulmaz, calisma aninda indirilir.
 *.mmdb
+# ISTISNA: MaxMind'in resmi test fixture'i (Apache-2.0, ~19 KB). Testler
+# bunu kullaniyor ki .mmdb bulunmayan ortamlarda (CI) da kossunlar.
+!geoflag/testdata/*.mmdb
+# Guncelleme sirasindaki gecici dosya (os.CreateTemp deseni).
+*.yeni

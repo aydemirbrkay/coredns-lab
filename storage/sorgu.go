@@ -12,11 +12,28 @@ import (
 	"time"
 )
 
-// sqlMetin, degeri tek tirnakli SQL sabitine cevirir ve icindeki tek
-// tirnaklari ikiler.
+// sqlMetin, degeri tek tirnakli SQL sabitine cevirir.
+//
+// TEK TIRNAK VE TERS BOLU birlikte ikileniyor. Tek tirnak tek basina
+// YETMEZ: alttaki ayristirici (DataFusion / sqlparser-rs) tek tirnakli
+// literal icinde ters bolu kacisini onurlandiriyorsa "\'" dizisi
+// literali KAPATIR ve kalan metin SQL'e donusur. "\' OR 1=1 --" gibi
+// bir girdi WHERE'i "(kapsam AND ulke) OR TRUE" haline getirir; kapsami
+// daraltilmis bir izleyici herkesin gecmisini gorurdu.
+//
+// Lehcenin ters boluyu gercekten kacis sayip saymadigi ONEMSIZ: ikilemek
+// her iki durumda da dogru sonuc verir. Bedeli, alan adlarinda zaten hic
+// gecmeyen bir karakterin iki katina cikmasi.
+//
+// NOT: LIKE kaliplarinin kacis karakteri bu yuzden ters bolu DEGIL '!'
+// (bkz. likeKacis) -- ters bolu olsaydi buradaki ikileme kalibi bozardi.
 func sqlMetin(v string) string {
-	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
+	return "'" + sqlKacisi.Replace(v) + "'"
 }
+
+// sqlKacisi, ES ZAMANLI degistirme yapar: ardisik iki ReplaceAll
+// birbirinin ciktisini yeniden isleyip bozabilirdi.
+var sqlKacisi = strings.NewReplacer("'", "''", `\`, `\\`)
 
 // sqlListe, adres listesini (a,b,c) bicimine cevirir.
 func sqlListe(v []string) string {
@@ -39,7 +56,7 @@ func kosullar(clientIP, decision, qnameLike string, only, gizli, exclude []strin
 	if qnameLike != "" {
 		// likeKacis, LIKE kalibinda joker anlami tasiyan karakterleri kacislar.
 		// Bu sayede kullanici "50%" aramasi tam metni bulur, her kaydi degil.
-		w = append(w, "qname LIKE "+sqlMetin("%"+likeKacis(qnameLike)+"%")+" ESCAPE '\\'")
+		w = append(w, "qname LIKE "+sqlMetin("%"+likeKacis(qnameLike)+"%")+" ESCAPE '!'")
 	}
 	// Kapsam ve gizleme SUNUCU tarafinda ekleniyor; istemciden gelen
 	// parametre bunlari deldiremez.

@@ -50,6 +50,17 @@ Adim "cgo'suz derleme" {
     try { & go build ./... } finally { Remove-Item Env:\CGO_ENABLED -ErrorAction SilentlyContinue }
 }
 
+# Panel varliklari (JS) Go arac zincirinden GORUNMUYOR: go:embed ham bayt
+# gomuyor. Sozdizimi hatasi / tanimsiz degisken / olmayan element id'si
+# panelin tamamini oldurebilir ve hicbir Go testi bunu yakalayamaz.
+Adim "panel duman testi" {
+    if (Get-Command node -ErrorAction SilentlyContinue) {
+        & node tools/panel-duman.js
+    } else {
+        Write-Host "  node bulunamadi, atlandi (CI'da calisiyor)" -ForegroundColor Yellow
+    }
+}
+
 if ($Hizli) {
     Adim "testler" { & go test -count=1 ./... }
 } else {

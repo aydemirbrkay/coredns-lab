@@ -57,7 +57,7 @@ func TestDenetimYazErisilemezKenKuyrugaYazarPanikYok(t *testing.T) {
 	if err != nil {
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
-	s := &Store{o2: o, kuyruk: kuyruk, stream: "dns_queries", denetimStream: "audit"}
+	s := testStore(o, kuyruk, "dns_queries", "audit")
 
 	s.DenetimYaz("yonetici1", "giris", "", "127.0.0.1")
 
@@ -84,11 +84,8 @@ func TestDenetimYazO2NilIseGuvenli(t *testing.T) {
 // sey yapmamali -- OpenObserve'e HICBIR istek gitmemeli.
 func TestDenetimYazDenetimStreamBosIseGuvenli(t *testing.T) {
 	sunucu := observetest.Yeni(t)
-	s := &Store{
-		o2:     YeniObserveIstemci(sunucu.URL, "default", "u", "p"),
-		stream: "dns_queries",
-		// denetimStream BILEREK bos birakildi.
-	}
+	// denetimStream BILEREK bos birakildi.
+	s := testStore(YeniObserveIstemci(sunucu.URL, "default", "u", "p"), nil, "dns_queries", "")
 
 	s.DenetimYaz("x", "y", "z", "1.2.3.4")
 
@@ -111,7 +108,7 @@ func TestDenetimYazKuyruktakiKayitTahliyeDongusundeDogruStreameGider(t *testing.
 	}
 
 	sunucu := observetest.Yeni(t)
-	s := &Store{o2: YeniObserveIstemci(sunucu.URL, "default", "u", "p"), kuyruk: k, stream: "dns_queries"}
+	s := testStore(YeniObserveIstemci(sunucu.URL, "default", "u", "p"), k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {

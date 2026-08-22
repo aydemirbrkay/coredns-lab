@@ -422,7 +422,7 @@ func TestTahliyeBasariliOlunkaDosyayiSiler(t *testing.T) {
 	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0)
 
 	sunucu := observetest.Yeni(t)
-	s := &Store{o2: YeniObserveIstemci(sunucu.URL, "default", "u", "p"), kuyruk: k, stream: "dns_queries"}
+	s := testStore(YeniObserveIstemci(sunucu.URL, "default", "u", "p"), k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {
@@ -452,7 +452,7 @@ func TestTahliyeKesinHatadaDosyaKorunurSayacArtmiyor(t *testing.T) {
 	defer sunucu.Close()
 
 	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {
@@ -488,7 +488,7 @@ func TestTahliyeKesinHatadaKalanDosyalariDenemez(t *testing.T) {
 	defer sunucu.Close()
 
 	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	if _, _, err := s.TahliyeTuru(); err != nil {
 		t.Fatalf("TahliyeTuru: %v", err)
@@ -510,7 +510,7 @@ func TestTahliyeBelirsizDenemedeSayaciArtirirDosyayiYenidenYazar(t *testing.T) {
 
 	o := YeniObserveIstemci("http://sahte.invalid", "default", "u", "p")
 	o.istemci.Transport = hataTasiyici{err: sahteZamanAsimi{}}
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {
@@ -537,7 +537,7 @@ func TestTahliyeBelirsizDenemede3teDusurur(t *testing.T) {
 
 	o := YeniObserveIstemci("http://sahte.invalid", "default", "u", "p")
 	o.istemci.Transport = hataTasiyici{err: sahteZamanAsimi{}}
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {
@@ -557,7 +557,7 @@ func TestTahliyeBelirsizDenemede3teDusurur(t *testing.T) {
 func TestTahliyeBosKuyrukHataVermez(t *testing.T) {
 	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
 	o := YeniObserveIstemci("http://127.0.0.1:0", "default", "u", "p")
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil || gonderilen != 0 || dusurulen != 0 {
@@ -576,7 +576,7 @@ func TestTahliyeNilAlanlarGuvenli(t *testing.T) {
 	}
 
 	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
-	s2 := Store{kuyruk: k} // o2 hala nil
+	s2 := testStore(nil, k, "dns_queries", "") // o2 hala nil
 	if g, d, err := s2.TahliyeTuru(); g != 0 || d != 0 || err != nil {
 		t.Errorf("o2 nil ile beklenmeyen sonuc: g=%d d=%d err=%v", g, d, err)
 	}
@@ -625,7 +625,7 @@ func TestTahliyeBaglantiSifirlamaBelirsizSayilirSayacArtar(t *testing.T) {
 
 	o := YeniObserveIstemci("http://sahte.invalid", "default", "u", "p")
 	o.istemci.Transport = hataTasiyici{err: syscall.ECONNRESET}
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {
@@ -654,7 +654,7 @@ func TestTahliyeBaglantiReddiKesinSayilirTuruBitirir(t *testing.T) {
 	var istekSayisi int32
 	o := YeniObserveIstemci("http://sahte.invalid", "default", "u", "p")
 	o.istemci.Transport = sayanTasiyici{ic: hataTasiyici{err: syscall.ECONNREFUSED}, sayac: &istekSayisi}
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {
@@ -697,7 +697,7 @@ func TestTahliyeTamamenBozukDosyaIngestCagrilmaz(t *testing.T) {
 	defer sunucu.Close()
 
 	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {
@@ -729,7 +729,7 @@ func TestTahliyeKismenBozukDosyaSaglamKayitlariGonderir(t *testing.T) {
 
 	sunucu := observetest.Yeni(t)
 	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	s := &Store{o2: o, kuyruk: k, stream: "dns_queries"}
+	s := testStore(o, k, "dns_queries", "")
 
 	gonderilen, dusurulen, err := s.TahliyeTuru()
 	if err != nil {

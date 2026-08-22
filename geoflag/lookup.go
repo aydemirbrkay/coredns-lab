@@ -75,13 +75,26 @@ func (cr *CountryResolver) Reload(veri []byte) error {
 		return fmt.Errorf("mmdb gecersiz: %w", err)
 	}
 
-	eski := cr.reader.Swap(yeni)
-	if eski != nil {
-		// Eski okuyucuyu kapatmak yalnizca kaynagi birakir; o an surmekte
-		// olan aramalar KENDI isaretci kopyalarini tuttugu icin
-		// etkilenmez.
-		_ = eski.Close()
-	}
+	// Eski okuyucu KAPATILMIYOR ve bu bilincli.
+	//
+	// Close(), o an surmekte olan bir Lookup ile YARISIR: reader.buffer,
+	// reader.decoder ve dataSectionSize alanlarini duz (atomik olmayan)
+	// yazimla sifirlar (maxminddb reader.go:320-331). Kutuphanenin kendi
+	// dokumani da acik: "Close must not be called concurrently with other
+	// Reader or Result methods" (reader.go:110). Bu bir mantik hatasi
+	// degil, BELLEK GUVENLIGI ihlalidir -- olculdu: -race raporu ve
+	// -race'siz gercek segfault uretildi.
+	//
+	// Ustelik kapatmanin hicbir faydasi da yok: Close yalnizca
+	// hasMappedFile true iken munmap yapar, o da SADECE Open() (mmap)
+	// yolunda true olur (reader.go:285). Biz OpenBytes kullaniyoruz ve
+	// orada hasMappedFile false kaliyor (reader.go:385) -- yani serbest
+	// birakilacak isletim sistemi kaynagi YOK. Tampon duz bir []byte;
+	// son arama da bitince GC topluyor.
+	//
+	// Kisacasi: cagrinin tek etkisi zarardi. TestReloadEszamanliAramaylaGuvenli
+	// bu sinifi -race altinda koruyor.
+	cr.reader.Store(yeni)
 	return nil
 }
 
@@ -114,13 +127,16 @@ func (cr *CountryResolver) Lookup(ip netip.Addr) (isoKod string, ok bool) {
 	return kayit.Country.ISOCode, true
 }
 
-// Close, veritabanini kapatir. nil alici guvenli.
+// Close, cozumleyiciyi devre disi birakir. nil alici guvenli.
+//
+// Okuyucunun Close'unu CAGIRMAZ; gerekcesi Reload'da yazili (yaris +
+// serbest birakilacak kaynak yoklugu). Isaretciyi dusurmek yeterli:
+// bundan sonraki Lookup cagrilari ("", false) doner, o an surmekte olan
+// aramalar kendi isaretci kopyalariyla guvenle biter, tampon GC'ye kalir.
 func (cr *CountryResolver) Close() error {
 	if cr == nil {
 		return nil
 	}
-	if r := cr.reader.Swap(nil); r != nil {
-		return r.Close()
-	}
+	cr.reader.Store(nil)
 	return nil
 }

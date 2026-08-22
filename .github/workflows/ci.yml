@@ -39,10 +39,24 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Modul dosyalari duzenli mi
+        # Dogrudan import edilen bir bagimlilik go.mod'da "// indirect"
+        # kalabiliyor; niyet belgesi sessizce yanlis olur ve tidy calistiran
+        # herkes gereksiz diff uretir.
+        run: go mod tidy -diff
+
       - name: cgo'suz derleme
         env:
           CGO_ENABLED: 0
         run: go build ./...
+
+      - name: Panel duman testi
+        # Go arac zinciri controlpanel/web/*.js dosyalarini go:embed ile HAM
+        # BAYT olarak gomuyor: sozdizimi hatasi, tanimsiz degisken ya da
+        # olmayan bir element id'si hicbir Go testinden GORUNMUYOR ama
+        # panelin tamamini oldurebiliyor. Bu adim tam olarak o boslugu
+        # kapatiyor (bkz. tools/panel-duman.js).
+        run: node tools/panel-duman.js
 
       - name: Testler (yaris dedektoru ile)
         run: go test -race -count=1 ./...

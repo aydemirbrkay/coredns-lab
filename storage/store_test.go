@@ -624,7 +624,7 @@ func TestWriteBatchServisKapaliykenKuyrugaYazar(t *testing.T) {
 	// Ulasilamayan adres: baglanti reddi (kesin hata).
 	o := YeniObserveIstemci("http://127.0.0.1:1", "default", "u", "p")
 	kuyruk, _ := YeniKuyruk(filepath.Join(dizin, "spool"), 1<<20)
-	s := &Store{o2: o, kuyruk: kuyruk, stream: "dns_queries"}
+	s := testStore(o, kuyruk, "dns_queries", "")
 
 	yazilan, err := s.WriteBatch([]Event{
 		{TS: time.Now(), ClientIP: "10.0.0.1", QName: "a.com"},
@@ -652,7 +652,7 @@ func TestWriteBatchServisKapaliykenKuyrugaYazar(t *testing.T) {
 func TestWriteBatchKuyrukYokIseDurustHataVerir(t *testing.T) {
 	// Ulasilamayan adres, kuyruk YOK.
 	o := YeniObserveIstemci("http://127.0.0.1:1", "default", "u", "p")
-	s := &Store{o2: o, kuyruk: nil, stream: "dns_queries"}
+	s := testStore(o, nil, "dns_queries", "")
 
 	yazilan, err := s.WriteBatch([]Event{
 		{TS: time.Now(), ClientIP: "10.0.0.1", QName: "a.com"},

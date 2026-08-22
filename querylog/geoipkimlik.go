@@ -1,6 +1,7 @@
 package querylog
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -30,11 +31,19 @@ func geoipKimlikOku(corefileDir string) (hesapID, anahtar string, err error) {
 		return envHesap, envAnahtar, nil
 	}
 
-	degerler, ferr := envDosyasiOku(filepath.Join(corefileDir, geoipEnvDosyaAdi))
+	yol := filepath.Join(corefileDir, geoipEnvDosyaAdi)
+	degerler, ferr := envDosyasiOku(yol)
 	if ferr != nil {
-		// Dosya yoksa ya da okunamiyorsa: guncelleme kapali. Hata
-		// dondurmuyoruz cunku bu beklenen bir kurulum bicimi.
-		return "", "", nil
+		if os.IsNotExist(ferr) {
+			// Dosya HIC YOKSA hata degil: otomatik guncelleme kapali,
+			// elle konulmus mmdb ile calisilir. Beklenen bir kurulum.
+			return "", "", nil
+		}
+		// Dosya VAR ama okunamiyor (izin reddi, bozuk, dizin): bu
+		// operatorun duzeltmesi gereken bir sorun ve "kimlik yok" ile
+		// AYNI SEY DEGIL. Yutmak, guncellemenin neden calismadigini
+		// gorunmez kilardi. Hata metni anahtar DEGERINI icermez.
+		return "", "", fmt.Errorf("%s okunamadi: %w", yol, ferr)
 	}
 	return degerler["MAXMIND_HESAP_ID"], degerler["MAXMIND_ANAHTAR"], nil
 }

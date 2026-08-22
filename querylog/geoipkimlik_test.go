@@ -62,8 +62,9 @@ func TestGeoipKimlikOkuYoksaHatasizBosDoner(t *testing.T) {
 	}
 }
 
-// Lisans anahtari ASLA loglanmaz/hataya konmaz -- openobserve parolasiyla
-// ayni kural.
+// PowerShell'in "Out-File"/">" yonlendirmesi VARSAYILAN olarak BOM'lu
+// dosya uretir; BOM soyulmazsa ilk anahtar hicbir case ile eslesmeyip
+// sessizce yok sayilir.
 func TestGeoipKimlikOkuBomluDosyayiDogruAyristirir(t *testing.T) {
 	t.Setenv("MAXMIND_HESAP_ID", "")
 	t.Setenv("MAXMIND_ANAHTAR", "")
@@ -85,5 +86,39 @@ func yaz(t *testing.T, yol, icerik string) {
 	t.Helper()
 	if err := os.WriteFile(yol, []byte(icerik), 0o600); err != nil {
 		t.Fatalf("dosya yazilamadi: %v", err)
+	}
+}
+
+// Dosya VAR ama okunamiyorsa (izin hatasi, bozuk) bu "kimlik yok" ile
+// AYNI SEY DEGIL: birincisinde operatorun duzeltmesi gereken bir sorun
+// var. Hatayi yutmak, guncellemenin neden calismadigini gorunmez kilardi.
+func TestGeoipKimlikOkuIzinHatasiniBildirir(t *testing.T) {
+	t.Setenv("MAXMIND_HESAP_ID", "")
+	t.Setenv("MAXMIND_ANAHTAR", "")
+
+	dizin := t.TempDir()
+	// Dosya yerine DIZIN olustur: os.Open basarili olur ama okuma
+	// "is a directory" hatasi verir -- izin hatasinin tasinabilir karsiligi.
+	if err := os.Mkdir(filepath.Join(dizin, geoipEnvDosyaAdi), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := geoipKimlikOku(dizin); err == nil {
+		t.Error("okunamayan dosya icin hata beklenirdi")
+	}
+}
+
+// Dosya HIC YOKSA hata degil: otomatik guncelleme kapali, elle konulmus
+// mmdb ile calisilir. Bu beklenen bir kurulum bicimi.
+func TestGeoipKimlikOkuDosyaYoksaHatasiz(t *testing.T) {
+	t.Setenv("MAXMIND_HESAP_ID", "")
+	t.Setenv("MAXMIND_ANAHTAR", "")
+
+	hesap, anahtar, err := geoipKimlikOku(t.TempDir())
+	if err != nil {
+		t.Fatalf("dosya yoklugu hata olmamali: %v", err)
+	}
+	if hesap != "" || anahtar != "" {
+		t.Errorf("(%q, %q) -- ikisi de bos olmaliydi", hesap, anahtar)
 	}
 }

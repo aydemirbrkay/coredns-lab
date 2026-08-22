@@ -24,7 +24,7 @@ func TestDenetimKuyruklaAgaHicDokunmadanDiskeYazar(t *testing.T) {
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
 	istemci := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
-	s := &Store{o2: istemci, kuyruk: kuyruk, stream: "dns_queries", denetimStream: "audit"}
+	s := testStore(istemci, kuyruk, "dns_queries", "audit")
 
 	s.DenetimKuyrukla("yonetici1", "giris", "basarili", "10.0.0.5")
 
@@ -78,7 +78,7 @@ func TestDenetimKuyruklaDenetimStreamBosIseGuvenli(t *testing.T) {
 	if err != nil {
 		t.Fatalf("YeniKuyruk: %v", err)
 	}
-	s := &Store{kuyruk: kuyruk, stream: "dns_queries"} // denetimStream BILEREK bos
+	s := testStore(nil, kuyruk, "dns_queries", "") // denetimStream BILEREK bos
 
 	s.DenetimKuyrukla("x", "y", "z", "1.2.3.4")
 

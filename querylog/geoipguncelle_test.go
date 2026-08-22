@@ -12,12 +12,16 @@ import (
 	"github.com/aydemirbrkay/coredns-lab/geoflag"
 )
 
+// mmdbVerisi, MaxMind'in resmi test fixture'ini okur (Apache-2.0, ~19 KB).
+// Gercek GeoLite2 dosyasi depoda olmadigi icin ona baglanan testler CI'da
+// sessizce atlanirdi -- burada aranan sey zaten "gecerli bir mmdb", gercek
+// dunya verisi degil.
 func mmdbVerisi(t *testing.T) []byte {
 	t.Helper()
-	yol := filepath.Join("..", "GeoLite2-Country.mmdb")
-	veri, err := os.ReadFile(yol)
+	veri, err := os.ReadFile(
+		filepath.Join("..", "geoflag", "testdata", "GeoIP2-Country-Test.mmdb"))
 	if err != nil {
-		t.Skipf("GeoLite2-Country.mmdb yok (%s)", yol)
+		t.Fatalf("test fixture okunamadi: %v", err)
 	}
 	return veri
 }
@@ -110,12 +114,12 @@ func TestGeoipGuncelleTurBozukVeriyiDiskeYazmaz(t *testing.T) {
 // Mevcut kurulumlar yukseltmeden etkilenmemeli.
 func TestGeoipKurBlokYoksaBosKalir(t *testing.T) {
 	cr := &geoflag.CountryResolver{}
-	g := geoipKur(geoipConfig{}, t.TempDir(), cr)
+	g, _ := geoipKur(geoipConfig{}, t.TempDir(), cr)
 
 	if g != nil {
 		t.Errorf("guncelleyici = %v, nil olmaliydi", g)
 	}
-	if _, ok := cr.Lookup(netip.MustParseAddr("8.8.8.8")); ok {
+	if _, ok := cr.Lookup(netip.MustParseAddr("81.2.69.142")); ok {
 		t.Error("cozumleyici dolduruldu, bos kalmaliydi")
 	}
 }
@@ -126,9 +130,9 @@ func TestGeoipKurDosyaVeKimlikYoksaBosKalir(t *testing.T) {
 	t.Setenv("MAXMIND_ANAHTAR", "")
 
 	cr := &geoflag.CountryResolver{}
-	geoipKur(geoipConfig{dosya: "yok.mmdb"}, t.TempDir(), cr)
+	_, _ = geoipKur(geoipConfig{dosya: "yok.mmdb"}, t.TempDir(), cr)
 
-	if _, ok := cr.Lookup(netip.MustParseAddr("8.8.8.8")); ok {
+	if _, ok := cr.Lookup(netip.MustParseAddr("81.2.69.142")); ok {
 		t.Error("dosya yokken cozumleyici dolmamaliydi")
 	}
 }
@@ -147,10 +151,10 @@ func TestGeoipKurGoreliYoluCorefileDizininegoreCozer(t *testing.T) {
 
 	cr := &geoflag.CountryResolver{}
 	defer cr.Close()
-	geoipKur(geoipConfig{dosya: "ulke.mmdb"}, dizin, cr)
+	_, _ = geoipKur(geoipConfig{dosya: "ulke.mmdb"}, dizin, cr)
 
-	kod, ok := cr.Lookup(netip.MustParseAddr("8.8.8.8"))
-	if !ok || kod != "US" {
+	kod, ok := cr.Lookup(netip.MustParseAddr("81.2.69.142"))
+	if !ok || kod != "GB" {
 		t.Errorf("cozumleyici goreli yoldan acilmadi: (%q, %v)", kod, ok)
 	}
 }
@@ -163,7 +167,7 @@ func TestGeoipGuncellemeDongusuKapanincaHizliCikar(t *testing.T) {
 
 	go func() {
 		defer close(bitti)
-		geoipGuncellemeDongusu(nil, nil, "", time.Hour, dur)
+		geoipGuncellemeDongusu(nil, nil, "", time.Hour, false, dur)
 	}()
 
 	close(dur)
@@ -171,5 +175,41 @@ func TestGeoipGuncellemeDongusuKapanincaHizliCikar(t *testing.T) {
 	case <-bitti:
 	case <-time.After(2 * time.Second):
 		t.Fatal("dongu kapanis sinyalinden sonra cikmadi")
+	}
+}
+
+// ------------------------------------------------- ilk indirme geri cekilmesi
+
+// Ilk indirme basarisizsa dongu ARALIK KADAR (168h) beklememeli: Windows
+// servisi agdan once acilirsa taze kurulumda ulke kolonu BIR HAFTA bos
+// kalirdi. Basarisiz baslangicta kisa geri cekilmeli yeniden deneme,
+// basarinin ardindan normal araliga gecis.
+func TestGeoipSonrakiAralikBasarisizBaslangictaKisa(t *testing.T) {
+	got := geoipSonrakiAralik(0, 168*time.Hour, false)
+	if got != geoipIlkYenidenDeneme {
+		t.Errorf("ilk basarisizlik sonrasi = %v, beklenen %v", got, geoipIlkYenidenDeneme)
+	}
+}
+
+func TestGeoipSonrakiAralikBasarisizlikDevamEdersaIkiyeKatlanir(t *testing.T) {
+	got := geoipSonrakiAralik(2*time.Minute, 168*time.Hour, false)
+	if got != 4*time.Minute {
+		t.Errorf("= %v, beklenen 4m", got)
+	}
+}
+
+func TestGeoipSonrakiAralikGeriCekilmeTavandaDurur(t *testing.T) {
+	got := geoipSonrakiAralik(geoipAzamiYenidenDeneme, 168*time.Hour, false)
+	if got != geoipAzamiYenidenDeneme {
+		t.Errorf("= %v, tavanda kalmaliydi (%v)", got, geoipAzamiYenidenDeneme)
+	}
+}
+
+// Basarili turdan sonra yapilandirilmis araliga donulmeli -- her hafta
+// bir kez, gereksiz istek yok.
+func TestGeoipSonrakiAralikBasariliTurdaYapilandirmayaDoner(t *testing.T) {
+	got := geoipSonrakiAralik(2*time.Minute, 168*time.Hour, true)
+	if got != 168*time.Hour {
+		t.Errorf("= %v, beklenen 168h", got)
 	}
 }

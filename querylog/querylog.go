@@ -79,20 +79,23 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	qname := strings.TrimSuffix(st.Name(), ".")
 	rcodeStr := dns.RcodeToString[rcode]
 
-	// Ulke, ILK A/AAAA cevabindan aliniyor. Hepsini aramak DNS yolunda
-	// gereksiz is olurdu: cok cevapli sorgularda (CDN'ler tipik olarak
-	// boyle) adresler nerdeyse her zaman ayni bolgeden gelir.
-	//
-	// Maliyet olculdu: arama basina ~400 ns, 1 ayirma (bkz.
-	// geoflag.BenchmarkLookup). 100k QPS'te tek cekirdegin %4'u.
-	ulkeKodu := ilkCevabinUlkesi(q.Geo, answers)
-
 	if q.Console {
 		log.Infof("%-15s %-6s %-38s -> %v  [%s %.1fms]",
 			st.IP(), st.Type(), qname, answers, rcodeStr, latency)
 	}
 
 	if q.Sink != nil {
+		// Ulke, ILK A/AAAA cevabindan aliniyor. Hepsini aramak DNS yolunda
+		// gereksiz is olurdu: cok cevapli sorgularda (CDN'ler tipik olarak
+		// boyle) adresler nerdeyse her zaman ayni bolgeden gelir.
+		//
+		// Bu blogun ICINDE: kayit yazilmayacaksa (sink yok) sonucu
+		// kullanilmayan bir arama yapmanin anlami yok.
+		//
+		// Maliyet olculdu: arama basina ~400 ns, 1 ayirma (bkz.
+		// geoflag.BenchmarkLookup). 100k QPS'te tek cekirdegin %4'u.
+		ulkeKodu := ilkCevabinUlkesi(q.Geo, answers)
+
 		// Push asla bloklamaz: kuyruk doluysa kaydi duserir. DNS yolunda
 		// db.Exec CAGIRILMAZ.
 		q.Sink.Push(storage.Event{

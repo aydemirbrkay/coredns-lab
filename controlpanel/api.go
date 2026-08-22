@@ -109,10 +109,23 @@ func handleQueries(w http.ResponseWriter, r *http.Request) {
 		ClientIP:  q.Get("client"),
 		Decision:  q.Get("decision"),
 		QNameLike: q.Get("q"),
-		Country:   q.Get("country"),
 		Limit:     limit,
 		Offset:    offset,
 		OnlyIPs:   kullaniciKapsami(r),
+	}
+
+	// Ulke kodu YAPISAL olarak dogrulaniyor. Kacislama (sqlMetin) tek
+	// basina yeterli bir savunma degil: dogrulugu alttaki SQL lehcesinin
+	// ters bolu davranisina bagli. "tam iki ASCII harf" kisiti lehceden
+	// BAGIMSIZ ve kesin -- enjeksiyon icin gereken hicbir karakter gecemez.
+	// Bedeli sifir, cunku gecerli her alpha-2 kodu zaten iki harf.
+	if kod := q.Get("country"); kod != "" {
+		if !ulkeKoduGecerli(kod) {
+			writeErr(w, http.StatusBadRequest,
+				fmt.Errorf("gecersiz ulke kodu: iki harfli olmali (ornek: TR)"))
+			return
+		}
+		filter.Country = kod
 	}
 
 	// Zaman araligi iki bicimde verilebilir:
@@ -564,7 +577,6 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	govde := map[string]any{
 		"veritabani_hazir": state.Ready(),
-		"dsn":              state.KurulanDSN(),
 		"kayit": map[string]uint64{
 			"yazilan":     yazilan,
 			"dusen":       dusen, // kuyruk dolu oldugu icin atilan
@@ -584,16 +596,15 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	// Kuyruk durumu: OpenObserve'e ulasilamayinca kayitlar diske yazilir
 	// (kayip DEGIL). Ama ust sinir asilirsa en eski dosyalar SILINIR -- o
 	// gercek kayiptir ve tek gorunur oldugu yer burasi.
-	//
-	// Hata sessizce yutuluyor: saglik ucu, kuyruk dizini okunamadi diye
-	// tamamen cevapsiz kalmamali; diger sayaclar hala degerli.
-	if kd, err := state.Store().KuyrukDurumu(); err == nil {
-		govde["kuyruk"] = map[string]any{
-			"dosya":         kd.DosyaSayisi,
-			"bayt":          kd.ToplamBayt,
-			"budanan_dosya": kd.BudananDosya, // ust sinir asildi, SILINDI = kayip
-			"budanan_bayt":  kd.BudananBayt,
-		}
+	kd, kerr := state.Store().KuyrukDurumu()
+	govde["kuyruk"] = kuyrukGovdesi(kd, kerr)
+
+	// dsn (veritabani DOSYA YOLU) yalnizca yoneticiye. Izleyici rolunun
+	// amaci "izle, isletme bilgisine karisma"; sunucunun dosya sistemi
+	// duzeni kesif degeri tasiyor. Sayaclar herkese acik kaliyor --
+	// Sistem durumu bolumu izleyici icin de anlamli.
+	if u, ok := auth.KullaniciCtx(r.Context()); ok && u.YoneticiMi() {
+		govde["dsn"] = state.KurulanDSN()
 	}
 	if b := state.Bus(); b != nil {
 		govde["yayin"] = map[string]any{
@@ -889,4 +900,44 @@ func ulkeBayragi(kod string) string {
 		return ""
 	}
 	return geoflag.CountryToFlag(kod)
+}
+
+// ulkeKoduGecerli, degerin tam olarak iki ASCII harf olup olmadigini
+// soyler. Bos deger GECERLI sayilir: "filtre yok" demektir.
+func ulkeKoduGecerli(kod string) bool {
+	if kod == "" {
+		return true
+	}
+	if len(kod) != 2 {
+		return false
+	}
+	for i := 0; i < 2; i++ {
+		c := kod[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+// kuyrukGovdesi, kuyruk durumunu saglik ucunun govdesine cevirir.
+//
+// HATA DURUMUNDA SAYI DONMEZ, "hata" alani doner. Sifir gostermek burada
+// yaniltici olurdu: spool dizini okunamadiginda panel "Budanan: 0 dosya"
+// yani "her sey yolunda" derdi -- tam bir basarisizlik mukemmel saglik
+// gibi gorunurdu. Bu uc tam da sessiz kaybi gorunur kilmak icin var.
+func kuyrukGovdesi(kd storage.KuyrukDurumu, err error) map[string]any {
+	if err != nil {
+		return map[string]any{"hata": err.Error()}
+	}
+	return map[string]any{
+		"dosya":         kd.DosyaSayisi,
+		"bayt":          kd.ToplamBayt,
+		"budanan_dosya": kd.BudananDosya, // ust sinir asildi, SILINDI = kayip
+		"budanan_bayt":  kd.BudananBayt,
+		// Ust sinir SUNUCUDAN geliyor: panel bunu sabit kodlarsa deger
+		// degistiginde sessizce yalan soylerdi (bkz. bayragin sunucuda
+		// uretilme gerekcesi).
+		"ust_sinir": kd.UstSinir,
+	}
 }

@@ -57,6 +57,10 @@ type KuyrukDosyasi struct {
 	Yol            string
 	Stream         string
 	BelirsizDeneme int
+
+	// Boyut, dizin girisinden okunur (ayri bir os.Stat turu yok).
+	// Okunamadiysa 0 kalir; cagiranlar bunu "bilinmiyor" olarak ele alir.
+	Boyut int64
 }
 
 func YeniKuyruk(dizin string, ustSinirBayt int64) (*Kuyruk, error) {
@@ -176,26 +180,27 @@ func (k *Kuyruk) buda() error {
 		return err
 	}
 
+	// Boyutlar dizin girisinden geliyor (bkz. dosyalarKilitsiz): ayri bir
+	// os.Stat turu YOK. Boyutu okunamayan dosya (arada silinmis olabilir)
+	// Boyut=0 tasir ve asagida budama adayi SAYILMAZ -- eskiden boyle bir
+	// dosya toplami dusurmeden silinebiliyordu, yani dongu "toplam hala
+	// buyuk" deyip en yeni haric HER SEYI silebilirdi.
 	var toplam int64
-	boyutlar := make(map[string]int64, len(dosyalar))
 	for _, d := range dosyalar {
-		n, err := dosyaBoyutu(d.Yol)
-		if err != nil {
-			continue
-		}
-		boyutlar[d.Yol] = n
-		toplam += n
+		toplam += d.Boyut
 	}
 
 	// dosyalarKilitsiz eskiden yeniye sirali doner.
 	var silinen int
 	var silinenBayt int64
 	for i := 0; i < len(dosyalar)-1 && toplam > k.ustSinir; i++ {
+		if dosyalar[i].Boyut <= 0 {
+			continue // boyutu bilinmiyor; silmek toplami dusurmezdi
+		}
 		if err := os.Remove(dosyalar[i].Yol); err == nil {
-			n := boyutlar[dosyalar[i].Yol]
-			toplam -= n
+			toplam -= dosyalar[i].Boyut
 			silinen++
-			silinenBayt += n
+			silinenBayt += dosyalar[i].Boyut
 		}
 	}
 
@@ -243,10 +248,21 @@ func (k *Kuyruk) dosyalarKilitsiz() ([]KuyrukDosyasi, error) {
 		if !ok {
 			continue
 		}
+		// Info() dizin taramasinda zaten okunmus meta veriyi doner;
+		// dosya basina ayri bir os.Stat syscall'i yapmiyoruz. Kuyruk
+		// binlerce dosyaya ulastiginda (200 MB sinirina yaklasirken) bu
+		// fark kilit altinda gecen sureyi belirgin sekilde kisaltiyor --
+		// ayni kilidi DNS kayit yazma yolu da (Yaz) aliyor.
+		var boyut int64
+		if bilgi, err := g.Info(); err == nil {
+			boyut = bilgi.Size()
+		}
+
 		out = append(out, KuyrukDosyasi{
 			Yol:            filepath.Join(k.dizin, g.Name()),
 			Stream:         stream,
 			BelirsizDeneme: deneme,
+			Boyut:          boyut,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Yol < out[j].Yol })
@@ -368,11 +384,12 @@ func belirsizMi(err error) bool {
 // s.kuyruk ya da s.o2 nil ise (OpenObserveBagla hic cagrilmamis) sessizce
 // (0, 0, nil) doner -- bu bir hata degil, henuz kurulmamis bir durum.
 func (s *Store) TahliyeTuru() (gonderilen, dusurulen int, err error) {
-	if s.kuyruk == nil || s.o2 == nil {
+	b := s.bag()
+	if b.kuyruk == nil || b.o2 == nil {
 		return 0, 0, nil
 	}
 
-	dosyalar, err := s.kuyruk.Dosyalar()
+	dosyalar, err := b.kuyruk.Dosyalar()
 	if err != nil {
 		return 0, 0, fmt.Errorf("kuyruk listelenemedi: %w", err)
 	}
@@ -399,12 +416,12 @@ func (s *Store) TahliyeTuru() (gonderilen, dusurulen int, err error) {
 			// bos govdeyle cagirmak sunucuya anlamsiz bir istek gonderir;
 			// buyuk olasilikla basariyla doner ve kayip veri "gonderildi"
 			// sayilir (bkz. Bulgu 3). Ingest'i hic cagirmadan dusuruyoruz.
-			_ = s.kuyruk.Sil(d.Yol)
+			_ = b.kuyruk.Sil(d.Yol)
 			dusurulen++
 			continue
 		}
 
-		if ierr := s.o2.Ingest(d.Stream, kayitlar); ierr != nil {
+		if ierr := b.o2.Ingest(d.Stream, kayitlar); ierr != nil {
 			if !belirsizMi(ierr) {
 				// KESIN hata: servis erisilemez durumda, kalan dosyalari
 				// denemenin anlami yok. Dosyaya dokunmadan turu bitir.
@@ -413,19 +430,19 @@ func (s *Store) TahliyeTuru() (gonderilen, dusurulen int, err error) {
 
 			deneme := d.BelirsizDeneme + 1
 			if deneme >= belirsizUstSinir {
-				_ = s.kuyruk.Sil(d.Yol)
+				_ = b.kuyruk.Sil(d.Yol)
 				dusurulen++
 				continue
 			}
-			if werr := s.kuyruk.Yaz(d.Stream, kayitlar, deneme); werr == nil {
-				_ = s.kuyruk.Sil(d.Yol)
+			if werr := b.kuyruk.Yaz(d.Stream, kayitlar, deneme); werr == nil {
+				_ = b.kuyruk.Sil(d.Yol)
 			}
 			// Yaz basarisiz olduysa eski dosya oldugu gibi kalir; bir
 			// sonraki turda ayni deneme sayisiyla yeniden denenir.
 			continue
 		}
 
-		if s.kuyruk.Sil(d.Yol) == nil {
+		if b.kuyruk.Sil(d.Yol) == nil {
 			gonderilen++
 		}
 	}
@@ -466,6 +483,11 @@ type KuyrukDurumu struct {
 	ToplamBayt   int64  // bu dosyalarin toplam boyutu
 	BudananDosya uint64 // ust sinir asildigi icin SILINEN dosya (surec omru)
 	BudananBayt  uint64 // silinen dosyalarin toplam boyutu
+
+	// UstSinir, budamanin tetiklendigi esik. Panel bunu SUNUCUDAN
+	// okusun diye burada: arayuzde sabit kodlanirsa deger degistiginde
+	// panel sessizce yanlis sayi gosterirdi.
+	UstSinir int64
 }
 
 // Durum, kuyrugu tek gecisde olcer. nil alici guvenli.
@@ -486,13 +508,10 @@ func (k *Kuyruk) Durum() (KuyrukDurumu, error) {
 		DosyaSayisi:  len(dosyalar),
 		BudananDosya: k.budananDosya.Load(),
 		BudananBayt:  k.budananBayt.Load(),
+		UstSinir:     k.ustSinir,
 	}
 	for _, f := range dosyalar {
-		n, err := dosyaBoyutu(f.Yol)
-		if err != nil {
-			continue // arada silinmis olabilir; sayim yaklasik kalir
-		}
-		d.ToplamBayt += n
+		d.ToplamBayt += f.Boyut
 	}
 	return d, nil
 }
@@ -503,5 +522,5 @@ func (s *Store) KuyrukDurumu() (KuyrukDurumu, error) {
 	if s == nil {
 		return KuyrukDurumu{}, nil
 	}
-	return s.kuyruk.Durum()
+	return s.bag().kuyruk.Durum()
 }

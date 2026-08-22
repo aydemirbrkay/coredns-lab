@@ -104,18 +104,19 @@ function cihazGoster(ip) {
   return k && k.name ? k.name : ip;
 }
 
-// "?" isareti: kisaltmanin ne demek oldugunu gosterir. Metin sunucudan gelir,
-// buraya gomulmez -- kaynak storage/referans.go'daki Go sabitleri (qtype/
-// rcode aciklamalari; eski ref_qtype/ref_rcode tablolari Gorev 6a'da
-// kaldirildi, veri artik veritabani gerektirmeyen statik bir sabit).
 // Bayrak ipucu metni. Kodun kendisini de yaziyor cunku bazi bayraklar
 // birbirine cok benziyor; ayrica olcumun NEYI gosterdigini soyluyor:
 // sirketin merkezini degil, cevap veren uc noktayi (github.com -> DE gibi).
 function ulkeAciklamasi(kod) {
-  return `${kod} — cevaptaki ilk IP adresinin kayitli oldugu ulke. `
-       + `Sitenin sahibini degil, cevabi veren sunucunun bulundugu yeri gosterir.`;
+  return `${kod} — cevaptaki ilk IP adresinin kayıtlı olduğu ülke. `
+       + `Sitenin sahibini değil, cevabı veren sunucunun bulunduğu yeri gösterir `
+       + `(ör. github.com bir Almanya uç noktasından cevaplanabilir).`;
 }
 
+// "?" isareti: kisaltmanin ne demek oldugunu gosterir. Metin sunucudan gelir,
+// buraya gomulmez -- kaynak storage/referans.go'daki Go sabitleri (qtype/
+// rcode aciklamalari; eski ref_qtype/ref_rcode tablolari Gorev 6a'da
+// kaldirildi, veri artik veritabani gerektirmeyen statik bir sabit).
 function ne(metin) {
   if (!metin) return '';
   return `<span class="ne" data-ne="${esc(metin)}" role="button" tabindex="0"
@@ -298,7 +299,9 @@ function bayt(n) {
   const birim = ['B', 'KB', 'MB', 'GB'];
   let i = 0;
   while (n >= 1024 && i < birim.length - 1) { n /= 1024; i++; }
-  return (i === 0 ? n : n.toFixed(1)) + ' ' + birim[i];
+  // sayi() ile ayni yerelde kalsin: aksi halde ayni hucrede "1.234 dosya"
+  // (TR binlik ayraci) ile "1.5 KB" (nokta ondalik) yan yana gorunurdu.
+  return n.toLocaleString('tr-TR', { maximumFractionDigits: i === 0 ? 0 : 1 }) + ' ' + birim[i];
 }
 
 const sayi = (n) => Number(n ?? 0).toLocaleString('tr-TR');
@@ -323,15 +326,29 @@ async function yukleSistem() {
     ? 'süresiz (temizlik kapalı)'
     : (saatler % 24 === 0 ? `${saatler / 24} gün` : `${saatler} saat`);
 
+  // Kuyruk OKUNAMADIYSA sunucu sayı yerine {hata: "..."} döndürür. Sıfır
+  // göstermek burada yanıltıcı olurdu: tam bir başarısızlık "her şey
+  // yolunda" gibi görünürdü — bu bölümün var olma sebebine aykırı.
+  const kuyrukHatasi = q.hata || null;
+  const kuyrukDeger = kuyrukHatasi
+    ? 'okunamadı'
+    : `${sayi(q.dosya)} dosya · ${bayt(q.bayt)}`;
+  const budananDeger = kuyrukHatasi
+    ? 'okunamadı'
+    : `${sayi(q.budanan_dosya)} dosya · ${bayt(q.budanan_bayt)}`;
+  // Üst sınır SUNUCUDAN geliyor; burada sabit kodlanırsa değer
+  // değiştiğinde panel sessizce yanlış sayı gösterirdi.
+  const sinir = q.ust_sinir ? bayt(q.ust_sinir) : 'üst sınır';
+
   const satirlar = [
-    ['Yazılan',     sayi(k.yazilan),     'OpenObserve'e başarıyla gönderilen kayıt'],
-    ['Düşen',       sayi(k.dusen),       'tampon dolu olduğu için atılan kayıt — GERÇEK kayıp'],
-    ['Kuyruklanan', sayi(k.kuyruklanan), 'OpenObserve'e ulaşılamadı, diskte bekliyor — kayıp değil'],
-    ['Başarısız',   sayi(k.basarisiz),   'ne gönderilebildi ne kuyruğa yazılabildi — GERÇEK kayıp'],
-    ['Kuyruk',      `${sayi(q.dosya)} dosya · ${bayt(q.bayt)}`, 'gönderilmeyi bekleyen disk kuyruğu'],
-    ['Budanan',     `${sayi(q.budanan_dosya)} dosya · ${bayt(q.budanan_bayt)}`,
-                    'kuyruk üst sınırı (200 MB) aşıldığı için silinen en eski dosyalar — GERÇEK kayıp'],
-    ['Saklama',     saklama,             'kayıtlar bu süre sonunda OpenObserve'den silinir'],
+    ["Yazılan",     sayi(k.yazilan),     "OpenObserve'e başarıyla gönderilen kayıt"],
+    ["Düşen",       sayi(k.dusen),       "tampon dolu olduğu için atılan kayıt — GERÇEK kayıp"],
+    ["Kuyruklanan", sayi(k.kuyruklanan), "OpenObserve'e ulaşılamadı, diskte bekliyor — kayıp değil"],
+    ["Başarısız",   sayi(k.basarisiz),   "ne gönderilebildi ne kuyruğa yazılabildi — GERÇEK kayıp"],
+    ["Kuyruk",      kuyrukDeger, "gönderilmeyi bekleyen disk kuyruğu"],
+    ["Budanan",     budananDeger,
+                    `kuyruk üst sınırı (${sinir}) aşıldığı için silinen en eski dosyalar — GERÇEK kayıp`],
+    ["Saklama",     saklama,             "kayıtlar bu süre sonunda OpenObserve'den silinir"],
     ['Veritabanı',  h.veritabani_hazir ? 'hazır' : 'kapalı', 'durum verisinin tutulduğu SQLite'],
   ];
 
@@ -341,14 +358,22 @@ async function yukleSistem() {
       <span class="sistem-deger">${esc(deger)}</span>
     </div>`).join('');
 
-  // Kayip varsa sessiz gecme. Kuyruklanan burada BILEREK sayilmiyor.
+  // Kayip varsa sessiz gecme. Kuyruklanan burada BILEREK sayilmiyor:
+  // o kayip degil, ertelenmis gonderim -- kuyrugun var olma sebebi.
   const kayip = Number(k.dusen ?? 0) + Number(k.basarisiz ?? 0) + Number(q.budanan_dosya ?? 0);
   const uyari = $('sistem-uyari');
-  uyari.hidden = kayip === 0;
-  if (kayip > 0) {
+
+  if (kuyrukHatasi) {
+    uyari.hidden = false;
+    uyari.textContent = 'Kuyruk durumu okunamadı: ' + kuyrukHatasi +
+      ' — kuyrukta bekleyen veya budanan kayıt olup olmadığı BİLİNMİYOR.';
+  } else if (kayip > 0) {
+    uyari.hidden = false;
     uyari.textContent = 'Kayıt kaybı var: ' +
       `${sayi(k.dusen)} düşen, ${sayi(k.basarisiz)} başarısız, ${sayi(q.budanan_dosya)} budanan dosya. ` +
-      'Düşen sayısı artıyorsa Corefile'da querylog buffer değerini artır.';
+      "Düşen sayısı artıyorsa Corefile'da querylog buffer değerini artır.";
+  } else {
+    uyari.hidden = true;
   }
 }
 
@@ -642,7 +667,7 @@ function olaylariBagla() {
     const secim = $('cihaz').selectedOptions[0];
     $('f-client').value = secilenCihaz() ? secim.textContent.replace(/\s*●$/, '') : '';
     sayfa = 0;
-    $('canli').innerHTML = '<tr class="bos"><td colspan="8">Cihaz değişti, yeni sorgular buraya düşecek.</td></tr>';
+    $('canli').innerHTML = '<tr class="bos"><td colspan="9">Cihaz değişti, yeni sorgular buraya düşecek.</td></tr>';
     tazele();
   });
 
@@ -837,7 +862,7 @@ function olaylariBagla() {
   });
 
   $('temizle').addEventListener('click', () => {
-    $('canli').innerHTML = '<tr class="bos"><td colspan="8">Temizlendi. Yeni sorgular buraya düşecek.</td></tr>';
+    $('canli').innerHTML = '<tr class="bos"><td colspan="9">Temizlendi. Yeni sorgular buraya düşecek.</td></tr>';
   });
 
   // Cihaz adi: Enter'a basinca veya alandan cikinca kaydedilir.

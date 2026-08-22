@@ -41,3 +41,33 @@ func TestNewRowUlkeYoksaBayrakBosKalir(t *testing.T) {
 		t.Errorf("country_flag = %q, bos olmaliydi", r.CountryFlag)
 	}
 }
+
+// Ulke kodu YAPISAL olarak dogrulanmali: tam iki ASCII harf.
+//
+// Kacislama tek basina yeterli bir savunma degil, cunku dogrulugu alttaki
+// SQL lehcesinin davranisina bagli (bkz. storage/sorgu.go:sqlMetin). Iki
+// harf kisiti lehceden BAGIMSIZ ve kesin: enjeksiyon icin gereken hicbir
+// karakter gecemez. Bedeli sifir, cunku gecerli her alpha-2 kodu zaten
+// iki harf.
+func TestUlkeKoduDogrulama(t *testing.T) {
+	testler := []struct {
+		girdi   string
+		gecerli bool
+	}{
+		{"TR", true},
+		{"us", true},
+		{"", true}, // bos = filtre yok
+		{"USA", false},
+		{"T", false},
+		{"12", false},
+		{"T'", false},
+		{`\' OR 1=1 --`, false},
+		{"T ", false},
+	}
+
+	for _, tc := range testler {
+		if got := ulkeKoduGecerli(tc.girdi); got != tc.gecerli {
+			t.Errorf("ulkeKoduGecerli(%q) = %v, beklenen %v", tc.girdi, got, tc.gecerli)
+		}
+	}
+}

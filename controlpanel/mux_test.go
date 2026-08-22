@@ -100,6 +100,13 @@ func TestBuildMuxYetkiTablosu(t *testing.T) {
 		{"GET", "/api/reference", "", 401, 200, 200},
 		{"GET", "/api/health", "", 401, 200, 200},
 
+		// Ulke filtresi: gecerli kod normal cevap, gecersiz kod 400.
+		// Dogrulama YETKIDEN ONCE degil SONRA calismali -- oturumsuz
+		// istek gecersiz kodla bile 401 almali, aksi halde uc kimlik
+		// dogrulamasindan once girdi isliyor demektir.
+		{"GET", "/api/queries?country=TR", "", 401, 200, 200},
+		{"GET", "/api/queries?country=GECERSIZ", "", 401, 400, 400},
+
 		// Yazma uclari yalnizca yoneticiye acik.
 		{"PUT", "/api/devices/192.168.1.5", ad, 401, 403, 200},
 

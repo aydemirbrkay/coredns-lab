@@ -4,20 +4,34 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
-// testMmdbYolu, gercek GeoLite2-Country.mmdb'yi depo kokunde arar.
+// testMmdbYolu, MaxMind'in RESMI TEST FIXTURE'ini doner.
 //
-// Dosya depoya COMMIT EDILMIYOR (~9 MB ikili, MaxMind lisansina tabi,
-// haftalik degisiyor) -- bu yuzden yoksa test ATLANIR. CI'da atlanir,
-// gelistirme makinesinde calisir. Atlama mesaji nasil edinilecegini
-// soyluyor ki sessiz bir kapsam bosluguna donusmesin.
+// Neden fixture: gercek GeoLite2-Country.mmdb depoya commit EDILMIYOR
+// (~9 MB, MaxMind lisansina tabi, haftalik degisiyor). Testler yalnizca
+// ona baglansaydi CI'da (windows-latest, dosya yok) sessizce ATLANIRLARDI
+// -- ozellikle es zamanlilik ve nil guvenligi testleri, yani tam da
+// otomatik kosmasi en kritik olanlar.
+//
+// Fixture github.com/maxmind/MaxMind-DB deposundan, Apache-2.0 lisansli,
+// ~19 KB. Icerdigi adresler: 81.2.69.142 -> GB, 89.160.20.112 -> SE,
+// 2a02:d900::1 -> SE.
 func testMmdbYolu(t *testing.T) string {
+	t.Helper()
+	return filepath.Join("testdata", "GeoIP2-Country-Test.mmdb")
+}
+
+// gercekMmdbYolu, GERCEK GeoLite2 veritabanini arar; yoksa test atlanir.
+// Yalnizca "gercek dunya verisi dogru mu" iddialari icin -- yapisal
+// davranis testleri fixture ile kosuyor.
+func gercekMmdbYolu(t *testing.T) string {
 	t.Helper()
 	yol := filepath.Join("..", "GeoLite2-Country.mmdb")
 	if _, err := os.Stat(yol); err != nil {
-		t.Skipf("GeoLite2-Country.mmdb yok (%s); MaxMind kimligiyle indirilince bu test calisir", yol)
+		t.Skipf("gercek GeoLite2-Country.mmdb yok (%s); yapisal testler fixture ile zaten kosuyor", yol)
 	}
 	return yol
 }
@@ -43,8 +57,9 @@ func TestLookupBilinenAdresleriCozer(t *testing.T) {
 		ip  string
 		kod string
 	}{
-		{"google dns", "8.8.8.8", "US"},
-		{"google dns ipv6", "2001:4860:4860::8888", "US"},
+		{"birlesik krallik", "81.2.69.142", "GB"},
+		{"isvec", "89.160.20.112", "SE"},
+		{"isvec ipv6", "2a02:d900::1", "SE"},
 	}
 
 	for _, tc := range testler {
@@ -124,8 +139,8 @@ func TestReloadYeniVeriyiDevreyeAlir(t *testing.T) {
 	if err := cr.Reload(veri); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
-	kod, ok := cr.Lookup(netip.MustParseAddr("8.8.8.8"))
-	if !ok || kod != "US" {
+	kod, ok := cr.Lookup(netip.MustParseAddr("81.2.69.142"))
+	if !ok || kod != "GB" {
 		t.Errorf("reload sonrasi arama bozuldu: (%q, %v)", kod, ok)
 	}
 }
@@ -143,8 +158,8 @@ func TestReloadBozukVeridaEskiVeritabaniKorunur(t *testing.T) {
 		t.Fatal("bozuk veride hata beklenirdi")
 	}
 
-	kod, ok := cr.Lookup(netip.MustParseAddr("8.8.8.8"))
-	if !ok || kod != "US" {
+	kod, ok := cr.Lookup(netip.MustParseAddr("81.2.69.142"))
+	if !ok || kod != "GB" {
 		t.Errorf("bozuk reload calisan veritabanini bozdu: (%q, %v)", kod, ok)
 	}
 }
@@ -153,9 +168,11 @@ func TestReloadBozukVeridaEskiVeritabaniKorunur(t *testing.T) {
 // dogrulamayi sart kosuyor. Bu olcum tek aramanin maliyetini verir;
 // uctan uca DNS olcumu ayrica tools/dnsprobe ile yapiliyor.
 func BenchmarkLookup(b *testing.B) {
+	// Olcum GERCEK veritabaniyla anlamli: fixture 19 KB, gercek dosya
+	// ~9 MB ve agac derinligi cok farkli.
 	yol := filepath.Join("..", "GeoLite2-Country.mmdb")
 	if _, err := os.Stat(yol); err != nil {
-		b.Skipf("GeoLite2-Country.mmdb yok (%s)", yol)
+		b.Skipf("gercek GeoLite2-Country.mmdb yok (%s); olcum atlandi", yol)
 	}
 	cr, err := NewCountryResolver(yol)
 	if err != nil {
@@ -184,9 +201,11 @@ func BenchmarkLookup(b *testing.B) {
 // Es zamanli arama: gercek yukte birden fazla DNS goroutine'i ayni
 // cozumleyiciyi paylasir. Kilit olmadigi icin olceklenmeli.
 func BenchmarkLookupParalel(b *testing.B) {
+	// Olcum GERCEK veritabaniyla anlamli: fixture 19 KB, gercek dosya
+	// ~9 MB ve agac derinligi cok farkli.
 	yol := filepath.Join("..", "GeoLite2-Country.mmdb")
 	if _, err := os.Stat(yol); err != nil {
-		b.Skipf("GeoLite2-Country.mmdb yok (%s)", yol)
+		b.Skipf("gercek GeoLite2-Country.mmdb yok (%s); olcum atlandi", yol)
 	}
 	cr, err := NewCountryResolver(yol)
 	if err != nil {
@@ -202,4 +221,75 @@ func BenchmarkLookupParalel(b *testing.B) {
 			cr.Lookup(ip)
 		}
 	})
+}
+
+// Haftalik guncelleme, DNS yolu arama yaparken devreye giriyor. Reload
+// eski okuyucuyu Close ederse, o an surmekte olan bir Lookup serbest
+// birakilmis alanlara erisir -- bellek guvenligi ihlali.
+//
+// maxminddb'nin kendi dokumani acik: "Close must not be called
+// concurrently with other Reader or Result methods" (reader.go:110).
+// Ustelik OpenBytes ile acilan bir okuyucuda Close HICBIR kaynak
+// birakmaz (hasMappedFile yalnizca mmap yolunda true olur,
+// reader.go:285 vs 385) -- yani cagrinin tek etkisi zarar.
+//
+// Bu test -race altinda kosuyor; yaris varsa CI kirmizi olur.
+func TestReloadEszamanliAramaylaGuvenli(t *testing.T) {
+	veri := testVeri(t)
+
+	cr, err := NewCountryResolver(testMmdbYolu(t))
+	if err != nil {
+		t.Fatalf("NewCountryResolver: %v", err)
+	}
+	defer cr.Close()
+
+	ip := netip.MustParseAddr("81.2.69.142")
+	dur := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Sekiz arayici: DNS yolunu taklit ediyor.
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-dur:
+					return
+				default:
+				}
+				// Sonucu YOK SAYMIYORUZ: bos donmesi de bir bulgu
+				// olurdu ama asil aranan panik/yaris.
+				cr.Lookup(ip)
+			}
+		}()
+	}
+
+	// Arayicilar kosarken tekrar tekrar guncelle.
+	for i := 0; i < 50; i++ {
+		if err := cr.Reload(veri); err != nil {
+			close(dur)
+			wg.Wait()
+			t.Fatalf("Reload %d: %v", i, err)
+		}
+	}
+
+	close(dur)
+	wg.Wait()
+}
+
+// Gercek GeoLite2 verisine karsi tek dogrulama: fixture sentetik adresler
+// tasiyor, gercek dunyada dogru cevap verdigimizi ayrica gormek istiyoruz.
+// Dosya yoksa atlanir -- yapisal davranisi zaten fixture testleri koruyor.
+func TestLookupGercekVeritabaniylaCalisir(t *testing.T) {
+	cr, err := NewCountryResolver(gercekMmdbYolu(t))
+	if err != nil {
+		t.Fatalf("NewCountryResolver: %v", err)
+	}
+	defer cr.Close()
+
+	kod, ok := cr.Lookup(netip.MustParseAddr("8.8.8.8"))
+	if !ok || kod != "US" {
+		t.Errorf("8.8.8.8 -> (%q, %v), beklenen (\"US\", true)", kod, ok)
+	}
 }

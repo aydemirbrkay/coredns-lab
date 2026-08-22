@@ -151,8 +151,8 @@ func setup(c *caddy.Controller) error {
 	geoipDur := make(chan struct{})
 	c.OnStartup(func() error {
 		go guvenliCalistir("geoip kurulumu", func() {
-			guncelleyici := geoipKur(cfg.geoip, filepath.Dir(c.File()), geoCozumleyici)
-			geoipGuncellemeDongusu(guncelleyici, geoCozumleyici, geoipYolu(cfg.geoip, filepath.Dir(c.File())), cfg.geoip.guncelle, geoipDur)
+			guncelleyici, yuklu := geoipKur(cfg.geoip, filepath.Dir(c.File()), geoCozumleyici)
+			geoipGuncellemeDongusu(guncelleyici, geoCozumleyici, geoipYolu(cfg.geoip, filepath.Dir(c.File())), cfg.geoip.guncelle, yuklu, geoipDur)
 		})
 		return nil
 	})

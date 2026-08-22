@@ -3,7 +3,6 @@ package querylog
 import (
 	"context"
 	"net"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -51,13 +50,14 @@ func sorgulaVeYakala(t *testing.T, q QueryLog, ad string, kayitlar []dns.RR) sto
 	}
 }
 
+// testCozumleyici, MaxMind'in resmi test fixture'ini kullanir (Apache-2.0,
+// geoflag/testdata). Gercek GeoLite2 dosyasi depoda olmadigi icin ona
+// baglansaydi bu testler CI'da sessizce ATLANIRDI.
+// Fixture adresleri: 81.2.69.142 -> GB, 89.160.20.112 -> SE.
 func testCozumleyici(t *testing.T) *geoflag.CountryResolver {
 	t.Helper()
-	yol := filepath.Join("..", "GeoLite2-Country.mmdb")
-	if _, err := os.Stat(yol); err != nil {
-		t.Skipf("GeoLite2-Country.mmdb yok (%s)", yol)
-	}
-	cr, err := geoflag.NewCountryResolver(yol)
+	cr, err := geoflag.NewCountryResolver(
+		filepath.Join("..", "geoflag", "testdata", "GeoIP2-Country-Test.mmdb"))
 	if err != nil {
 		t.Fatalf("cozumleyici: %v", err)
 	}
@@ -68,12 +68,12 @@ func testCozumleyici(t *testing.T) *geoflag.CountryResolver {
 func TestServeDNSUlkeKoduniKaydaYazar(t *testing.T) {
 	q := QueryLog{Geo: testCozumleyici(t)}
 
-	e := sorgulaVeYakala(t, q, "dns.google", []dns.RR{
-		test.A("dns.google. 300 IN A 8.8.8.8"),
+	e := sorgulaVeYakala(t, q, "ornek.uk", []dns.RR{
+		test.A("ornek.uk. 300 IN A 81.2.69.142"),
 	})
 
-	if e.CountryCode != "US" {
-		t.Errorf("country_code = %q, beklenen US", e.CountryCode)
+	if e.CountryCode != "GB" {
+		t.Errorf("country_code = %q, beklenen GB", e.CountryCode)
 	}
 }
 
@@ -83,19 +83,23 @@ func TestServeDNSIlkCevabinUlkesiniAlir(t *testing.T) {
 	q := QueryLog{Geo: testCozumleyici(t)}
 
 	e := sorgulaVeYakala(t, q, "cok.example", []dns.RR{
-		test.A("cok.example. 300 IN A 8.8.8.8"),
-		test.A("cok.example. 300 IN A 140.82.121.3"),
+		test.A("cok.example. 300 IN A 81.2.69.142"),   // GB
+		test.A("cok.example. 300 IN A 89.160.20.112"), // SE
 	})
 
-	if e.CountryCode != "US" {
-		t.Errorf("country_code = %q, ilk cevabin (8.8.8.8) ulkesi beklenirdi", e.CountryCode)
+	if e.CountryCode != "GB" {
+		t.Errorf("country_code = %q, ilk cevabin (81.2.69.142 -> GB) ulkesi beklenirdi", e.CountryCode)
 	}
 }
 
 // Cevapsiz sorgu (NXDOMAIN, HTTPS/tip-65) ulke tasimaz -- bu bir hata
 // degil, kayit yine yazilmali.
+// Bu test GERCEK bir veritabani GEREKTIRMIYOR (cevap yok, arama hic
+// yapilmiyor) -- bos bir cozumleyiciyle yazildi ki .mmdb bulunmayan
+// ortamlarda (CI) da kossun. Aksi halde tam da kapsamda tutmak
+// istedigimiz "kayit yine yazilmali" guvencesi CI'da sessizce atlanirdi.
 func TestServeDNSCevapYoksaUlkeBosKalir(t *testing.T) {
-	q := QueryLog{Geo: testCozumleyici(t)}
+	q := QueryLog{Geo: &geoflag.CountryResolver{}}
 
 	e := sorgulaVeYakala(t, q, "cevapsiz.example", nil)
 
@@ -112,21 +116,24 @@ func TestServeDNSCevapYoksaUlkeBosKalir(t *testing.T) {
 func TestServeDNSGeoipYokkenCalismayaDevamEder(t *testing.T) {
 	q := QueryLog{} // Geo nil
 
-	e := sorgulaVeYakala(t, q, "dns.google", []dns.RR{
-		test.A("dns.google. 300 IN A 8.8.8.8"),
+	e := sorgulaVeYakala(t, q, "ornek.uk", []dns.RR{
+		test.A("ornek.uk. 300 IN A 81.2.69.142"),
 	})
 
 	if e.CountryCode != "" {
 		t.Errorf("country_code = %q, bos olmaliydi", e.CountryCode)
 	}
-	if len(e.Answers) != 1 || e.Answers[0] != "8.8.8.8" {
+	if len(e.Answers) != 1 || e.Answers[0] != "81.2.69.142" {
 		t.Errorf("kayit bozuldu: %+v", e)
 	}
 }
 
 // Ayristirilamayan bir cevap adresi (bozuk kayit) panige donusmemeli.
+// Bu test de veritabani gerektirmiyor: adres netip.ParseAddr'da eleniyor,
+// aramaya hic ulasilmiyor. Bos cozumleyiciyle CI'da da kosuyor -- "panik
+// atmaz" guvencesinin atlanan bir testte durmasi anlamsiz olurdu.
 func TestServeDNSGecersizAdresPanikAtmaz(t *testing.T) {
-	q := QueryLog{Geo: testCozumleyici(t)}
+	q := QueryLog{Geo: &geoflag.CountryResolver{}}
 
 	bozuk := &dns.A{
 		Hdr: dns.RR_Header{Name: "bozuk.example.", Rrtype: dns.TypeA, Class: dns.ClassINET},

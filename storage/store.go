@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -225,17 +226,46 @@ func bucketEtiket(b time.Duration) string {
 type Store struct {
 	db *sql.DB
 
-	// OpenObserve baglantisi. nil olabilir (henuz OpenObserveBagla
-	// cagrilmadiysa); bu durumda log metotlari ErrObserveYok doner.
+	// baglanti, OpenObserve baglantisinin DEGISMEZ anlik goruntusu.
+	//
+	// Neden tek atomik isaretci: bu alanlar kurulum sirasinda yazilip
+	// (OpenObserveBagla) sonra hem DNS kayit yolundan hem panelin HTTP
+	// goroutine'lerinden okunuyor. Dort ayri alan olarak tutulduklarinda
+	// yazim ile okuma arasinda happens-before kenari yoktu ve gercek bir
+	// veri yarisi olusuyordu (bkz. TestOpenObserveBaglaEszamanliOkumaylaGuvenli).
+	//
+	// Mutex yerine atomik anlik goruntu: okuma yolu (her batch yazimi,
+	// her panel istegi) kilit beklemesin ve okuyucular her zaman TUTARLI
+	// bir dortlu gorsun -- ayri atomikler kullanilsaydi yarim guncellenmis
+	// bir kombinasyon (yeni o2, eski stream) gorulebilirdi.
+	baglanti atomic.Pointer[o2Baglanti]
+}
+
+// o2Baglanti, OpenObserve baglantisinin degismez anlik goruntusu.
+// Alanlari olusturulduktan sonra ASLA degistirilmez; guncelleme yeni bir
+// ornek yaratip isaretciyi takas ederek yapilir.
+type o2Baglanti struct {
 	o2     *ObserveIstemci
 	kuyruk *Kuyruk
 	stream string
 
-	// denetimStream, DenetimYaz'in kayitlari gonderecegi stream (varsayilan
-	// "audit", bkz. querylog/openobserve.go:defaultO2Config). Bos olabilir
-	// (OpenObserveBagla eski imzayla ya da bos degerle cagrilmis olabilir);
-	// bu durumda DenetimYaz sessizce hicbir sey yapmaz -- bkz. asagida.
+	// denetimStream, DenetimYaz'in kayitlari gonderecegi stream
+	// (varsayilan "audit", bkz. querylog/openobserve.go:defaultO2Config).
+	// Bos olabilir; bu durumda DenetimYaz sessizce hicbir sey yapmaz.
 	denetimStream string
+}
+
+// bag, o anki baglantiyi doner. Hic baglanilmadiysa BOS bir anlik
+// goruntu doner (nil degil) -- cagiranlarin her erisimde nil kontrolu
+// yapmasi gerekmesin, alanlarin sifir degeri zaten "baglanti yok" demek.
+func (s *Store) bag() *o2Baglanti {
+	if s == nil {
+		return &o2Baglanti{}
+	}
+	if b := s.baglanti.Load(); b != nil {
+		return b
+	}
+	return &o2Baglanti{}
 }
 
 // Open, DURUM veritabanini acar ve semayi uygular.
@@ -298,10 +328,12 @@ func Open(dsn string) (*Store, error) {
 // ES ZAMANLILIK uyarisi (tek cagri, kurulum sirasinda) denetimStream icin
 // de aynen gecerli.
 func (s *Store) OpenObserveBagla(o2 *ObserveIstemci, kuyruk *Kuyruk, stream, denetimStream string) {
-	s.o2 = o2
-	s.kuyruk = kuyruk
-	s.stream = stream
-	s.denetimStream = denetimStream
+	s.baglanti.Store(&o2Baglanti{
+		o2:            o2,
+		kuyruk:        kuyruk,
+		stream:        stream,
+		denetimStream: denetimStream,
+	})
 }
 
 // withPragmas, DSN'e modernc surucusunun anladigi pragma parametrelerini ekler.
@@ -330,8 +362,14 @@ func (s *Store) DB() *sql.DB { return s.db }
 
 // likeKacis, LIKE kalibinda joker anlami tasiyan karakterleri kacislar.
 // sorgu.go:kosullar bunu QNameLike aramalarinda kullaniyor.
+//
+// Kacis karakteri TERS BOLU DEGIL '!'. Sebep: sqlMetin artik ters boluyu
+// ikiliyor (SQL literal kacisi savunmasi), dolayisiyla "\%" dizisi metin
+// icinde "\\%" haline gelir ve % YENIDEN JOKER olur -- kullanicinin
+// aradigi "50%" tum kayitlari getirirdi. '!' alan adlarinda gecmeyen ve
+// SQL metninde ozel anlami olmayan bir karakter; iki savunma cakismaz.
 func likeKacis(v string) string {
-	r := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+	r := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 	return r.Replace(v)
 }
 
@@ -422,10 +460,11 @@ func sayi(v any) float64 {
 //   - baska bir hata: kayitlar GERCEKTEN kayboldu (kuyruk yok ya da kuyruk
 //     yazmasi da basarisiz oldu).
 func (s *Store) WriteBatch(events []Event) (int, error) {
+	b := s.bag()
 	if len(events) == 0 {
 		return 0, nil
 	}
-	if s.o2 == nil {
+	if b.o2 == nil {
 		return 0, ErrObserveYok
 	}
 
@@ -434,14 +473,14 @@ func (s *Store) WriteBatch(events []Event) (int, error) {
 		kayitlar = append(kayitlar, eventKayda(e))
 	}
 
-	if err := s.o2.Ingest(s.stream, kayitlar); err != nil {
-		if s.kuyruk == nil {
+	if err := b.o2.Ingest(b.stream, kayitlar); err != nil {
+		if b.kuyruk == nil {
 			// Kuyruk hic kurulmamis (ornegin OpenObserveBagla kuyruksuz
 			// cagrildi): kayitlarin gidecegi hicbir yer yok, GERCEKTEN
 			// kayboldular. "kuyruga alindi" demek burada YALAN olurdu.
 			return 0, fmt.Errorf("gonderilemedi ve kuyruk yok: %w", err)
 		}
-		if kerr := s.kuyruk.Yaz(s.stream, kayitlar, 0); kerr != nil {
+		if kerr := b.kuyruk.Yaz(b.stream, kayitlar, 0); kerr != nil {
 			return 0, fmt.Errorf("gonderilemedi (%v) ve kuyruga da yazilamadi: %w", err, kerr)
 		}
 		return 0, fmt.Errorf("%w: %v", ErrKuyruklandi, err)
@@ -488,18 +527,19 @@ func denetimKayda(ts time.Time, kullanici, eylem, detay, ip string) map[string]a
 // kuyruk.go:Yaz/adiCoz) tahliye dongusu (TahliyeTuru) bunu ozel bir kod
 // olmadan dogru stream'e (audit) gonderir.
 func (s *Store) DenetimYaz(kullanici, eylem, detay, ip string) {
-	if s.o2 == nil || s.denetimStream == "" {
+	b := s.bag()
+	if b.o2 == nil || b.denetimStream == "" {
 		return
 	}
 
 	kayitlar := []map[string]any{denetimKayda(time.Now().UTC(), kullanici, eylem, detay, ip)}
 
-	if err := s.o2.Ingest(s.denetimStream, kayitlar); err != nil {
-		if s.kuyruk == nil {
+	if err := b.o2.Ingest(b.denetimStream, kayitlar); err != nil {
+		if b.kuyruk == nil {
 			log.Printf("denetim kaydi openobserve'e gonderilemedi ve kuyruk yok: %v", err)
 			return
 		}
-		if kerr := s.kuyruk.Yaz(s.denetimStream, kayitlar, 0); kerr != nil {
+		if kerr := b.kuyruk.Yaz(b.denetimStream, kayitlar, 0); kerr != nil {
 			log.Printf("denetim kaydi gonderilemedi (%v) ve kuyruga da yazilamadi: %v", err, kerr)
 		}
 	}
@@ -522,12 +562,13 @@ func (s *Store) DenetimYaz(kullanici, eylem, detay, ip string) {
 // bos ise (yapilandirilmamis) SESSIZCE hicbir sey yapmaz -- DenetimYaz ile
 // AYNI guvenli-varsayilan davranis.
 func (s *Store) DenetimKuyrukla(kullanici, eylem, detay, ip string) {
-	if s.kuyruk == nil || s.denetimStream == "" {
+	b := s.bag()
+	if b.kuyruk == nil || b.denetimStream == "" {
 		return
 	}
 
 	kayitlar := []map[string]any{denetimKayda(time.Now().UTC(), kullanici, eylem, detay, ip)}
-	if err := s.kuyruk.Yaz(s.denetimStream, kayitlar, 0); err != nil {
+	if err := b.kuyruk.Yaz(b.denetimStream, kayitlar, 0); err != nil {
 		log.Printf("denetim kaydi (kanal doluydu) kuyruga yazilamadi: %v", err)
 	}
 }
@@ -560,7 +601,8 @@ func aralik(bas, bit time.Time) (time.Time, time.Time) {
 
 // Query, filtreye uyan kayitlari en yeniden eskiye dogru doner.
 func (s *Store) Query(f QueryFilter) ([]Event, error) {
-	if s.o2 == nil {
+	b := s.bag()
+	if b.o2 == nil {
 		return nil, ErrObserveYok
 	}
 
@@ -576,7 +618,7 @@ func (s *Store) Query(f QueryFilter) ([]Event, error) {
 	}
 
 	bas, bit := aralik(f.Since, f.Until)
-	sonuc, err := s.o2.Ara(kayitSorgusu(f), bas, bit, limit, f.Offset)
+	sonuc, err := b.o2.Ara(kayitSorgusu(f), bas, bit, limit, f.Offset)
 	if err != nil {
 		return nil, fmt.Errorf("sorgu: %w", err)
 	}
@@ -607,7 +649,8 @@ type Device struct {
 // isim kaydin degil cihazin ozelligi, dns_queries'e hic yazilmiyor
 // (bkz. eventKayda).
 func (s *Store) Devices(f DeviceFilter) ([]Device, error) {
-	if s.o2 == nil {
+	b := s.bag()
+	if b.o2 == nil {
 		return nil, ErrObserveYok
 	}
 
@@ -619,7 +662,7 @@ func (s *Store) Devices(f DeviceFilter) ([]Device, error) {
 
 	bas, bit := aralik(f.Since, time.Time{})
 	// Cihaz sayisi kucuk (evdeki ag), 10000 pratikte hicbir zaman asilmaz.
-	sonuc, err := s.o2.Ara(cihazSorgusu(f), bas, bit, 10000, 0)
+	sonuc, err := b.o2.Ara(cihazSorgusu(f), bas, bit, 10000, 0)
 	if err != nil {
 		return nil, fmt.Errorf("cihaz sorgusu: %w", err)
 	}
@@ -731,7 +774,8 @@ func topAlanlarSorgusu(clientIP string, only, gizli, exclude []string) string {
 
 // Stats, panelin metrik kartlari ve grafikleri icin ozet uretir.
 func (s *Store) Stats(f StatsFilter) (Stats, error) {
-	if s.o2 == nil {
+	b := s.bag()
+	if b.o2 == nil {
 		return Stats{}, ErrObserveYok
 	}
 
@@ -757,7 +801,7 @@ func (s *Store) Stats(f StatsFilter) (Stats, error) {
 	}
 	f.GizliIPs = gizli
 
-	ozet, err := s.o2.Ara(ozetSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs), f.Since, now, 1, 0)
+	ozet, err := b.o2.Ara(ozetSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs), f.Since, now, 1, 0)
 	if err != nil {
 		return st, fmt.Errorf("ozet: %w", err)
 	}
@@ -772,7 +816,7 @@ func (s *Store) Stats(f StatsFilter) (Stats, error) {
 	// Aktif cihaz sayimi secili pencereden BAGIMSIZDIR: "son 24 saatte
 	// gorulmus" ile "su an bagli" ayri seylerdir. Telefon sabah sorgu attiysa
 	// aksam hala aktif gorunmemeli.
-	aktif, err := s.o2.Ara(aktifSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs),
+	aktif, err := b.o2.Ara(aktifSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs),
 		now.Add(-f.ActiveWithin), now, 1, 0)
 	if err != nil {
 		return st, fmt.Errorf("aktif cihaz: %w", err)
@@ -787,7 +831,7 @@ func (s *Store) Stats(f StatsFilter) (Stats, error) {
 	}
 	st.Buckets = buckets
 
-	top, err := s.o2.Ara(topAlanlarSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs), f.Since, now, 10, 0)
+	top, err := b.o2.Ara(topAlanlarSorgusu(f.ClientIP, f.OnlyIPs, f.GizliIPs, f.ExcludeIPs), f.Since, now, 10, 0)
 	if err != nil {
 		return st, fmt.Errorf("top alan adlari: %w", err)
 	}
@@ -807,6 +851,7 @@ func (s *Store) Stats(f StatsFilter) (Stats, error) {
 // bulgudur, grafikte gosterilmeli, aksi halde zaman ekseni yaniltici sekilde
 // sikisir.
 func (s *Store) buckets(f StatsFilter, until time.Time, bucket time.Duration) ([]Bucket, error) {
+	b := s.bag()
 	start := f.Since.Truncate(bucket)
 	n := int(until.Sub(start)/bucket) + 1
 	if n < 1 {
@@ -822,7 +867,7 @@ func (s *Store) buckets(f StatsFilter, until time.Time, bucket time.Duration) ([
 	}
 
 	q := kovaSorgusu(f, bucketEtiket(bucket))
-	sonuc, err := s.o2.Ara(q, start, until, 1000, 0)
+	sonuc, err := b.o2.Ara(q, start, until, 1000, 0)
 	if err != nil {
 		return nil, fmt.Errorf("zaman serisi: %w", err)
 	}
@@ -889,21 +934,22 @@ func (s *Store) Reference() (Reference, error) {
 // denetimStream'i hic bilmiyordu); artik BILINCLI -- bkz.
 // TestEskiKayitlariSilDenetimStreamineDokunmaz.
 func (s *Store) EskiKayitlariSil(sakla time.Duration) (int64, error) {
+	b := s.bag()
 	if sakla <= 0 {
 		return 0, nil // 0 = temizlik kapali
 	}
-	if s.o2 == nil {
+	if b.o2 == nil {
 		return 0, ErrObserveYok
 	}
 
 	sinir := time.Now().Add(-sakla)
-	id, err := s.o2.AraligiSil(s.stream, time.Unix(0, 0), sinir)
+	id, err := b.o2.AraligiSil(b.stream, time.Unix(0, 0), sinir)
 	if err != nil {
 		return 0, fmt.Errorf("eski kayitlar silinemedi: %w", err)
 	}
 	if id != "" {
 		log.Printf("saklama temizligi: openobserve is baslatildi id=%s stream=%s sinir=%s",
-			id, s.stream, sinir.Format(time.RFC3339))
+			id, b.stream, sinir.Format(time.RFC3339))
 	}
 	return 0, nil
 }

@@ -74,11 +74,13 @@ func TestQNameAramasiJokerKarakterleriKacislanir(t *testing.T) {
 	q := kayitSorgusu(f)
 
 	// Kacis sonrasi, % ve _ literal karakterler olmali (tek tirnakli).
-	// sqlMetin() etrafinda tirnak koyar, likeKacis() icindeki % ve _ kacislar.
-	if !strings.Contains(q, `'%\%test\_%'`) {
+	// sqlMetin() etrafinda tirnak koyar, likeKacis() icindeki % ve _
+	// kacislar. Kacis karakteri TERS BOLU DEGIL '!' -- sqlMetin artik ters
+	// boluyu ikiledigi icin ikisi cakisirdi (bkz. likeKacis yorumu).
+	if !strings.Contains(q, `'%!%test!_%'`) {
 		t.Errorf("joker karakterleri kacislanmamis:\n%s", q)
 	}
-	if !strings.Contains(q, "ESCAPE '\\'") {
+	if !strings.Contains(q, "ESCAPE '!'") {
 		t.Errorf("ESCAPE cumlesi yok:\n%s", q)
 	}
 }
