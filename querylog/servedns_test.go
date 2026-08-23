@@ -11,6 +11,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/aydemirbrkay/coredns-lab/geoflag"
+	"github.com/aydemirbrkay/coredns-lab/internal/karar"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
@@ -144,4 +145,70 @@ func TestServeDNSGecersizAdresPanikAtmaz(t *testing.T) {
 	if e.CountryCode != "" {
 		t.Errorf("country_code = %q, bos olmaliydi", e.CountryCode)
 	}
+}
+
+// dnsfilter ZINCIRDE YOKSA karar tasiyicisi bos kalir. Kayda bos bir
+// "decision" yazmak REGRESYON olurdu: panel karar etiketini "-" gosterir
+// ve mevcut "izin" rozeti kaybolurdu. Hicbir kural uygulanmadiysa dogru
+// deger "allow".
+func TestServeDNSFiltreYokkenKararAllowYazilir(t *testing.T) {
+	q := QueryLog{}
+
+	e := sorgulaVeYakala(t, q, "ornek.com", []dns.RR{
+		test.A("ornek.com. 300 IN A 93.184.216.34"),
+	})
+
+	if e.Decision != "allow" {
+		t.Errorf("decision = %q, allow olmaliydi", e.Decision)
+	}
+	if e.RuleID != "" {
+		t.Errorf("rule_id = %q, bos olmaliydi", e.RuleID)
+	}
+}
+
+// dnsfilter karari yazdiysa kayda O gecmeli.
+func TestServeDNSFiltreKarariniKaydaYazar(t *testing.T) {
+	q := QueryLog{Next: kararYazan{aksiyon: "block", kuralID: "42"}}
+
+	sink := NewSink(nil, nil, 8, 4, time.Second)
+	q.Sink = sink
+
+	ctx := context.Background()
+	r := new(dns.Msg)
+	r.SetQuestion("instagram.com.", dns.TypeA)
+	if _, err := q.ServeDNS(ctx, &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	select {
+	case e := <-sink.ch:
+		if e.Decision != "block" {
+			t.Errorf("decision = %q, block olmaliydi", e.Decision)
+		}
+		if e.RuleID != "42" {
+			t.Errorf("rule_id = %q, 42 olmaliydi", e.RuleID)
+		}
+	default:
+		t.Fatal("sink'e kayit dusmedi")
+	}
+}
+
+// kararYazan, dnsfilter'i taklit eder: ctx tasiyicisina karar yazip
+// NXDOMAIN dondurur.
+type kararYazan struct {
+	aksiyon string
+	kuralID string
+}
+
+func (k kararYazan) Name() string { return "kararYazan" }
+
+func (k kararYazan) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+	if tasiyici := karar.Oku(ctx); tasiyici != nil {
+		tasiyici.Aksiyon = k.aksiyon
+		tasiyici.KuralID = k.kuralID
+	}
+	m := new(dns.Msg)
+	m.SetRcode(r, dns.RcodeNameError)
+	_ = w.WriteMsg(m)
+	return dns.RcodeNameError, nil
 }

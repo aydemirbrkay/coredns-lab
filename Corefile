@@ -35,6 +35,24 @@
         }
     }
 
+    # Politika motoru: panelden yazilan watch/block/deny kurallarini
+    # uygular. Kural tablosu BOSKEN hicbir sey engellenmez -- engelleme
+    # yalnizca panelden eklenen satirlarla olusur.
+    #
+    # uyari_ip: "deny" aksiyonunun dondurecegi adres. Bu adreste kucuk bir
+    # HTTP sunucusu "bu site engellendi" sayfasini sunar. Yalnizca bu
+    # makineden test ediyorsan 127.0.0.1 yeterli; agdaki DIGER cihazlarin
+    # da uyari sayfasini gorebilmesi icin buraya bu makinenin LAN adresini
+    # yaz (Corefile'in basindaki "bind" satirinda gorunen adres).
+    #
+    # Port 80 BILEREK: tarayici engellenen siteye giderken port yazmaz.
+    # Port doluysa sunucu acilmaz ama engelleme yine calisir -- yalnizca
+    # uyari sayfasi yerine baglanti hatasi gorunur.
+    dnsfilter {
+        uyari_ip   127.0.0.1
+        uyari_port 80
+    }
+
     # Panel DNS zincirine girmez, yalnizca bir HTTP sunucusu baslatir.
     #
     # Sadece bu makineden erisilebilir. Panelde kimlik dogrulamasi VAR (M3.5)

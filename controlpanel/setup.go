@@ -397,6 +397,16 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 	// OZGUL literal deseni tercih eder, yani "GET /api/devices/hidden"
 	// guvenli -- ileride "GET /api/devices/{ip}" eklense bile "hidden"
 	// yine kazanir (literal segment, joker segmentten once secilir).
+	// Politika kurallari: yazma uclari YONETICI gerektirir. Kural yazmak
+	// agdaki herkesi etkileyen bir eylem, izleyici rolunun isi degil.
+	// Listeleme de yonetici: kimin neyi engelledigi bilgisi de hassas.
+	mux.Handle("GET /api/kurallar",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKurallar)))
+	mux.Handle("POST /api/kurallar",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralEkle)))
+	mux.Handle("DELETE /api/kurallar/{id}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralSil)))
+
 	mux.Handle("GET /api/devices/hidden",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleHiddenDevices)))
 	mux.Handle("DELETE /api/devices/{ip}/hidden",

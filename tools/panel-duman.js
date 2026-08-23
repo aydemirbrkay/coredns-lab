@@ -177,11 +177,28 @@ function kosturt(ad, fn) {
   }
 }
 
-kosturt('satirHTML (ulkeli)', () => {
+// Kolon sayisi index.html'den TURETILIYOR, sabit kodlanmiyor: ucuncu bir
+// kopya, kolon eklendiginde sessizce eskiyen bir sayi demek olurdu.
+// Canli akis ve Kayitlar tablolarinin ikisi de ayni satir ureticisini
+// (satirHTML) kullaniyor, dolayisiyla kolon sayilari da esit olmali.
+const basliklar = [...indexHTML.matchAll(/<thead>([\s\S]*?)<\/thead>/g)]
+  .map((m) => (m[1].match(/<th/g) || []).length);
+const satirTablolari = basliklar.filter((n) => n >= 8); // canli + kayitlar
+
+kosturt('satirHTML kolon sayisi', () => {
   const html = al('satirHTML')(ornekSatir, true);
   const td = (html.match(/<td/g) || []).length;
-  if (td !== 9) basarisiz(`satirHTML ${td} <td> uretti, tablo basligi 9 kolon`);
-  if (!html.includes('country') && !html.includes('bayrak')) {
+
+  if (satirTablolari.length < 2) {
+    basarisiz(`index.html'de satirHTML kullanan 2 tablo bulunamadi (bulunan: ${basliklar})`);
+    return;
+  }
+  for (const th of satirTablolari) {
+    if (th !== td) {
+      basarisiz(`satirHTML ${td} <td> uretiyor ama bir tablo basligi ${th} kolon`);
+    }
+  }
+  if (!html.includes('bayrak')) {
     basarisiz('satirHTML ulke hucresini uretmedi');
   }
 });
@@ -209,6 +226,25 @@ kosturt('ulkeAciklamasi', () => al('ulkeAciklamasi')('DE'));
 kosturt('chizZaman', () => al('chizZaman')([{ bucket: '2026-08-23T01:00:00', count: 5 }]));
 kosturt('chizTopDomains', () => al('chizTopDomains')([{ domain: 'github.com', count: 5 }]));
 kosturt('cihazEtiketi', () => al('cihazEtiketi')({ client_ip: '10.0.0.1', client_name: 'Telefon' }));
+
+kosturt('politikaHucresi', () => {
+  al('politikaHucresi')('instagram.com');
+  al('politikaHucresi')('');
+});
+
+for (const [ad, kurallar] of [
+  ['dolu', [{ id: 1, hedef: 'instagram.com', hedef_tipi: 'domain', aksiyon: 'block',
+              olusturan: 'berkay', olusturuldu: '2026-08-23T01:00:00Z' },
+            { id: 2, hedef: 'x.com', hedef_tipi: 'domain', aksiyon: 'watch',
+              olusturan: '', olusturuldu: '2026-08-23T01:00:00Z' }]],
+  ['bos', []],
+]) {
+  kosturt(`yukleKurallar (${ad})`, () => {
+    baglam.fetch = () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(kurallar) });
+    const p = al('yukleKurallar')();
+    if (p && typeof p.catch === 'function') p.catch((e) => basarisiz(`yukleKurallar (${ad}): ${e.message}`));
+  });
+}
 
 // Mikro gorevlerin (yukleSistem promise'leri) bitmesini bekle.
 setImmediate(() => {

@@ -116,6 +116,12 @@ func TestBuildMuxYetkiTablosu(t *testing.T) {
 		{"GET", "/api/devices/hidden", "", 401, 403, 200},
 		{"DELETE", "/api/devices/192.168.1.9/hidden", "", 401, 403, 200},
 
+		// Politika kurallari: hepsi yoneticiye. Kural yazmak agdaki
+		// herkesi etkiler; listeleme de hassas (kimin neyi engelledigi).
+		{"GET", "/api/kurallar", "", 401, 403, 200},
+		{"POST", "/api/kurallar", `{"hedef":"yetki-testi.example","aksiyon":"watch"}`, 401, 403, 200},
+		{"DELETE", "/api/kurallar/999999", "", 401, 403, 404},
+
 		// Kullanici yonetimi ve denetim kaydi yalnizca yoneticiye.
 		{"GET", "/api/users", "", 401, 403, 200},
 		{"GET", "/api/audit", "", 401, 403, 200},

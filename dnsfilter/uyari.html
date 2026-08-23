@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site engellendi</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: #f6f7f9; color: #16191d;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .kutu {
+    max-width: 34rem; margin: 24px; padding: 28px 32px;
+    background: #fff; border: 1px solid #d9dde4; border-radius: 10px;
+  }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  .site {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 15px; color: #b91c1c; word-break: break-all;
+  }
+  p { line-height: 1.55; color: #3c4450; }
+  .not {
+    margin-top: 20px; padding: 12px 14px; font-size: 14px;
+    background: #fff8ed; border: 1px solid #f0d9ad;
+    border-left-width: 3px; border-radius: 6px; color: #7a4d05;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0f1216; color: #e6e9ee; }
+    .kutu { background: #171b21; border-color: #2b323c; }
+    p { color: #aeb6c2; }
+    .not { background: #241d10; border-color: #4a3a18; color: #e3bd72; }
+  }
+</style>
+</head>
+<body>
+  <main class="kutu">
+    <h1>Bu site engellendi</h1>
+    <p class="site">%s</p>
+    <p>
+      Bu adres, ağ yöneticisinin koyduğu bir DNS politikası nedeniyle
+      açılmadı. Erişim gerekiyorsa kontrol panelinden kuralı kaldırabilir
+      veya bu alan adı için bir istisna tanımlayabilirsin.
+    </p>
+    <div class="not">
+      <strong>Sertifika uyarısı gördüysen:</strong> beklenen bir durum.
+      Adres HTTPS ile başlıyorsa tarayıcı sitenin gerçek sertifikasını
+      arar; bu uyarı sayfası o sertifikaya sahip olamaz.
+      DNS ile yapılan her engellemede (Pi-hole, Control D dahil) aynı şey
+      olur. Bilgisayarına bir şey bulaşmış değil.
+    </div>
+  </main>
+</body>
+</html>

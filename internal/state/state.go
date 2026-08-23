@@ -186,3 +186,45 @@ func SaklamaAyarla(d time.Duration) { saklama.Store(int64(d)) }
 
 // Saklama, ayarlanmadiysa 0 doner.
 func Saklama() time.Duration { return time.Duration(saklama.Load()) }
+
+// -------------------------------------------------------- kural bildirimi
+
+// kuralYenileyici, dnsfilter'in kurallari yeniden yukleyen islevi.
+//
+// Neden bildirim, neden yoklama DEGIL: kullanici panelden "engelle"
+// dedikten sonra etkiyi HEMEN gormeli. Saniyede bir yoklama hem gereksiz
+// uyanma hem de en kotu durumda bir saniyelik gecikme demekti.
+//
+// Neden state uzerinden: controlpanel dnsfilter'i import etmiyor (ve
+// etmemeli) -- SinkSayaclariAyarla ile birebir ayni kopru gerekcesi.
+var kuralYenileyici atomic.Pointer[func()]
+
+// KuralYenileyiciAyarla, dnsfilter tarafindan cagrilir ve kaydi KALDIRAN
+// islevi doner. nil vermek kaydi kosulsuz temizler (testler icin).
+//
+// Donen kaldirma islevi KOSULLU calisir: yalnizca hala BU kayit gecerliyse
+// temizler. Sebep RELOAD SIRASI: caddy, yeni instance'in OnStartup'larini
+// eski instance'i durdurmadan ONCE calistiriyor (projenin kendi deneyimi,
+// bkz. controlpanel/setup.go:64). Yani eski instance kapanirken yerine
+// coktan yenisi kaydolmus oluyor; kosulsuz bir temizlik YENININ kaydini
+// silerdi ve reload'dan sonra panelden yazilan kurallar filtreye hic
+// ulasmazdi -- kullanici "engelle" der, panel "tamam" der, site acilmaya
+// devam ederdi. Sessiz ve bulmasi zor bir hata.
+func KuralYenileyiciAyarla(f func()) (kaldir func()) {
+	if f == nil {
+		kuralYenileyici.Store(nil)
+		return func() {}
+	}
+	kayit := &f
+	kuralYenileyici.Store(kayit)
+	return func() { kuralYenileyici.CompareAndSwap(kayit, nil) }
+}
+
+// KurallariYenile, kayitli yenileyiciyi cagirir. Kayit yoksa (dnsfilter
+// Corefile'da degil) sessizce gecer: kural yine de kaydedilmistir,
+// yalnizca uygulayan yoktur.
+func KurallariYenile() {
+	if f := kuralYenileyici.Load(); f != nil {
+		(*f)()
+	}
+}

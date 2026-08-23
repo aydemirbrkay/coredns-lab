@@ -57,6 +57,7 @@
 <nav class="tabs" role="tablist">
   <button class="tab is-active" data-tab="panel" role="tab">Panel</button>
   <button class="tab" data-tab="kayitlar" role="tab">Kayıtlar</button>
+  <button class="tab" data-tab="kurallar" role="tab" id="tab-kurallar-dugme" hidden>Kurallar</button>
   <button class="tab" data-tab="kullanicilar" role="tab" id="tab-kullanicilar-dugme" hidden>Kullanıcılar</button>
 </nav>
 
@@ -134,10 +135,11 @@
             <th>Ülke</th>
             <th class="num">Süre</th>
             <th>Karar</th>
+            <th>Politika</th>
           </tr>
         </thead>
         <tbody id="canli">
-          <tr class="bos"><td colspan="9">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
+          <tr class="bos"><td colspan="10">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
         </tbody>
       </table>
     </div>
@@ -225,6 +227,7 @@
           <th>Ülke</th>
           <th class="num">Süre</th>
           <th>Karar</th>
+            <th>Politika</th>
         </tr>
       </thead>
       <tbody id="kayitlar"></tbody>
@@ -236,6 +239,55 @@
     <span id="p-durum">–</span>
     <button id="p-sonraki" disabled>Sonraki →</button>
   </div>
+
+</main>
+
+<!-- ---------------------------------------------------- KURALLAR (yonetici) -->
+<main id="tab-kurallar" class="tabpane" hidden>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Politika kuralları</h2>
+      <span class="kova" data-ne="Kural yoksa hiçbir şey engellenmez. Engelleme yalnızca buraya eklediğin satırlarla olur.">varsayılan: her şey izinli</span>
+    </div>
+
+    <form id="kural-form" class="filtreler" autocomplete="off">
+      <label>Alan adı
+        <input id="k-hedef" type="text" placeholder="örn. instagram.com" required>
+      </label>
+      <label>Aksiyon
+        <select id="k-aksiyon">
+          <option value="watch">izle — sadece etiketle</option>
+          <option value="block" selected>engelle — site yok görünsün</option>
+          <option value="deny">yönlendir — uyarı sayfası</option>
+          <option value="allow">izin ver — istisna</option>
+        </select>
+      </label>
+      <button type="submit">Kural ekle</button>
+    </form>
+
+    <p class="ipucu">
+      Alt alan adları da kapsanır: <code>instagram.com</code> engellenince
+      <code>www.instagram.com</code> ve <code>cdn.instagram.com</code> da düşer.
+      Daha özgül bir kural genel olanı ezer — <code>instagram.com</code> engelliyken
+      <code>cdn.instagram.com</code> için &quot;izin ver&quot; koyabilirsin.
+    </p>
+
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Alan adı</th>
+            <th>Aksiyon</th>
+            <th>Ekleyen</th>
+            <th>Eklendi</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="kural-listesi"></tbody>
+      </table>
+    </div>
+  </section>
 
 </main>
 

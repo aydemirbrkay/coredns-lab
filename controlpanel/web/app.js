@@ -16,6 +16,7 @@ let referans = { qtype: {}, rcode: {} }; // "?" ipuclarinin metinleri
 let sayfa = 0;                            // kayitlar sekmesindeki ofset sayaci
 let cihazDizini = [];                     // {ip, name} -- isimden IP cozmek icin
 let ben = null;                           // giris yapmis kullanici
+let kuralDizini = new Map();              // alan adi -> aksiyon (TAM eslesme)
 
 // --------------------------------------------------------------- yardimcilar
 
@@ -123,6 +124,74 @@ function ne(metin) {
     aria-label="Açıklama">?</span>`;
 }
 
+// ------------------------------------------------------------------ politika
+
+// Satirdaki dropdown, BU ALAN ADI ICIN TAM eslesen kurali gosterir.
+//
+// Neden tam eslesme: kural instagram.com'da olabilir ama satir
+// cdn.instagram.com olabilir. Dropdown'da "engelli" gostermek, kullaniciyi
+// "bu satira kural koymusum" sanmaya iter ve kaldirmaya calistiginda
+// silecek bir sey bulamaz. Etkin durum zaten yandaki KARAR rozetinde
+// gorunuyor -- o sunucudan geliyor ve sonek eslesmesini hesaba katiyor.
+function politikaHucresi(qname) {
+  if (!yoneticiMi()) return '';
+  const mevcut = kuralDizini.get(qname) || '';
+  const secenekler = [
+    ['', 'kural yok'],
+    ['watch', 'izle'],
+    ['block', 'engelle'],
+    ['deny', 'yönlendir'],
+    ['allow', 'izin ver'],
+  ].map(([deger, etiket]) =>
+    `<option value="${esc(deger)}"${deger === mevcut ? ' selected' : ''}>${esc(etiket)}</option>`
+  ).join('');
+
+  return `<select class="politika" data-qname="${esc(qname)}"
+                  aria-label="${esc(qname)} için politika">${secenekler}</select>`;
+}
+
+// Kural dizinini tazeler. Yonetici degilse istek bile atilmaz: uc 403
+// donerdi ve panelde gereksiz hata gorunurdu.
+async function yukleKuralDizini() {
+  if (!yoneticiMi()) return;
+  const kurallar = await getir('/api/kurallar');
+  kuralDizini = new Map(
+    kurallar.filter((k) => k.hedef_tipi === 'domain').map((k) => [k.hedef, k.aksiyon])
+  );
+}
+
+async function kuralUygula(qname, aksiyon) {
+  if (aksiyon === '') {
+    const kurallar = await getir('/api/kurallar');
+    const k = kurallar.find((x) => x.hedef === qname && x.hedef_tipi === 'domain');
+    if (k) await yolla('DELETE', `/api/kurallar/${k.id}`);
+  } else {
+    await yolla('POST', '/api/kurallar', { hedef: qname, aksiyon });
+  }
+  await yukleKuralDizini();
+  if (!$('tab-kurallar').hidden) await yukleKurallar();
+}
+
+async function yukleKurallar() {
+  const kurallar = await getir('/api/kurallar');
+  kuralDizini = new Map(
+    kurallar.filter((k) => k.hedef_tipi === 'domain').map((k) => [k.hedef, k.aksiyon])
+  );
+
+  const etiket = { watch: 'izle', block: 'engelle', deny: 'yönlendir', allow: 'izin ver' };
+  const sinif = { watch: 'bypass', block: 'block', deny: 'block', allow: 'allow' };
+
+  $('kural-listesi').innerHTML = kurallar.length
+    ? kurallar.map((k) => `<tr>
+        <td class="qname">${esc(k.hedef)}</td>
+        <td><span class="etiket ${sinif[k.aksiyon] || 'pasif'}">${esc(etiket[k.aksiyon] || k.aksiyon)}</span></td>
+        <td>${esc(k.olusturan || '–')}</td>
+        <td>${esc(saat(k.olusturuldu, true))}</td>
+        <td><button class="ghost kural-sil" data-id="${esc(k.id)}">Sil</button></td>
+      </tr>`).join('')
+    : '<tr class="bos"><td colspan="5">Kural yok — hiçbir şey engellenmiyor.</td></tr>';
+}
+
 // --------------------------------------------------------------- satir uret
 
 function satirHTML(r, yeniMi) {
@@ -153,6 +222,7 @@ function satirHTML(r, yeniMi) {
     <td class="ulke">${ulke}</td>
     <td class="num">${(r.latency_ms ?? 0).toFixed(1)} ms</td>
     <td><span class="etiket ${sinif}">${esc(etiketMetni)}</span></td>
+    <td>${politikaHucresi(r.qname)}</td>
   </tr>`;
 }
 
@@ -646,10 +716,13 @@ function sekmeKur() {
       dugme.classList.add('is-active');
       $('tab-panel').hidden        = dugme.dataset.tab !== 'panel';
       $('tab-kayitlar').hidden     = dugme.dataset.tab !== 'kayitlar';
+      $('tab-kurallar').hidden     = dugme.dataset.tab !== 'kurallar';
       $('tab-kullanicilar').hidden = dugme.dataset.tab !== 'kullanicilar';
 
       if (dugme.dataset.tab === 'kayitlar') {
         yukleKayitlar().catch((e) => hata(e.message));
+      } else if (dugme.dataset.tab === 'kurallar') {
+        yukleKurallar().catch((e) => hata(e.message));
       } else if (dugme.dataset.tab === 'kullanicilar') {
         Promise.all([yukleKullanicilar(), yukleGizliCihazlar(), yukleDenetim()])
           .catch((e) => hata(e.message));
@@ -660,6 +733,33 @@ function sekmeKur() {
 
 function olaylariBagla() {
   $('range').addEventListener('change', () => { sayfa = 0; tazele(); });
+
+  // Kural formu.
+  $('kural-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const hedef = $('k-hedef').value.trim();
+    if (!hedef) return;
+    yolla('POST', '/api/kurallar', { hedef, aksiyon: $('k-aksiyon').value })
+      .then(() => { $('k-hedef').value = ''; return yukleKurallar(); })
+      .catch((err) => hata(err.message));
+  });
+
+  // Kural silme ve satir ici politika dropdown'i: DELEGASYON, cunku iki
+  // tablo da surekli yeniden ciziliyor (canli akis her olayda, kayitlar
+  // her filtrede) ve dogrudan baglanan dinleyiciler kaybolurdu.
+  document.addEventListener('click', (e) => {
+    const dugme = e.target.closest('.kural-sil');
+    if (!dugme) return;
+    yolla('DELETE', `/api/kurallar/${dugme.dataset.id}`)
+      .then(yukleKurallar)
+      .catch((err) => hata(err.message));
+  });
+
+  document.addEventListener('change', (e) => {
+    const sec = e.target.closest('.politika');
+    if (!sec) return;
+    kuralUygula(sec.dataset.qname, sec.value).catch((err) => hata(err.message));
+  });
 
   // Ust bardaki cihaz secimi, kayitlar sekmesindeki filtreyi de takip etsin;
   // iki yerde ayri secim yapmak kafa karistirir.
@@ -887,7 +987,7 @@ function olaylariBagla() {
 
 async function tazele() {
   try {
-    await Promise.all([yukleOzet(), yukleCihazlar(), yukleSistem()]);
+    await Promise.all([yukleOzet(), yukleCihazlar(), yukleSistem(), yukleKuralDizini()]);
     if (!$('tab-kayitlar').hidden) await yukleKayitlar();
     hata(null);
   } catch (e) {
@@ -906,6 +1006,7 @@ async function basla() {
 
   $('kim').textContent = `${ben.kullanici_adi} · ${ben.rol}`;
   if (yoneticiMi()) {
+    $('tab-kurallar-dugme').hidden = false;
     $('tab-kullanicilar-dugme').hidden = false;
   }
 

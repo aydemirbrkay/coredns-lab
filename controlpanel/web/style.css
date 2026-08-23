@@ -499,3 +499,40 @@ dialog#parola-kutu label {
   cursor: help;
   border-bottom: 1px dotted var(--line);
 }
+
+/* Satir ici politika secici. Tabloda 200'e kadar satir olabiliyor, bu
+   yuzden mumkun oldugunca kucuk ve sessiz: dikkat karar rozetinde kalmali,
+   secici yalnizca gerektiginde fark edilsin. */
+.politika {
+  padding: 2px 4px;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.politika:hover,
+.politika:focus {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* Kural yoksa (bos deger) daha da sessiz dursun. */
+.politika:not(:has(option[value=""]:checked)) {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+#kural-form { margin-bottom: 4px; }
+#kural-form input { min-width: 18rem; }
+
+.ipucu code {
+  padding: 1px 5px;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--surface-2);
+  border-radius: 4px;
+}

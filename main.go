@@ -12,6 +12,7 @@ import (
 	// plugin.Register'i tetiklemesi. Modul adiyla basladigi icin Go
 	// internete cikmaz, .\querylog\ klasorune bakar.
 	_ "github.com/aydemirbrkay/coredns-lab/controlpanel"
+	_ "github.com/aydemirbrkay/coredns-lab/dnsfilter"
 	_ "github.com/aydemirbrkay/coredns-lab/querylog"
 )
 
@@ -26,6 +27,12 @@ import (
 // istegi asagi hic gondermez. querylog sonra gelseydi onbellekten karsilanan
 // sorgulari hic gormezdik.
 //
+// dnsfilter neden querylog'dan SONRA ama cache'ten ONCE:
+//   - querylog'dan sonra, cunku engellenen sorgu da kayda gecmeli ve karari
+//     yazan querylog'dur (karari asagidan yukari internal/karar tasiyor).
+//   - cache'ten once, cunku engellenen bir sorgu ne onbellege ne de
+//     forward'a gitmeli.
+//
 // controlpanel DNS zincirine hic katilmiyor, bu yuzden zincirdeki yeri
 // onemsiz. Ama listedeki SIRASI onemli: CoreDNS setup fonksiyonlarini bu
 // sirayla cagiriyor ve paylasilan veritabanini ilk cagiran aciyor
@@ -35,7 +42,7 @@ import (
 // (Normalde bunun icin CoreDNS'i fork'layip plugin.cfg duzenlemek ve make
 // ile derlemek gerekir. Windows'ta make olmadigi icin init() yontemi.)
 var ourPlugins = map[string][]string{
-	"cache": {"querylog", "controlpanel"},
+	"cache": {"querylog", "dnsfilter", "controlpanel"},
 }
 
 func init() {

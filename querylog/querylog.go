@@ -12,13 +12,17 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/aydemirbrkay/coredns-lab/geoflag"
+	"github.com/aydemirbrkay/coredns-lab/internal/karar"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
 var log = clog.NewWithPlugin("querylog")
 
-// defaultDecision, M4'te dnsfilter devreye girene kadar her sorgunun karari.
-const defaultDecision = "allow"
+// varsayilanKarar, dnsfilter zincirde YOKKEN kullanilan karar.
+//
+// Eklenti Corefile'dan cikarilirsa (ya da hic eklenmediyse) tasiyici bos
+// kalir; kayitta "allow" yazmasi dogrudur -- hicbir kural uygulanmamistir.
+const varsayilanKarar = karar.Allow
 
 // QueryLog eklentinin kendisi. Next alani zincirdeki bir sonraki halka.
 type QueryLog struct {
@@ -47,6 +51,12 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	// Gercek yaziciyi kendi sarmalayicimizin icine koyuyoruz. forward cevabi
 	// yazmaya calistiginda once bizim WriteMsg'imize ugrayacak.
 	rec := &recorder{ResponseWriter: w}
+
+	// Politika karari tasiyicisi: dnsfilter ZINCIRDE ASAGIDA calisiyor ama
+	// karari BURASI kayda yaziyor. Go context'i asagi aktigi icin ctx'e bir
+	// ISARETCI koyuyoruz; dnsfilter onun icine yaziyor, biz geri dondugumuzde
+	// okuyoruz (bkz. internal/karar).
+	ctx, kararTasiyici := karar.Ekle(ctx)
 
 	// Zincirin bir alt halkasini cagir, sarmalayiciyi asagi gonder.
 	rcode, err := plugin.NextOrFailure(q.Name(), q.Next, ctx, rec, r)
@@ -106,7 +116,10 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 			Rcode:       rcodeStr,
 			Answers:     answers,
 			CountryCode: ulkeKodu,
-			Decision:    defaultDecision, // M4'te dnsfilter dolduracak
+			Decision:    kararliDeger(kararTasiyici.Aksiyon),
+			RuleID:      kararTasiyici.KuralID,
+			Service:     kararTasiyici.Servis,
+			Profile:     kararTasiyici.Profil,
 			LatencyMS:   latency,
 		})
 	}
@@ -159,4 +172,17 @@ func ilkCevabinUlkesi(geo *geoflag.CountryResolver, answers []string) string {
 	}
 	kod, _ := geo.Lookup(ip)
 	return kod
+}
+
+// kararliDeger, tasiyici bos kaldiysa varsayilani doner.
+//
+// Tasiyici, dnsfilter zincirde YOKSA (Corefile'da satir yok ya da
+// eklenti hic yuklenmedi) hic yazilmaz. Kayda bos bir "decision" gitmesi
+// panelin karar etiketini "-" yapardi; hicbir kural uygulanmadiysa dogru
+// deger "allow".
+func kararliDeger(aksiyon string) string {
+	if aksiyon == "" {
+		return varsayilanKarar
+	}
+	return aksiyon
 }

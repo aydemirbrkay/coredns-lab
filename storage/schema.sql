@@ -41,3 +41,42 @@ CREATE TABLE IF NOT EXISTS sni_events (
 
 CREATE INDEX IF NOT EXISTS idx_sni_src_ts ON sni_events(src_ip, ts);
 CREATE INDEX IF NOT EXISTS idx_sni_name   ON sni_events(sni);
+
+-- M4 politika motoru: "firewall" kurallari.
+--
+-- Neden SQLite (OpenObserve degil): bu DURUM verisi, log degil. Kurallar
+-- okunup yazilan, guncellenen, silinen bir kume; zaman serisi degil.
+-- Projenin ayrimi net: log -> OpenObserve, durum -> SQLite.
+--
+-- VARSAYILAN: hicbir alan adi bastan engelli DEGIL. Bu tablo bosken her
+-- sorgu "allow" alir; engelleme YALNIZCA kullanicinin koydugu bir satirla
+-- olusur.
+--
+-- hedef_tipi bugun yalnizca 'domain'. 'kategori' ve 'servis' Dilim 3'te,
+-- kapsam_tipi'nin 'cihaz'/'grup' degerleri Dilim 4'te devreye girecek --
+-- CHECK kisitlari simdiden genis tutuldu ki o dilimler sema gocu
+-- gerektirmesin (storage paketinde goc mekanizmasi YOK, bkz. store.go).
+--
+-- aksiyon icinde 'allow' de var: kategori genelinde engel varken tekil bir
+-- alan adina ISTISNA tanimak icin gerekli olacak (en uzun sonek kazanir,
+-- bkz. domainmatch). Bugun panel yalnizca watch/block/deny sunuyor.
+CREATE TABLE IF NOT EXISTS politika_kurallari (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    hedef_tipi  TEXT NOT NULL DEFAULT 'domain'
+                CHECK(hedef_tipi IN ('domain','kategori','servis')),
+    hedef       TEXT NOT NULL,
+    aksiyon     TEXT NOT NULL
+                CHECK(aksiyon IN ('allow','watch','block','deny')),
+    kapsam_tipi TEXT NOT NULL DEFAULT 'global'
+                CHECK(kapsam_tipi IN ('global','cihaz','grup')),
+    kapsam      TEXT NOT NULL DEFAULT '',
+    oncelik     INTEGER NOT NULL DEFAULT 0,
+    olusturuldu DATETIME NOT NULL,
+    olusturan   TEXT NOT NULL DEFAULT ''
+);
+
+-- Ayni hedefe ayni kapsamda IKI kural olamaz: ikincisi birincinin uzerine
+-- yazilir (bkz. KuralEkle). Aksi halde hangisinin kazandigi kayit
+-- sirasina kalirdi ve panelde ayni satir iki kez gorunurdu.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kural_hedef
+    ON politika_kurallari(hedef_tipi, hedef, kapsam_tipi, kapsam);
