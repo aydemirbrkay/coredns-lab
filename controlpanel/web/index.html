@@ -58,6 +58,7 @@
   <button class="tab is-active" data-tab="panel" role="tab">Panel</button>
   <button class="tab" data-tab="kayitlar" role="tab">Kayıtlar</button>
   <button class="tab" data-tab="kurallar" role="tab" id="tab-kurallar-dugme" hidden>Kurallar</button>
+  <button class="tab" data-tab="kategoriler" role="tab" id="tab-kategoriler-dugme" hidden>Kategoriler</button>
   <button class="tab" data-tab="kullanicilar" role="tab" id="tab-kullanicilar-dugme" hidden>Kullanıcılar</button>
 </nav>
 
@@ -130,6 +131,7 @@
             <th>Cihaz</th>
             <th>Tip</th>
             <th>Alan adı</th>
+            <th>Kategori</th>
             <th>Sonuç</th>
             <th>Cevap IP</th>
             <th>Ülke</th>
@@ -139,7 +141,7 @@
           </tr>
         </thead>
         <tbody id="canli">
-          <tr class="bos"><td colspan="10">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
+          <tr class="bos"><td colspan="11">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
         </tbody>
       </table>
     </div>
@@ -222,6 +224,7 @@
           <th>Cihaz</th>
           <th>Tip</th>
           <th>Alan adı</th>
+          <th>Kategori</th>
           <th>Sonuç</th>
           <th>Cevap IP</th>
           <th>Ülke</th>
@@ -285,6 +288,95 @@
           </tr>
         </thead>
         <tbody id="kural-listesi"></tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<!-- -------------------------------------------------- KATEGORILER (yonetici) -->
+<main id="tab-kategoriler" class="tabpane" hidden>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Kategori dağılımı</h2>
+      <span class="kova" id="kat-toplam"></span>
+    </div>
+    <p class="ipucu">
+      Bir kategoriye kural koymak, o kategorideki <strong>tüm</strong> platformları
+      kapsar. Tek bir platformu ayırmak istersen aşağıdaki servis listesinden
+      ona ayrı kural koy — daha özgül olan kazanır.
+    </p>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Kategori</th>
+            <th class="num">Alan adı</th>
+            <th>Kural</th>
+          </tr>
+        </thead>
+        <tbody id="kat-dagilim"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Platformlar</h2>
+      <label class="range">
+        Kategori
+        <select id="kat-secim"></select>
+      </label>
+    </div>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Platform</th>
+            <th>Kategori</th>
+            <th>Kural</th>
+          </tr>
+        </thead>
+        <tbody id="kat-servisler"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Sınıflandırma</h2>
+      <button id="kat-katalog" class="ghost">Servis kataloğunu indir</button>
+    </div>
+    <p class="ipucu">
+      Gömülü liste her açılışta hazır ve çevrimdışı çalışır. Katalog indirmek
+      kapsamı genişletir (AdGuard HostlistsRegistry, GPL-3.0 — veri depoya
+      girmez, çalışma anında çekilir). Elle yaptığın düzeltmeler her iki
+      kaynağı da ezer ve katalog yeniden indirilse bile korunur.
+    </p>
+
+    <form id="kat-form" class="filtreler" autocomplete="off">
+      <label>Alan adı
+        <input id="kat-domain" type="text" placeholder="örn. ornek.com" required>
+      </label>
+      <label>Kategori
+        <select id="kat-form-kategori"></select>
+      </label>
+      <button type="submit">Sınıflandır</button>
+    </form>
+
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Alan adı</th>
+            <th>Kategori</th>
+            <th>Platform</th>
+            <th>Kaynak</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="kat-girdiler"></tbody>
       </table>
     </div>
   </section>

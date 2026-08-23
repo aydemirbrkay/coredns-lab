@@ -44,10 +44,15 @@ func setup(c *caddy.Controller) error {
 
 	f := &DNSFilter{UyariIP: cfg.uyariIP, UyariIPv6: cfg.uyariIPv6}
 
-	// Bos bir kural kumesiyle basliyoruz: kurallar yuklenene kadar
-	// hicbir sey engellenmez. Bu, "varsayilan izin" ilkesinin acilis
-	// anindaki karsiligi -- veritabani gec acilirsa internet kesilmemeli.
-	f.KurallariAyarla(domainmatch.Yeni[storage.Kural]())
+	// Bos bir kume ile basliyoruz: kurallar yuklenene kadar hicbir sey
+	// engellenmez. Bu, "varsayilan izin" ilkesinin acilis anindaki
+	// karsiligi -- veritabani gec acilirsa internet kesilmemeli.
+	f.DurumuAyarla(&FiltreDurumu{
+		Kurallar:          domainmatch.Yeni[storage.Kural](),
+		Siniflandirmalar:  domainmatch.Yeni[Siniflandirma](),
+		ServisKurallari:   map[string]storage.Kural{},
+		KategoriKurallari: map[string]storage.Kural{},
+	})
 
 	// Panel bir kural yazdiginda dnsfilter'i uyandiran kopru. Yoklama
 	// degil dogrudan bildirim: kullanici "engelle" dedikten sonra etkiyi
@@ -55,6 +60,21 @@ func setup(c *caddy.Controller) error {
 	kaydiKaldir := state.KuralYenileyiciAyarla(func() { kurallariYukle(f) })
 
 	c.OnStartup(func() error {
+		// Gomulu curated siniflandirma listesini tohumla. IDEMPOTENT ve
+		// en dusuk oncelikli: kullanicinin elle duzeltmelerini ve
+		// katalogdan gelenleri EZMEZ (bkz. storage/tohum.go).
+		//
+		// Neden her acilista: liste yeni surumlerde genisliyor. "kuruldu"
+		// bayragi olsaydi guncelleme sonrasi eklenen servisler hic
+		// yazilmazdi.
+		if store := state.Store(); store != nil {
+			if n, err := store.KategorileriTohumla(); err != nil {
+				log.Errorf("gomulu kategori listesi tohumlanamadi: %v", err)
+			} else {
+				log.Infof("gomulu kategori listesi hazir: %d alan adi", n)
+			}
+		}
+
 		// Acilista bir kez yukle. Hata DNS'i durdurmaz: kural
 		// okunamazsa bos kumeyle (her sey izinli) devam ederiz --
 		// kayit tutma ve panelde oldugu gibi, "yan islev bozuldu diye
@@ -99,12 +119,16 @@ func setup(c *caddy.Controller) error {
 	return nil
 }
 
-// kurallariYukle, kurallari veritabanindan okuyup YENI bir trie insa eder
-// ve atomik olarak devreye alir.
+// kurallariYukle, kurallari VE siniflandirmalari veritabanindan okuyup
+// YENI bir anlik goruntu insa eder, sonra atomik olarak devreye alir.
 //
-// Hata durumunda MEVCUT kurallar dokunulmadan kalir: yarim ya da bos bir
+// Hata durumunda MEVCUT kume dokunulmadan kalir: yarim ya da bos bir
 // kume devreye almak, ya herkesi engellemek ya da tum engelleri kaldirmak
 // olurdu. Dis kaynak senkronundaki (GeoIP, USOM) ayni kural.
+//
+// Kurallar ve siniflandirmalar BIRLIKTE yukleniyor ve BIRLIKTE takas
+// ediliyor: ayri ayri yapilsaydi bir sorgu yeni kategori kuralini eski
+// siniflandirmayla eslestirip gecici olarak yanlis karar verebilirdi.
 func kurallariYukle(f *DNSFilter) {
 	store := state.Store()
 	if store == nil {
@@ -117,28 +141,52 @@ func kurallariYukle(f *DNSFilter) {
 		log.Errorf("kurallar okunamadi, mevcut kume kullanilmaya devam ediyor: %v", err)
 		return
 	}
-
-	tr := domainmatch.Yeni[storage.Kural]()
-	for _, k := range kurallar {
-		// Dilim 2'de yalnizca tekil alan adi hedefleri uygulaniyor.
-		// 'kategori'/'servis' hedefleri Dilim 3'te, cihaz/grup kapsami
-		// Dilim 4'te devreye girecek; simdiden yazilabilsinler diye
-		// sema genis ama burada SESSIZCE atlanmiyorlar -- atlanan her
-		// kural loglaniyor ki panelde gorunup etkisiz kalan bir kural
-		// kafa karistirmasin.
-		if k.HedefTipi != "domain" {
-			log.Infof("kural atlandi (hedef tipi %q henuz uygulanmiyor): %s", k.HedefTipi, k.Hedef)
-			continue
-		}
-		if k.KapsamTipi != "global" {
-			log.Infof("kural atlandi (kapsam %q henuz uygulanmiyor): %s", k.KapsamTipi, k.Hedef)
-			continue
-		}
-		tr.Ekle(k.Hedef, k)
+	girdiler, err := store.KategoriGirdileri()
+	if err != nil {
+		log.Errorf("siniflandirmalar okunamadi, mevcut kume kullanilmaya devam ediyor: %v", err)
+		return
 	}
 
-	f.KurallariAyarla(tr)
-	log.Infof("kurallar yuklendi: %d alan adi", tr.Sayi())
+	d := &FiltreDurumu{
+		Kurallar:          domainmatch.Yeni[storage.Kural](),
+		Siniflandirmalar:  domainmatch.Yeni[Siniflandirma](),
+		ServisKurallari:   make(map[string]storage.Kural),
+		KategoriKurallari: make(map[string]storage.Kural),
+	}
+
+	for _, g := range girdiler {
+		d.Siniflandirmalar.Ekle(g.Domain, Siniflandirma{
+			Kategori: g.Kategori,
+			ServisID: g.ServisID,
+		})
+	}
+
+	var atlanan int
+	for _, k := range kurallar {
+		// Cihaz/grup kapsami Dilim 4'te devreye girecek. Atlanan her
+		// kural LOGLANIYOR: panelde gorunup etkisiz kalan bir kural
+		// kafa karistirir.
+		if k.KapsamTipi != "global" {
+			atlanan++
+			continue
+		}
+		switch k.HedefTipi {
+		case "servis":
+			d.ServisKurallari[k.Hedef] = k
+		case "kategori":
+			d.KategoriKurallari[k.Hedef] = k
+		default:
+			d.Kurallar.Ekle(k.Hedef, k)
+		}
+	}
+	if atlanan > 0 {
+		log.Infof("%d kural atlandi (cihaz/grup kapsami henuz uygulanmiyor)", atlanan)
+	}
+
+	f.DurumuAyarla(d)
+	log.Infof("kurallar yuklendi: %d alan adi, %d servis, %d kategori kurali; %d siniflandirma",
+		d.Kurallar.Sayi(), len(d.ServisKurallari), len(d.KategoriKurallari),
+		d.Siniflandirmalar.Sayi())
 }
 
 func parse(c *caddy.Controller) (config, error) {

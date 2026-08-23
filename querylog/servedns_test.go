@@ -196,8 +196,10 @@ func TestServeDNSFiltreKarariniKaydaYazar(t *testing.T) {
 // kararYazan, dnsfilter'i taklit eder: ctx tasiyicisina karar yazip
 // NXDOMAIN dondurur.
 type kararYazan struct {
-	aksiyon string
-	kuralID string
+	aksiyon  string
+	kuralID  string
+	kategori string
+	servis   string
 }
 
 func (k kararYazan) Name() string { return "kararYazan" }
@@ -206,9 +208,35 @@ func (k kararYazan) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 	if tasiyici := karar.Oku(ctx); tasiyici != nil {
 		tasiyici.Aksiyon = k.aksiyon
 		tasiyici.KuralID = k.kuralID
+		tasiyici.Kategori = k.kategori
+		tasiyici.Servis = k.servis
 	}
 	m := new(dns.Msg)
 	m.SetRcode(r, dns.RcodeNameError)
 	_ = w.WriteMsg(m)
 	return dns.RcodeNameError, nil
+}
+
+// Siniflandirma da kayda gecmeli: panelin kategori dagilimi ve platform
+// kirilimi bu alanlara dayaniyor.
+func TestServeDNSSiniflandirmayiKaydaYazar(t *testing.T) {
+	q := QueryLog{Next: kararYazan{aksiyon: "allow", kategori: "sosyal_medya", servis: "instagram"}}
+
+	sink := NewSink(nil, nil, 8, 4, time.Second)
+	q.Sink = sink
+
+	r := new(dns.Msg)
+	r.SetQuestion("instagram.com.", dns.TypeA)
+	if _, err := q.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	select {
+	case e := <-sink.ch:
+		if e.Category != "sosyal_medya" || e.Service != "instagram" {
+			t.Errorf("siniflandirma kayda gecmedi: kategori=%q servis=%q", e.Category, e.Service)
+		}
+	default:
+		t.Fatal("sink'e kayit dusmedi")
+	}
 }

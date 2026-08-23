@@ -118,6 +118,7 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 			CountryCode: ulkeKodu,
 			Decision:    kararliDeger(kararTasiyici.Aksiyon),
 			RuleID:      kararTasiyici.KuralID,
+			Category:    kararTasiyici.Kategori,
 			Service:     kararTasiyici.Servis,
 			Profile:     kararTasiyici.Profil,
 			LatencyMS:   latency,

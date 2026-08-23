@@ -227,6 +227,40 @@ kosturt('chizZaman', () => al('chizZaman')([{ bucket: '2026-08-23T01:00:00', cou
 kosturt('chizTopDomains', () => al('chizTopDomains')([{ domain: 'github.com', count: 5 }]));
 kosturt('cihazEtiketi', () => al('cihazEtiketi')({ client_ip: '10.0.0.1', client_name: 'Telefon' }));
 
+kosturt('kategoriHucresi', () => {
+  al('kategoriHucresi')({ category: 'sosyal_medya', service: 'instagram' });
+  al('kategoriHucresi')({ category: 'haber', service: '' });
+  al('kategoriHucresi')({});
+});
+
+kosturt('katPolitikaSecici', () => {
+  al('katPolitikaSecici')('kategori', 'sosyal_medya');
+  al('katPolitikaSecici')('servis', 'instagram');
+});
+
+for (const [ad, veri] of [
+  ['dolu', {
+    toplam: 250, katalog_hazir: true,
+    kategoriler: { sosyal_medya: 30, video_yayin: 20 },
+    kaynaklar: { gomulu: 200, katalog: 50 },
+    servisler: [{ id: 'instagram', ad: 'Instagram', kategori: 'sosyal_medya', kaynak: 'gomulu' }],
+    girdiler: [{ domain: 'instagram.com', kategori: 'sosyal_medya', servis_id: 'instagram', kaynak: 'gomulu' }],
+  }],
+  ['bos', { toplam: 0, katalog_hazir: false, kategoriler: {}, kaynaklar: {}, servisler: [], girdiler: [] }],
+  ['eksik alanlar', {}],
+]) {
+  kosturt(`yukleKategoriler (${ad})`, () => {
+    baglam.fetch = () => Promise.resolve({
+      ok: true, status: 200,
+      json: () => Promise.resolve(ad === 'kural' ? [] : veri),
+    });
+    const p = al('yukleKategoriler')();
+    if (p && typeof p.catch === 'function') {
+      p.catch((e) => basarisiz(`yukleKategoriler (${ad}): ${e.message}`));
+    }
+  });
+}
+
 kosturt('politikaHucresi', () => {
   al('politikaHucresi')('instagram.com');
   al('politikaHucresi')('');

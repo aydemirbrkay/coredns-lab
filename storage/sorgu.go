@@ -82,7 +82,7 @@ func whereEkle(q string, w []string) string {
 // kayitSorgusu, kayit listesi sorgusunu uretir.
 func kayitSorgusu(f QueryFilter) string {
 	q := `SELECT _timestamp, client_ip, qname, base_domain, qtype, rcode, ` +
-		`answers, country_code, decision, rule_id, latency_ms FROM "dns_queries"`
+		`answers, country_code, category, service, decision, rule_id, latency_ms FROM "dns_queries"`
 	w := kosullar(f.ClientIP, f.Decision, f.QNameLike, f.OnlyIPs, f.GizliIPs, nil)
 
 	// Ulke kosulu kosullar()'a DEGIL buraya eklendi: o fonksiyon yedi

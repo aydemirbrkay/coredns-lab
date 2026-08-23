@@ -746,6 +746,13 @@ type row struct {
 	CountryCode string `json:"country_code,omitempty"`
 	CountryFlag string `json:"country_flag,omitempty"`
 
+	// Category/Service, alan adinin siniflandirmasi. Kural OLMASA da
+	// dolu gelir: panelin kategori dagilimi ve platform kirilimi buna
+	// dayaniyor, engelleme yapmadan once "nerede vakit geciriliyor"
+	// gorulebilmeli.
+	Category string `json:"category,omitempty"`
+	Service  string `json:"service,omitempty"`
+
 	Decision  string  `json:"decision"`
 	RuleID    string  `json:"rule_id,omitempty"`
 	LatencyMS float64 `json:"latency_ms"`
@@ -769,6 +776,8 @@ func newRow(e storage.Event) row {
 		Answers:     answers,
 		CountryCode: e.CountryCode,
 		CountryFlag: ulkeBayragi(e.CountryCode),
+		Category:    e.Category,
+		Service:     e.Service,
 		Decision:    e.Decision,
 		RuleID:      e.RuleID,
 		LatencyMS:   e.LatencyMS,

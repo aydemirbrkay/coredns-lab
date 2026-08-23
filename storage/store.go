@@ -70,9 +70,14 @@ type Event struct {
 	QName      string    `json:"qname"`
 	BaseDomain string    `json:"base_domain,omitempty"`
 	Service    string    `json:"service,omitempty"`
-	QType      string    `json:"qtype"`
-	Rcode      string    `json:"rcode"`
-	Answers    []string  `json:"answers,omitempty"`
+
+	// Category, alan adinin kategorisi (sosyal_medya, video_yayin...).
+	// dnsfilter siniflandirma trie'sinden dolduruyor; kural OLMASA da
+	// yaziliyor, cunku panelin kategori dagilimi buna dayaniyor.
+	Category string   `json:"category,omitempty"`
+	QType    string   `json:"qtype"`
+	Rcode    string   `json:"rcode"`
+	Answers  []string `json:"answers,omitempty"`
 
 	// CountryCode, cevaptaki ILK A/AAAA adresinin ulkesi (ISO 3166-1
 	// alpha-2). Bayrak bundan TURETILIR, ayrica saklanmaz.
@@ -397,6 +402,7 @@ func eventKayda(e Event) map[string]any {
 		"qtype":        e.QType,
 		"rcode":        e.Rcode,
 		"answers":      strings.Join(e.Answers, ","),
+		"category":     e.Category,
 		"country_code": e.CountryCode,
 		"decision":     e.Decision,
 		"rule_id":      e.RuleID,
@@ -413,6 +419,7 @@ func kayitEvent(m map[string]any) Event {
 		BaseDomain:  metin(m["base_domain"]),
 		QType:       metin(m["qtype"]),
 		Rcode:       metin(m["rcode"]),
+		Category:    metin(m["category"]),
 		CountryCode: metin(m["country_code"]),
 		Decision:    metin(m["decision"]),
 		RuleID:      metin(m["rule_id"]),

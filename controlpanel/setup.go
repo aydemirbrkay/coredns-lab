@@ -407,6 +407,18 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 	mux.Handle("DELETE /api/kurallar/{id}",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralSil)))
 
+	// Kategori/servis siniflandirmasi: yonetici. Siniflandirmayi
+	// degistirmek, kategori kurallarinin kimi kapsadigini degistirir --
+	// yani dolayli olarak engellemeyi degistirir.
+	mux.Handle("GET /api/kategoriler",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKategoriler)))
+	mux.Handle("POST /api/kategoriler",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKategoriYaz)))
+	mux.Handle("DELETE /api/kategoriler/{domain}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKategoriSil)))
+	mux.Handle("POST /api/katalog/indir",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKatalogIndir)))
+
 	mux.Handle("GET /api/devices/hidden",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleHiddenDevices)))
 	mux.Handle("DELETE /api/devices/{ip}/hidden",

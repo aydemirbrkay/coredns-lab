@@ -39,14 +39,7 @@ func (a *altHalka) ServeDNS(_ context.Context, w dns.ResponseWriter, r *dns.Msg)
 // kurallarla, verilen kurallardan bir filtre kurar.
 func kurallarla(t *testing.T, kurallar ...storage.Kural) (*DNSFilter, *altHalka) {
 	t.Helper()
-	tr := domainmatch.Yeni[storage.Kural]()
-	for _, k := range kurallar {
-		tr.Ekle(k.Hedef, k)
-	}
-	alt := &altHalka{}
-	f := &DNSFilter{Next: alt, UyariIP: net.ParseIP("192.168.1.10")}
-	f.KurallariAyarla(tr)
-	return f, alt
+	return durumla(t, kurallar, nil)
 }
 
 func sorgulaTip(t *testing.T, f *DNSFilter, ad string, tip uint16) (*dns.Msg, *karar.Karar, int) {
@@ -155,11 +148,11 @@ func TestDenyUyariIPsiDondurur(t *testing.T) {
 // block gibi davranmali. Aksi halde "engelledim" denen bir kural fiilen
 // hicbir sey yapmazdi.
 func TestDenyUyariIPsiYoksaBlockGibiDavranir(t *testing.T) {
-	tr := domainmatch.Yeni[storage.Kural]()
-	tr.Ekle("instagram.com", storage.Kural{ID: 3, Hedef: "instagram.com", Aksiyon: "deny"})
+	d := &FiltreDurumu{Kurallar: domainmatch.Yeni[storage.Kural]()}
+	d.Kurallar.Ekle("instagram.com", storage.Kural{ID: 3, Hedef: "instagram.com", Aksiyon: "deny"})
 	alt := &altHalka{}
 	f := &DNSFilter{Next: alt} // UyariIP YOK
-	f.KurallariAyarla(tr)
+	f.DurumuAyarla(d)
 
 	msg, _, _ := sorgula(t, f, "instagram.com")
 
@@ -203,11 +196,11 @@ func TestEtiketSiniriAsilmaz(t *testing.T) {
 // AAAA sorgusunda deny, AAAA kaydi donmeli -- A kaydi donmek protokol
 // ihlali olur ve bazi cozumleyicilerde cevap yok sayilir.
 func TestDenyAAAASorgusundaAAAADondurur(t *testing.T) {
-	tr := domainmatch.Yeni[storage.Kural]()
-	tr.Ekle("instagram.com", storage.Kural{Hedef: "instagram.com", Aksiyon: "deny"})
+	d := &FiltreDurumu{Kurallar: domainmatch.Yeni[storage.Kural]()}
+	d.Kurallar.Ekle("instagram.com", storage.Kural{Hedef: "instagram.com", Aksiyon: "deny"})
 	alt := &altHalka{}
 	f := &DNSFilter{Next: alt, UyariIP: net.ParseIP("192.168.1.10"), UyariIPv6: net.ParseIP("fd00::1")}
-	f.KurallariAyarla(tr)
+	f.DurumuAyarla(d)
 
 	msg, _, _ := sorgulaTip(t, f, "instagram.com", dns.TypeAAAA)
 

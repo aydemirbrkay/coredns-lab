@@ -80,3 +80,44 @@ CREATE TABLE IF NOT EXISTS politika_kurallari (
 -- sirasina kalirdi ve panelde ayni satir iki kez gorunurdu.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_kural_hedef
     ON politika_kurallari(hedef_tipi, hedef, kapsam_tipi, kapsam);
+
+-- Dilim 3: kategori ve servis siniflandirmasi.
+--
+-- servisler: "instagram", "youtube" gibi PLATFORMLAR. Kategori kirilimina
+-- inildiginde ("sosyal medyada en cok nerede vakit gecirdi") gosterilecek
+-- olan birim bu.
+--
+-- kategori_domain: alan adi -> kategori + servis. Tek satir = tek alan adi;
+-- ONCELIK sutunu hangi kaynagin kazandigini belirler:
+--   0 gomulu  -- binary'ye gomulu curated liste
+--   1 katalog -- panelden indirilen servis katalogu (AdGuard, GPL-3.0)
+--   2 elle    -- kullanicinin panelden yaptigi duzeltme
+--
+-- Neden tek satir + oncelik (her kaynak icin ayri satir DEGIL): okuma yolu
+-- her sorguda calisiyor ve "hangi kaynak kazandi" hesabini orada yapmak
+-- gereksiz. Yazma aninda cozuluyor: dusuk oncelikli bir kaynak, yuksek
+-- oncelikli bir satirin UZERINE YAZAMAZ (bkz. storage/kategori.go).
+-- Boylece katalog yeniden indirildiginde kullanicinin elle duzeltmeleri
+-- korunur.
+CREATE TABLE IF NOT EXISTS servisler (
+    id       TEXT PRIMARY KEY,
+    ad       TEXT NOT NULL,
+    kategori TEXT NOT NULL,
+    kaynak   TEXT NOT NULL DEFAULT 'gomulu',
+    oncelik  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS kategori_domain (
+    domain    TEXT PRIMARY KEY,
+    kategori  TEXT NOT NULL,
+    servis_id TEXT NOT NULL DEFAULT '',
+    kaynak    TEXT NOT NULL
+              CHECK(kaynak IN ('gomulu','katalog','elle')),
+    oncelik   INTEGER NOT NULL,
+    eklendi   DATETIME NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_kategori_domain_kategori
+    ON kategori_domain(kategori);
+CREATE INDEX IF NOT EXISTS idx_kategori_domain_servis
+    ON kategori_domain(servis_id);

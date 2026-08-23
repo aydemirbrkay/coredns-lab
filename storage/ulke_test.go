@@ -118,3 +118,36 @@ func TestQueryUlkeKoduEnjeksiyonaKapali(t *testing.T) {
 		t.Errorf("enjeksiyon calisti, %d kayit dondu: %+v", len(got), got)
 	}
 }
+
+// category, kaydin OpenObserve'e giden alanlarindan biri. dnsfilter
+// dolduruyor, panel kategori dagilimini buna dayandiriyor.
+func TestCategoryYazilipGeriOkunur(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+
+	if _, err := s.WriteBatch([]Event{{
+		TS:       time.Now().Truncate(time.Millisecond),
+		ClientIP: "192.168.1.50",
+		QName:    "instagram.com",
+		QType:    "A",
+		Rcode:    "NOERROR",
+		Category: "sosyal_medya",
+		Service:  "instagram",
+		Decision: "block",
+	}}); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	got, err := s.Query(QueryFilter{})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d kayit dondu", len(got))
+	}
+	if got[0].Category != "sosyal_medya" {
+		t.Errorf("category = %q", got[0].Category)
+	}
+	if got[0].Service != "instagram" {
+		t.Errorf("service = %q", got[0].Service)
+	}
+}

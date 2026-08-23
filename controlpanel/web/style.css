@@ -536,3 +536,20 @@ dialog#parola-kutu label {
   background: var(--surface-2);
   border-radius: 4px;
 }
+
+/* Kategori/platform rozeti. Karar rozetinden (.etiket) daha sessiz:
+   bilgi verir ama satirdaki asil sinyal olan karar rengini bastirmaz. */
+.katrozet {
+  padding: 1px 6px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 10px;
+  cursor: help;
+}
+
+.kategori { max-width: 12rem; }
+
+#kat-form input { min-width: 16rem; }
+#kat-secim { min-width: 12rem; }

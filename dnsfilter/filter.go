@@ -54,57 +54,108 @@ type DNSFilter struct {
 	UyariIP   net.IP
 	UyariIPv6 net.IP
 
-	// kurallar, alan adi -> kural. Salt okunur kabul edilir; guncelleme
-	// yeni bir trie insa edip isaretciyi takas ederek yapilir. Bu
-	// sayede DNS yolu kilit beklemez.
-	kurallar atomic.Pointer[domainmatch.Trie[storage.Kural]]
+	// durum, kurallar ve siniflandirmalarin DEGISMEZ anlik goruntusu.
+	// Salt okunur kabul edilir; guncelleme yeni bir kume insa edip
+	// isaretciyi takas ederek yapilir. Bu sayede DNS yolu kilit beklemez.
+	//
+	// Neden hepsi TEK isaretcide: kurallar ile siniflandirmalar birlikte
+	// karar uretiyor. Ayri ayri takas edilselerdi bir sorgu YENI kurallari
+	// ESKI siniflandirmayla eslestirebilir ve gecici olarak yanlis karar
+	// verebilirdi (orn. kategori kurali yazildi ama o kategoriyi tasiyan
+	// alan adlari henuz yuklenmedi).
+	durum atomic.Pointer[FiltreDurumu]
+}
+
+// Siniflandirma, bir alan adinin kategori ve platform bilgisi.
+type Siniflandirma struct {
+	Kategori string
+	ServisID string
+}
+
+// FiltreDurumu, DNS yolunda karar uretmek icin gereken her seyin
+// degismez anlik goruntusu.
+//
+// Kurallar UC AYRI hedef tipine gore ayrilmis, cunku ozgullukleri farkli
+// ve cozumleme sirasi buna dayaniyor:
+//
+//	tekil alan adi > servis > kategori > izin
+//
+// Alan adi kurallari trie'de (sonek eslesmesi gerekiyor: instagram.com
+// kurali www.instagram.com'u da kapsamali). Servis ve kategori kurallari
+// duz map: hedefleri sonek degil, kimlik.
+type FiltreDurumu struct {
+	Kurallar          *domainmatch.Trie[storage.Kural]
+	Siniflandirmalar  *domainmatch.Trie[Siniflandirma]
+	ServisKurallari   map[string]storage.Kural
+	KategoriKurallari map[string]storage.Kural
 }
 
 func (f *DNSFilter) Name() string { return "dnsfilter" }
 
-// KurallariAyarla, yeni kural kumesini ATOMIK olarak devreye alir.
+// DurumuAyarla, yeni kural + siniflandirma kumesini ATOMIK olarak
+// devreye alir.
 //
 // Devam eden sorgular eski kumeyi kullanmayi surdurur (kendi isaretci
 // kopyalariyla) ve guvenle biterler; sonraki sorgular yeni kumeyi gorur.
-func (f *DNSFilter) KurallariAyarla(tr *domainmatch.Trie[storage.Kural]) {
+func (f *DNSFilter) DurumuAyarla(d *FiltreDurumu) {
 	if f == nil {
 		return
 	}
-	f.kurallar.Store(tr)
+	f.durum.Store(d)
 }
 
-// KuralSayisi, o an yuklu kural sayisi (panel/log icin).
-func (f *DNSFilter) KuralSayisi() int {
+// bosDurum, hicbir sey eslestirmeyen anlik goruntu. Durum hic
+// ayarlanmadiysa (acilisin ilk anlari, veritabani gec aciliyor) DNS
+// calismaya devam etmeli -- "varsayilan izin" ilkesinin karsiligi.
+var bosDurum = &FiltreDurumu{}
+
+func (f *DNSFilter) suankiDurum() *FiltreDurumu {
 	if f == nil {
-		return 0
+		return bosDurum
 	}
-	return f.kurallar.Load().Sayi()
+	if d := f.durum.Load(); d != nil {
+		return d
+	}
+	return bosDurum
+}
+
+// KuralSayisi, o an yuklu tekil alan adi kurali sayisi (log icin).
+func (f *DNSFilter) KuralSayisi() int {
+	return f.suankiDurum().Kurallar.Sayi()
 }
 
 func (f *DNSFilter) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
 	st := request.Request{W: w, Req: r}
-	kural, varMi := f.kurallar.Load().Bul(st.Name())
+	d := f.suankiDurum()
+	qname := st.Name()
 
-	// Kural yok: varsayilan izin. Projenin acik kurali "hicbir alan adi
-	// bastan engelli degil" -- engelleme YALNIZCA kullanici kararidir.
+	// Siniflandirma kural bulunmasa BILE kayda gecer: panelin kategori
+	// dagilimi buna dayaniyor ve kullanicinin engelleme yapmadan once
+	// "nerede vakit geciriliyor" gorebilmesi gerekiyor.
+	sinif, _ := d.Siniflandirmalar.Bul(qname)
+
+	kural, varMi := d.cozumle(qname, sinif)
 	if !varMi {
-		f.karariYaz(ctx, karar.Allow, storage.Kural{})
+		// Kural yok: varsayilan izin. Projenin acik kurali "hicbir alan
+		// adi bastan engelli degil" -- engelleme YALNIZCA kullanici
+		// kararidir.
+		f.karariYaz(ctx, karar.Allow, storage.Kural{}, sinif)
 		return plugin.NextOrFailure(f.Name(), f.Next, ctx, w, r)
 	}
 
 	switch kural.Aksiyon {
 	case karar.Block:
-		f.karariYaz(ctx, karar.Block, kural)
+		f.karariYaz(ctx, karar.Block, kural, sinif)
 		return f.nxdomain(w, r)
 
 	case karar.Deny:
-		f.karariYaz(ctx, karar.Deny, kural)
+		f.karariYaz(ctx, karar.Deny, kural, sinif)
 		return f.yonlendir(w, r, st.QType())
 
 	case karar.Watch:
 		// Aksiyon YOK: yalnizca kayitta etiketlenir. Gorunurluk amacli --
 		// "bu alan adini izliyorum" demenin sorguyu bozmadan yolu.
-		f.karariYaz(ctx, karar.Watch, kural)
+		f.karariYaz(ctx, karar.Watch, kural, sinif)
 
 	default:
 		// "allow" (istisna kurali) ve bilinmeyen degerler. Bilinmeyen bir
@@ -115,20 +166,54 @@ func (f *DNSFilter) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			log.Warningf("bilinmeyen aksiyon %q (kural id=%d, hedef=%q); izin verildi",
 				kural.Aksiyon, kural.ID, kural.Hedef)
 		}
-		f.karariYaz(ctx, karar.Allow, kural)
+		f.karariYaz(ctx, karar.Allow, kural, sinif)
 	}
 
 	return plugin.NextOrFailure(f.Name(), f.Next, ctx, w, r)
 }
 
+// cozumle, bir sorgu icin gecerli kurali bulur.
+//
+// EN OZGUL KAZANIR:
+//
+//  1. tekil alan adi kurali  (instagram.com -> engelle)
+//  2. servis kurali          (instagram    -> engelle)
+//  3. kategori kurali        (sosyal_medya -> engelle)
+//  4. kural yok              -> izin
+//
+// Boylece "sosyal medyayi engelle ama Instagram serbest kalsin" ya da
+// "Instagram engelli ama cdninstagram.com serbest" gibi istisnalar tek
+// bir kural eklenerek kurulabiliyor.
+//
+// Alan adi kurallari trie'den geliyor ve zaten kendi icinde en uzun
+// soneki secmis oluyor (bkz. domainmatch).
+func (d *FiltreDurumu) cozumle(qname string, sinif Siniflandirma) (storage.Kural, bool) {
+	if k, ok := d.Kurallar.Bul(qname); ok {
+		return k, true
+	}
+	if sinif.ServisID != "" {
+		if k, ok := d.ServisKurallari[sinif.ServisID]; ok {
+			return k, true
+		}
+	}
+	if sinif.Kategori != "" {
+		if k, ok := d.KategoriKurallari[sinif.Kategori]; ok {
+			return k, true
+		}
+	}
+	return storage.Kural{}, false
+}
+
 // karariYaz, karari ctx tasiyicisina isler. Tasiyici yoksa (querylog
 // zincirde degil) sessizce gecer -- filtreleme yine calisir.
-func (f *DNSFilter) karariYaz(ctx context.Context, aksiyon string, kural storage.Kural) {
+func (f *DNSFilter) karariYaz(ctx context.Context, aksiyon string, kural storage.Kural, sinif Siniflandirma) {
 	k := karar.Oku(ctx)
 	if k == nil {
 		return
 	}
 	k.Aksiyon = aksiyon
+	k.Kategori = sinif.Kategori
+	k.Servis = sinif.ServisID
 	if kural.ID != 0 {
 		k.KuralID = strconv.FormatInt(kural.ID, 10)
 	}

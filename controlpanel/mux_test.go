@@ -122,6 +122,12 @@ func TestBuildMuxYetkiTablosu(t *testing.T) {
 		{"POST", "/api/kurallar", `{"hedef":"yetki-testi.example","aksiyon":"watch"}`, 401, 403, 200},
 		{"DELETE", "/api/kurallar/999999", "", 401, 403, 404},
 
+		// Siniflandirma uclari: yoneticiye. Katalog indirme testte
+		// gercek aga cikmasin diye BURADA YOK -- ayri testi var.
+		{"GET", "/api/kategoriler", "", 401, 403, 200},
+		{"POST", "/api/kategoriler", `{"domain":"yetki.example","kategori":"oyun"}`, 401, 403, 200},
+		{"DELETE", "/api/kategoriler/yok.example", "", 401, 403, 404},
+
 		// Kullanici yonetimi ve denetim kaydi yalnizca yoneticiye.
 		{"GET", "/api/users", "", 401, 403, 200},
 		{"GET", "/api/audit", "", 401, 403, 200},
