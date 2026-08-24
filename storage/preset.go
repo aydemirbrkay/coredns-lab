@@ -207,7 +207,7 @@ func presetAtamalariTx(tx *sql.Tx, presetID int64) ([]PresetAtama, error) {
 // altinda degilken), araya giren esdegerli bir PresetGuncelle/PresetSil
 // commit'i sessizce ESKI (stale) preset icerigini materyalize
 // ettirebilirdi. Ayni tx uzerinden okumak, SQLite WAL'in anlik goruntu
-// (snapshot) izolasyonuna bagliyor: aradaki çakışan bir commit varsa
+// (snapshot) izolasyonuna bagliyor: aradaki cakisan bir commit varsa
 // bizim tx.Commit() cagrimiz HATA doner (bkz. presetAtamalariTx'teki
 // ayni gerekce) -- sessiz bayatlik yerine acik hata.
 func presetTx(tx *sql.Tx, id int64) (*Preset, error) {
@@ -267,6 +267,35 @@ func (s *Store) PresetGuncelle(id int64, p Preset, olusturan string) error {
 		return fmt.Errorf("islem baslatilamadi: %w", err)
 	}
 	defer tx.Rollback()
+
+	// Taban kategori degisiyorsa VE preset en az bir atamada kullaniliyorsa
+	// reddet: PresetGuncelle atamalari sadece YENI kategoriye gore yeniden
+	// materyalize ediyor (bkz. asagidaki dongu), eski kategorinin
+	// politika_kurallari satirlari ORTADA KALIRDI ve preset_atamalari.kategori
+	// hic guncellenmedigi icin presetin gercek kategorisinden sapardi.
+	// PresetSil'deki ayni desen (ErrPresetKullanimda): sessiz tutarsizlik
+	// yerine acik hata.
+	var mevcutTabanKategori string
+	err = tx.QueryRow(
+		"SELECT taban_kategori FROM kategori_presetleri WHERE id = ?", id,
+	).Scan(&mevcutTabanKategori)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: id=%d", ErrPresetYok, id)
+	}
+	if err != nil {
+		return fmt.Errorf("preset okunamadi: %w", err)
+	}
+	if mevcutTabanKategori != p.TabanKategori {
+		var kullanim int
+		if err := tx.QueryRow(
+			"SELECT COUNT(*) FROM preset_atamalari WHERE preset_id = ?", id,
+		).Scan(&kullanim); err != nil {
+			return fmt.Errorf("kullanim sayisi okunamadi: %w", err)
+		}
+		if kullanim > 0 {
+			return errors.New("preset atamada kullanilirken taban kategorisi degistirilemez: once atamalari kaldirin")
+		}
+	}
 
 	sonuc, err := tx.Exec(`
 		UPDATE kategori_presetleri

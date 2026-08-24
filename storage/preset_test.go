@@ -112,6 +112,44 @@ func TestPresetGuncelleOlmayanIdHataDoner(t *testing.T) {
 	}
 }
 
+func TestPresetGuncelleAtanmisikenTabanKategoriDegistirmeReddedilir(t *testing.T) {
+	s := newTestStore(t)
+	s.KategorileriTohumla()
+	id, _ := s.PresetOlustur(Preset{Isim: "Test", TabanKategori: "e_ticaret"})
+	if err := s.AtamaYap(PresetAtama{
+		KapsamTipi: "grup", Kapsam: "misafir", Kategori: "e_ticaret", PresetID: id,
+	}, "berkay"); err != nil {
+		t.Fatalf("AtamaYap: %v", err)
+	}
+
+	err := s.PresetGuncelle(id, Preset{Isim: "Test", TabanKategori: "haber"}, "berkay")
+	if err == nil {
+		t.Error("atanmis presetin taban kategorisi degistirilmesine izin verildi")
+	}
+
+	// Ayni preseti taban kategoriyi DEGISTIRMEDEN guncellemek hala calismali
+	// (isim/varsayilan_aksiyon/girdiler serbest).
+	if err := s.PresetGuncelle(id, Preset{
+		Isim: "Test 2", TabanKategori: "e_ticaret", VarsayilanAksiyon: "block",
+	}, "berkay"); err != nil {
+		t.Errorf("ayni kategoriyle guncelleme reddedildi: %v", err)
+	}
+}
+
+func TestPresetGuncelleAtanmamiskenTabanKategoriDegisir(t *testing.T) {
+	s := newTestStore(t)
+	id, _ := s.PresetOlustur(Preset{Isim: "Test", TabanKategori: "e_ticaret"})
+
+	if err := s.PresetGuncelle(id, Preset{Isim: "Test", TabanKategori: "haber"}, "berkay"); err != nil {
+		t.Fatalf("PresetGuncelle: %v", err)
+	}
+
+	presetler, _ := s.Presetler()
+	if len(presetler) != 1 || presetler[0].TabanKategori != "haber" {
+		t.Errorf("taban kategori guncellenmedi: %+v", presetler)
+	}
+}
+
 func TestPresetSilKullanilmiyorsaSilinir(t *testing.T) {
 	s := newTestStore(t)
 	id, _ := s.PresetOlustur(Preset{Isim: "Test", TabanKategori: "haber"})
