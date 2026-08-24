@@ -57,7 +57,8 @@ func presetiDogrula(p Preset) (Preset, error) {
 		return p, fmt.Errorf("gecersiz varsayilan aksiyon: %q", p.VarsayilanAksiyon)
 	}
 	for i, g := range p.Girdiler {
-		if strings.TrimSpace(g.ServisID) == "" {
+		p.Girdiler[i].ServisID = strings.TrimSpace(g.ServisID)
+		if p.Girdiler[i].ServisID == "" {
 			return p, fmt.Errorf("girdi %d: servis id bos olamaz", i)
 		}
 		if !gecerliAksiyonlar[g.Aksiyon] {
@@ -227,8 +228,14 @@ func (s *Store) PresetSil(id int64) error {
 		return ErrVeritabaniYok
 	}
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("islem baslatilamadi: %w", err)
+	}
+	defer tx.Rollback()
+
 	var kullanim int
-	if err := s.db.QueryRow(
+	if err := tx.QueryRow(
 		"SELECT COUNT(*) FROM preset_atamalari WHERE preset_id = ?", id,
 	).Scan(&kullanim); err != nil {
 		return fmt.Errorf("kullanim sayisi okunamadi: %w", err)
@@ -236,12 +243,6 @@ func (s *Store) PresetSil(id int64) error {
 	if kullanim > 0 {
 		return fmt.Errorf("%w: %d atama", ErrPresetKullanimda, kullanim)
 	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("islem baslatilamadi: %w", err)
-	}
-	defer tx.Rollback()
 
 	if _, err := tx.Exec("DELETE FROM kategori_preset_girdileri WHERE preset_id = ?", id); err != nil {
 		return fmt.Errorf("preset girdileri silinemedi: %w", err)
