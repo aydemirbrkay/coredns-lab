@@ -132,6 +132,132 @@ func TestPresetSilOlmayanIdHataDoner(t *testing.T) {
 	}
 }
 
-// Kullanimdaki preset silinmeye calisilirsa reddedilmeli -- Task 4'te
-// AtamaYap eklendikten sonra bu test gecerli hale gelir, simdiden
-// TestPresetSilKullanimdaysaReddedilir olarak Task 4'e tasinacak.
+func TestAtamaYapPolitikaKurallariniMateryalizeEder(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.KategorileriTohumla(); err != nil {
+		t.Fatalf("servis tohumu: %v", err)
+	}
+	id, _ := s.PresetOlustur(Preset{
+		Isim: "Sinirli E-ticaret", TabanKategori: "e_ticaret", VarsayilanAksiyon: "allow",
+		Girdiler: []PresetGirdi{{ServisID: "aliexpress", Aksiyon: "block"}},
+	})
+
+	err := s.AtamaYap(PresetAtama{
+		KapsamTipi: "grup", Kapsam: "misafir", Kategori: "e_ticaret", PresetID: id,
+	}, "berkay")
+	if err != nil {
+		t.Fatalf("AtamaYap: %v", err)
+	}
+
+	kurallar, err := s.Kurallar()
+	if err != nil {
+		t.Fatalf("Kurallar: %v", err)
+	}
+
+	var katKural, servisKural *Kural
+	for i := range kurallar {
+		k := &kurallar[i]
+		if k.KapsamTipi != "grup" || k.Kapsam != "misafir" {
+			continue
+		}
+		switch {
+		case k.HedefTipi == "kategori" && k.Hedef == "e_ticaret":
+			katKural = k
+		case k.HedefTipi == "servis" && k.Hedef == "aliexpress":
+			servisKural = k
+		}
+	}
+	if katKural == nil || katKural.Aksiyon != "allow" {
+		t.Errorf("kategori kurali yazilmadi ya da aksiyonu yanlis: %+v", katKural)
+	}
+	if servisKural == nil || servisKural.Aksiyon != "block" {
+		t.Errorf("servis kurali yazilmadi ya da aksiyonu yanlis: %+v", servisKural)
+	}
+}
+
+func TestAtamaKaldirMateryalizasyonuTemizler(t *testing.T) {
+	s := newTestStore(t)
+	s.KategorileriTohumla()
+	id, _ := s.PresetOlustur(Preset{Isim: "Test", TabanKategori: "e_ticaret", VarsayilanAksiyon: "block"})
+	s.AtamaYap(PresetAtama{KapsamTipi: "grup", Kapsam: "misafir", Kategori: "e_ticaret", PresetID: id}, "berkay")
+
+	if err := s.AtamaKaldir("grup", "misafir", "e_ticaret"); err != nil {
+		t.Fatalf("AtamaKaldir: %v", err)
+	}
+
+	kurallar, _ := s.Kurallar()
+	for _, k := range kurallar {
+		if k.KapsamTipi == "grup" && k.Kapsam == "misafir" {
+			t.Errorf("atama kaldirilmasina ragmen kural kaldi: %+v", k)
+		}
+	}
+	atamalar, err := s.PresetAtamalari("grup", "misafir")
+	if err != nil {
+		t.Fatalf("PresetAtamalari: %v", err)
+	}
+	if len(atamalar) != 0 {
+		t.Errorf("atama tablosunda hala satir var: %+v", atamalar)
+	}
+}
+
+func TestPresetGuncelleTumAtamalariYenidenMateryalizeEder(t *testing.T) {
+	s := newTestStore(t)
+	s.KategorileriTohumla()
+	id, _ := s.PresetOlustur(Preset{
+		Isim: "Test", TabanKategori: "e_ticaret", VarsayilanAksiyon: "allow",
+		Girdiler: []PresetGirdi{{ServisID: "aliexpress", Aksiyon: "block"}},
+	})
+	s.AtamaYap(PresetAtama{KapsamTipi: "grup", Kapsam: "misafir", Kategori: "e_ticaret", PresetID: id}, "berkay")
+	s.AtamaYap(PresetAtama{KapsamTipi: "grup", Kapsam: "calisan", Kategori: "e_ticaret", PresetID: id}, "berkay")
+
+	err := s.PresetGuncelle(id, Preset{
+		Isim: "Test", TabanKategori: "e_ticaret", VarsayilanAksiyon: "block",
+		Girdiler: []PresetGirdi{{ServisID: "amazon", Aksiyon: "allow"}},
+	}, "berkay")
+	if err != nil {
+		t.Fatalf("PresetGuncelle: %v", err)
+	}
+
+	kurallar, _ := s.Kurallar()
+	for _, kapsam := range []string{"misafir", "calisan"} {
+		var buldu bool
+		for _, k := range kurallar {
+			if k.KapsamTipi == "grup" && k.Kapsam == kapsam &&
+				k.HedefTipi == "servis" && k.Hedef == "amazon" && k.Aksiyon == "allow" {
+				buldu = true
+			}
+			if k.KapsamTipi == "grup" && k.Kapsam == kapsam &&
+				k.HedefTipi == "servis" && k.Hedef == "aliexpress" {
+				t.Errorf("%s: eski girdi (aliexpress) temizlenmemis", kapsam)
+			}
+		}
+		if !buldu {
+			t.Errorf("%s: yeni girdi (amazon) materyalize edilmemis", kapsam)
+		}
+	}
+}
+
+func TestPresetSilKullanimdaysaReddedilir(t *testing.T) {
+	s := newTestStore(t)
+	s.KategorileriTohumla()
+	id, _ := s.PresetOlustur(Preset{Isim: "Test", TabanKategori: "e_ticaret"})
+	s.AtamaYap(PresetAtama{KapsamTipi: "grup", Kapsam: "misafir", Kategori: "e_ticaret", PresetID: id}, "berkay")
+
+	err := s.PresetSil(id)
+	if !errors.Is(err, ErrPresetKullanimda) {
+		t.Errorf("hata = %v, ErrPresetKullanimda bekleniyordu", err)
+	}
+}
+
+func TestAtamaYapKategoriUyusmazsaReddedilir(t *testing.T) {
+	s := newTestStore(t)
+	s.KategorileriTohumla()
+	id, _ := s.PresetOlustur(Preset{Isim: "Test", TabanKategori: "e_ticaret"})
+
+	err := s.AtamaYap(PresetAtama{
+		KapsamTipi: "grup", Kapsam: "misafir", Kategori: "haber", PresetID: id,
+	}, "berkay")
+	if err == nil {
+		t.Error("kategori/preset uyusmazligi kabul edildi")
+	}
+}
