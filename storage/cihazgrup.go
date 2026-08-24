@@ -63,7 +63,7 @@ func (s *Store) CihazGrubuYaz(clientIP, grup string) error {
 	_, err := s.db.Exec(`
 		INSERT INTO cihaz_gruplari (client_ip, grup, updated) VALUES (?,?,?)
 		ON CONFLICT(client_ip) DO UPDATE SET grup = excluded.grup, updated = excluded.updated`,
-		clientIP, grup, time.Now())
+		clientIP, grup, time.Now().UTC().Format(tsLayout))
 	if err != nil {
 		return fmt.Errorf("cihaz grubu yazilamadi: %w", err)
 	}
