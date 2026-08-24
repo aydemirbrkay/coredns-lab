@@ -773,3 +773,21 @@ func TestGizlemeStatsVeDevicesDenDeDisliyor(t *testing.T) {
 		t.Errorf("Devices listesi gizli cihazi dislamiyor: %+v", devs)
 	}
 }
+
+func TestOpenCreatesDilim4Tables(t *testing.T) {
+	s := newTestStore(t)
+
+	tablolar := []string{
+		"cihaz_gruplari", "kategori_presetleri",
+		"kategori_preset_girdileri", "preset_atamalari",
+	}
+	for _, ad := range tablolar {
+		var isim string
+		err := s.DB().QueryRow(
+			"SELECT name FROM sqlite_master WHERE type='table' AND name=?", ad,
+		).Scan(&isim)
+		if err != nil {
+			t.Errorf("tablo yok: %s (%v)", ad, err)
+		}
+	}
+}

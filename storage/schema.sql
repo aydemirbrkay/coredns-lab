@@ -121,3 +121,45 @@ CREATE INDEX IF NOT EXISTS idx_kategori_domain_kategori
     ON kategori_domain(kategori);
 CREATE INDEX IF NOT EXISTS idx_kategori_domain_servis
     ON kategori_domain(servis_id);
+
+-- Dilim 4: cihaz gruplari, kategori presetleri, preset atamalari.
+--
+-- Uc sabit grup: misafir/admin/calisan. "admin" panelin var olan
+-- "yonetici" ROLUNDEN farkli bir kavram (biri panele giris, digeri bu
+-- cihazin hangi guven katmaninda oldugu) -- kasitli isim benzerligi,
+-- karistirilmasi arayuz tarafinda cozuluyor.
+CREATE TABLE IF NOT EXISTS cihaz_gruplari (
+    client_ip TEXT PRIMARY KEY,
+    grup      TEXT NOT NULL CHECK(grup IN ('misafir','admin','calisan')),
+    updated   DATETIME NOT NULL
+);
+
+-- Adlandirilmis, yeniden kullanilabilir kategori preseti. "varsayilan_aksiyon"
+-- preset icinde ayrica belirtilmeyen platformlara uygulanir; "watch" (izle)
+-- fiilen "engelleme yok, yalniz logla" ile ayni sey oldugu icin varsayilan
+-- deger o. olusturan/olusturuldu YOK: provenance zaten denetim kaydinda.
+CREATE TABLE IF NOT EXISTS kategori_presetleri (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    isim               TEXT NOT NULL,
+    taban_kategori     TEXT NOT NULL,
+    varsayilan_aksiyon TEXT NOT NULL DEFAULT 'watch'
+                       CHECK(varsayilan_aksiyon IN ('allow','watch','block','deny'))
+);
+
+-- Preset icindeki platform bazli istisnalar ("AliExpress: engelle").
+CREATE TABLE IF NOT EXISTS kategori_preset_girdileri (
+    preset_id INTEGER NOT NULL REFERENCES kategori_presetleri(id),
+    servis_id TEXT NOT NULL,
+    aksiyon   TEXT NOT NULL CHECK(aksiyon IN ('allow','watch','block','deny')),
+    PRIMARY KEY (preset_id, servis_id)
+);
+
+-- Bu kapsam (cihaz/grup) + bu kategori icin hangi preset aktif.
+CREATE TABLE IF NOT EXISTS preset_atamalari (
+    kapsam_tipi TEXT NOT NULL CHECK(kapsam_tipi IN ('cihaz','grup')),
+    kapsam      TEXT NOT NULL,
+    kategori    TEXT NOT NULL,
+    preset_id   INTEGER NOT NULL REFERENCES kategori_presetleri(id),
+    atandi      DATETIME NOT NULL,
+    PRIMARY KEY (kapsam_tipi, kapsam, kategori)
+);
