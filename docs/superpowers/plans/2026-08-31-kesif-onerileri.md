@@ -743,20 +743,25 @@ var kesifPsl = domainmatch.YeniPSL()
 // eski, siniri yok" olarak yorumlamali DEGIL, ilk calistirmada
 // "simdiden baslasin" ilkesi geregi cagiran "simdi"yi kullanir (bkz.
 // asagidaki KesifTaraIsimEslesmesi).
+// NOT (Task 3 kendi-inceleme duzeltmesi, uygulamada ZATEN yapildi):
+// sql.NullString + time.Parse(tsLayout, ...) YERINE dogrudan sql.NullTime
+// kullaniliyor. DATETIME sutun affinitisine sahip bir sutunu
+// modernc.org/sqlite otomatik time.Time'a cozup donduruyor; hedef *string
+// (NullString icindeki) olunca database/sql'in convertAssign'i bunu
+// RFC3339Nano ile YENIDEN bicimlendiriyor, tsLayout ile PARSE EDILEMEZ
+// hale geliyor -- checkpoint yazildiktan hemen sonra okunmaya calisilinca
+// hata verirdi (kategori.go:151'deki g.Eklendi time.Time alanina DOGRUDAN
+// Scan eden AYNI projedeki desenle tutarli).
 func (s *Store) kesifCheckpointOku(sutun string) (time.Time, error) {
-	var deger sql.NullString
-	err := s.db.QueryRow(`SELECT `+sutun+` FROM kesif_durum WHERE id = 1`).Scan(&deger)
+	var deger sql.NullTime
+	err := s.db.QueryRow(`SELECT ` + sutun + ` FROM kesif_durum WHERE id = 1`).Scan(&deger)
 	if errors.Is(err, sql.ErrNoRows) || !deger.Valid {
 		return time.Time{}, nil
 	}
 	if err != nil {
 		return time.Time{}, fmt.Errorf("kesif checkpoint okunamadi: %w", err)
 	}
-	t, err := time.Parse(tsLayout, deger.String)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("kesif checkpoint cozulemedi: %w", err)
-	}
-	return t, nil
+	return deger.Time, nil
 }
 
 func (s *Store) kesifCheckpointYaz(sutun string, an time.Time) error {
@@ -768,21 +773,37 @@ func (s *Store) kesifCheckpointYaz(sutun string, an time.Time) error {
 }
 
 // kesifTokenEtiketSiniriKabul, bir token'in kimlik etiketi icinde SADECE
-// basta ya da '-'/'.' ile ayrilmis bir sinirdan sonra baslamasi
+// basta ya da '-'/'.' ile ayrilmis bir sinirdan sonra baslamasi VE hemen
+// ARDINDAN da (varsa) '-' ile ayrilmis ya da etiketin sonu olmasi
 // gerektigini kontrol eder. Uretim yolundaki (onizleme.go
 // patlamaEslesiyorMu) SINIRSIZ strings.Contains'ten BILEREK farkli --
 // kesif DENETIMSIZ yeni veri urettigi icin ek bir suzgec burada gerekli
 // (bkz. spec 4.2, adim 4). Uretim yolunda DEGISIKLIK YOK.
+//
+// NOT (Task 3 kendi-inceleme duzeltmesi, uygulamada ZATEN yapildi):
+// SADECE bas sinirini kontrol etmek YETERSIZ -- "meta" token'i
+// "metadata" etiketinin TAM BASINDA (idx==0) baslar ama hemen ardindan
+// "data" gelir, bir ayirac veya etiket sonu DEGIL. Bu, gorevin kendi
+// tasarim hedefinin ("meta" yanlislikla "metadata.com" icinde
+// eslesmemeli) tam olarak onlemeye calistigi durum -- SADECE bas
+// kontrolu bunu ONLEMEZ, bu yuzden eslesmenin HEMEN SONRASI da
+// (etiketin sonu ya da '-') dogrulaniyor.
 func kesifTokenEtiketSiniriKabul(etiket, token string) bool {
 	idx := strings.Index(etiket, token)
 	if idx < 0 {
 		return false
 	}
-	if idx == 0 {
-		return true
+	if idx > 0 {
+		onceki := etiket[idx-1]
+		if onceki != '-' && onceki != '.' {
+			return false
+		}
 	}
-	onceki := etiket[idx-1]
-	return onceki == '-' || onceki == '.'
+	sonrakiIdx := idx + len(token)
+	if sonrakiIdx < len(etiket) && etiket[sonrakiIdx] != '-' {
+		return false
+	}
+	return true
 }
 
 // KesifTaraIsimEslesmesi (Gecis A): servisler tablosundaki TUM ID'lerden
