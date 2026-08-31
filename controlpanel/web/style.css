@@ -674,7 +674,7 @@ dialog#parola-kutu label, dialog#preset-kutu label, dialog#kategori-yeni-kutu la
 #kat-secim { min-width: 12rem; }
 
 .atama-onay {
-  color: #16a34a;
+  color: var(--ok);
   font-size: 0.85em;
   margin-left: 8px;
 }
