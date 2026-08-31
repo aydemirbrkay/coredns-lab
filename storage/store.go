@@ -310,8 +310,138 @@ func Open(dsn string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("sema uygulanamadi: %w", err)
 	}
+	if err := eslemeSutununuEkle(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("esleme sutunu uygulanamadi: %w", err)
+	}
+	if err := eslemeKisitiniGenislet(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("esleme kisiti genisletilemedi: %w", err)
+	}
 
 	return &Store{db: db}, nil
+}
+
+// eslemeSutununuEkle, politika_kurallari.esleme sutununu EKSIKSE ekler.
+//
+// ISTISNA: storage paketinin normalde goc mekanizmasi yok (schema.sql
+// yalnizca CREATE TABLE IF NOT EXISTS icerir, var olan tablolari
+// DEGISTIRMEZ). Ama "esittir / tum benzerleri" esleme secimi mevcut
+// politika_kurallari tablosuna yeni bir sutun gerektiriyor; bu sutun
+// olmadan onceden kurulmus (kural eklemis) veritabanlari yeni ozelligi
+// hic goremezdi. SQLite'in ALTER TABLE ADD COLUMN'i (CHECK kisitiyla
+// birlikte) guvenli -- yikici degil, var olan satirlari etkilemez.
+// Idempotent olmasi icin once sutunun var olup olmadigi kontrol edilir.
+func eslemeSutununuEkle(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(politika_kurallari)")
+	if err != nil {
+		return fmt.Errorf("tablo bilgisi okunamadi: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid, notNull, pk int
+		var ad, tip string
+		var def sql.NullString
+		if err := rows.Scan(&cid, &ad, &tip, &notNull, &def, &pk); err != nil {
+			return fmt.Errorf("tablo bilgisi cozulemedi: %w", err)
+		}
+		if ad == "esleme" {
+			return nil // zaten var
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	_, err = db.Exec(`ALTER TABLE politika_kurallari
+		ADD COLUMN esleme TEXT NOT NULL DEFAULT 'alt_alan_adlari'
+		CHECK(esleme IN ('tam','alt_alan_adlari'))`)
+	if err != nil {
+		return fmt.Errorf("esleme sutunu eklenemedi: %w", err)
+	}
+	return nil
+}
+
+// eslemeKisitiniGenislet, esleme sutunundaki CHECK kisitina "benzeri"
+// degerini ekler.
+//
+// eslemeSutununuEkle'DEN AYRI bir goc: o fonksiyon sutun YOKSA ekliyor
+// (tek seferlik); bu fonksiyon ise sutun VAR ama ESKI (dar) kisitla
+// olusturulmussa genisletiyor -- iki farkli veritabani nesli icin iki
+// farkli goc adimi.
+//
+// SQLite'ta bir CHECK kisiti dogrudan ALTER EDILEMEZ (ALTER TABLE yalnizca
+// sutun ekleme/yeniden adlandirma destekler). Tek dogru yol SQLite'in
+// kendi belgeledigi "12 adimli ALTER TABLE" yontemidir: dogru kisitla
+// yeni bir tablo olustur, veriyi (id'ler DAHIL, AUTOINCREMENT'e birakma)
+// tasi, eskiyi sil, yeniyi eski adla degistir, indeksi yeniden kur.
+//
+// Idempotent: tablonun sqlite_master'daki guncel SQL tanimi zaten
+// "benzeri" iceriyorsa (yeni kurulan bir veritabaninda ya da bu goc daha
+// once calistiysa) SESSIZCE atlanir.
+func eslemeKisitiniGenislet(db *sql.DB) error {
+	var tanim string
+	err := db.QueryRow(
+		`SELECT sql FROM sqlite_master WHERE type='table' AND name='politika_kurallari'`,
+	).Scan(&tanim)
+	if err != nil {
+		return fmt.Errorf("tablo tanimi okunamadi: %w", err)
+	}
+	if strings.Contains(tanim, "benzeri") {
+		return nil // zaten genis kisitla
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("kisit genisletme baslatilamadi: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // Commit basariliysa etkisiz
+
+	if _, err := tx.Exec(`
+		CREATE TABLE politika_kurallari_yeni (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			hedef_tipi  TEXT NOT NULL DEFAULT 'domain'
+			            CHECK(hedef_tipi IN ('domain','kategori','servis')),
+			hedef       TEXT NOT NULL,
+			aksiyon     TEXT NOT NULL
+			            CHECK(aksiyon IN ('allow','watch','block','deny')),
+			kapsam_tipi TEXT NOT NULL DEFAULT 'global'
+			            CHECK(kapsam_tipi IN ('global','cihaz','grup')),
+			kapsam      TEXT NOT NULL DEFAULT '',
+			oncelik     INTEGER NOT NULL DEFAULT 0,
+			olusturuldu DATETIME NOT NULL,
+			olusturan   TEXT NOT NULL DEFAULT '',
+			esleme      TEXT NOT NULL DEFAULT 'alt_alan_adlari'
+			            CHECK(esleme IN ('tam','alt_alan_adlari','benzeri'))
+		)`); err != nil {
+		return fmt.Errorf("yeni tablo olusturulamadi: %w", err)
+	}
+
+	if _, err := tx.Exec(`
+		INSERT INTO politika_kurallari_yeni
+			(id, hedef_tipi, hedef, aksiyon, kapsam_tipi, kapsam, oncelik, olusturuldu, olusturan, esleme)
+		SELECT id, hedef_tipi, hedef, aksiyon, kapsam_tipi, kapsam, oncelik, olusturuldu, olusturan, esleme
+		FROM politika_kurallari`); err != nil {
+		return fmt.Errorf("veri tasinamadi: %w", err)
+	}
+
+	if _, err := tx.Exec(`DROP TABLE politika_kurallari`); err != nil {
+		return fmt.Errorf("eski tablo silinemedi: %w", err)
+	}
+	if _, err := tx.Exec(`ALTER TABLE politika_kurallari_yeni RENAME TO politika_kurallari`); err != nil {
+		return fmt.Errorf("yeni tablo yeniden adlandirilamadi: %w", err)
+	}
+	if _, err := tx.Exec(`
+		CREATE UNIQUE INDEX idx_kural_hedef
+			ON politika_kurallari(hedef_tipi, hedef, kapsam_tipi, kapsam)`); err != nil {
+		return fmt.Errorf("indeks yeniden kurulamadi: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("kisit genisletme tamamlanamadi: %w", err)
+	}
+	return nil
 }
 
 // OpenObserveBagla, log kayitlari icin OpenObserve baglantisini kurar.
@@ -647,6 +777,10 @@ type Device struct {
 	// Active, cihazin su anda agda oldugunu soyler. Esik burada hesaplanir ki
 	// "aktif" tanimi tek yerde kalsin -- panel kendi esigini tutmaz.
 	Active bool `json:"active"`
+
+	// Grup, Dilim 4: cihaz->grup atamasi (misafir/admin/calisan). Bos ise
+	// cihazin atanmis bir grubu yok.
+	Grup string `json:"grup,omitempty"`
 }
 
 // Devices, kayit birakmis istemci IP'lerini son gorulme zamaniyla doner.
@@ -678,6 +812,10 @@ func (s *Store) Devices(f DeviceFilter) ([]Device, error) {
 	if err != nil {
 		return nil, err
 	}
+	gruplar, err := s.CihazGruplari()
+	if err != nil {
+		return nil, err
+	}
 
 	out := make([]Device, 0, len(sonuc.Hits))
 	for _, h := range sonuc.Hits {
@@ -692,6 +830,7 @@ func (s *Store) Devices(f DeviceFilter) ([]Device, error) {
 			Queries:    int64(sayi(h["adet"])),
 			LastSeen:   lastSeen,
 			Active:     !lastSeen.IsZero() && time.Since(lastSeen) <= defaultActiveWithin,
+			Grup:       gruplar[ip],
 		})
 	}
 	return out, nil

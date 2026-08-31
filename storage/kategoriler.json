@@ -175,6 +175,17 @@
     {"id": "btcturk", "ad": "BtcTurk", "kategori": "finans",
      "alanlar": ["btcturk.com"]},
     {"id": "paribu", "ad": "Paribu", "kategori": "finans",
-     "alanlar": ["paribu.com"]}
+     "alanlar": ["paribu.com"]},
+
+    {"id": "gmail", "ad": "Gmail", "kategori": "e_posta",
+     "alanlar": ["gmail.com", "mail.google.com"]},
+    {"id": "outlook", "ad": "Outlook", "kategori": "e_posta",
+     "alanlar": ["outlook.com", "outlook.live.com", "hotmail.com"]},
+    {"id": "yahoo_mail", "ad": "Yahoo Mail", "kategori": "e_posta",
+     "alanlar": ["mail.yahoo.com"]},
+    {"id": "yandex_mail", "ad": "Yandex Mail", "kategori": "e_posta",
+     "alanlar": ["mail.yandex.com", "mail.yandex.ru", "mail.yandex.com.tr"]},
+    {"id": "protonmail", "ad": "Proton Mail", "kategori": "e_posta",
+     "alanlar": ["proton.me", "protonmail.com"]}
   ]
 }

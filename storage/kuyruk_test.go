@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aydemirbrkay/coredns-lab/storage/observetest"
 )
@@ -471,10 +473,10 @@ func TestTahliyeKesinHatadaDosyaKorunurSayacArtmiyor(t *testing.T) {
 	}
 }
 
-// Kesin hatada tur hemen bitirilir: sunucu zaten erisilemezse kalan
-// dosyalari denemenin anlami yok. Istek sayaciyla dogrulaniyor -- iki
-// dosya kuyrukta ama yalnizca 1 istek atilmali.
-func TestTahliyeKesinHatadaKalanDosyalariDenemez(t *testing.T) {
+// Kesin hatada dosyaya dokunulmaz ama tur DEVAM EDER: bir dosyanin kesin
+// hatayla reddedilmesi digerlerinin de erisilemez oldugu anlamina gelmez.
+// Istek sayaciyla dogrulaniyor -- iki dosya kuyrukta, ikisi de denenmeli.
+func TestTahliyeKesinHatadaDigerDosyalarDaDenenir(t *testing.T) {
 	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
 	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0)
 	_ = k.Yaz("dns_queries", []map[string]any{{"a": 2}}, 0)
@@ -494,8 +496,135 @@ func TestTahliyeKesinHatadaKalanDosyalariDenemez(t *testing.T) {
 		t.Fatalf("TahliyeTuru: %v", err)
 	}
 
-	if got := atomic.LoadInt32(&istekSayisi); got != 1 {
-		t.Errorf("istek sayisi = %d, 1 olmaliydi (ikinci dosya denenmemeliydi)", got)
+	if got := atomic.LoadInt32(&istekSayisi); got != 2 {
+		t.Errorf("istek sayisi = %d, 2 olmaliydi (her iki dosya da denenmeliydi)", got)
+	}
+
+	d, _ := k.Dosyalar()
+	if len(d) != 2 {
+		t.Fatalf("dosya sayisi = %d, 2 olmaliydi (hicbiri silinmemeli)", len(d))
+	}
+}
+
+// Bir stream'deki kesin hata (kimlik/format sorunu) BASKA bir stream'in
+// saglam dosyasini engellememeli -- tur devam ettigi icin ayni turda
+// gonderilebiliyor olmali.
+func TestTahliyeKesinHatadanSonraSaglamDosyaGonderilir(t *testing.T) {
+	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
+	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0) // bu kesin hatayla reddedilecek
+	_ = k.Yaz("audit", []map[string]any{{"a": 2}}, 0)       // bu basarili olmali
+
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "dns_queries") {
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"code":401,"message":"yetkisiz"}`)
+			return
+		}
+		io.WriteString(w, `{"code":200,"status":[]}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s := testStore(o, k, "dns_queries", "")
+
+	gonderilen, dusurulen, err := s.TahliyeTuru()
+	if err != nil {
+		t.Fatalf("TahliyeTuru: %v", err)
+	}
+	if gonderilen != 1 || dusurulen != 0 {
+		t.Errorf("gonderilen=%d dusurulen=%d, (1,0) bekleniyordu", gonderilen, dusurulen)
+	}
+
+	d, _ := k.Dosyalar()
+	if len(d) != 1 || d[0].Stream != "dns_queries" {
+		t.Fatalf("yalnizca kesin hatali dns_queries dosyasi kalmaliydi, kalan: %+v", d)
+	}
+}
+
+// OpenObserve'un kabul penceresinden (openObserveTazeSinir) eski bir dosya
+// HIC gonderilmeye calisilmadan dusurulmeli -- gerci Ingest hic
+// cagrilmadigi icin istek sayaciyla da dogrulaniyor. Gercek hayatta bu,
+// uzun bir OpenObserve kesintisinden sonra kuyrukta biriken ve OpenObserve
+// tarafindan "Too old data" diye sonsuza dek reddedilecek dosyalarin
+// sonsuza dek KESIN hata olarak yeniden denenmesini onluyor.
+func TestTahliyeCokEskiDosyaGonderilmedenDusurulur(t *testing.T) {
+	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
+	eski := time.Now().Add(-2 * openObserveTazeSinir).UnixMicro()
+	_ = k.Yaz("dns_queries", []map[string]any{{"_timestamp": eski, "a": 1}}, 0)
+
+	var istekSayisi int32
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&istekSayisi, 1)
+		io.WriteString(w, `{"code":200,"status":[]}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s := testStore(o, k, "dns_queries", "")
+
+	gonderilen, dusurulen, err := s.TahliyeTuru()
+	if err != nil {
+		t.Fatalf("TahliyeTuru: %v", err)
+	}
+	if gonderilen != 0 || dusurulen != 1 {
+		t.Errorf("gonderilen=%d dusurulen=%d, (0,1) bekleniyordu", gonderilen, dusurulen)
+	}
+	if got := atomic.LoadInt32(&istekSayisi); got != 0 {
+		t.Errorf("istek sayisi = %d, 0 olmaliydi (Ingest hic cagrilmamaliydi)", got)
+	}
+
+	d, _ := k.Dosyalar()
+	if len(d) != 0 {
+		t.Errorf("cok eski dosya silinmeliydi, kalan: %+v", d)
+	}
+}
+
+// Taze bir dosya (openObserveTazeSinir icinde) normal sekilde gonderilmeye
+// calisilmali -- yas kontrolu YANLISLIKLA yeni kayitlari da dusurmuyor.
+func TestTahliyeTazeDosyaNormalGonderilir(t *testing.T) {
+	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
+	taze := time.Now().Add(-1 * time.Minute).UnixMicro()
+	_ = k.Yaz("dns_queries", []map[string]any{{"_timestamp": taze, "a": 1}}, 0)
+
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"code":200,"status":[]}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s := testStore(o, k, "dns_queries", "")
+
+	gonderilen, dusurulen, err := s.TahliyeTuru()
+	if err != nil {
+		t.Fatalf("TahliyeTuru: %v", err)
+	}
+	if gonderilen != 1 || dusurulen != 0 {
+		t.Errorf("gonderilen=%d dusurulen=%d, (1,0) bekleniyordu", gonderilen, dusurulen)
+	}
+}
+
+// _timestamp alani olmayan (eski surumden kalma ya da bozuk) kayitlarda
+// yas kontrolu ATLANMALI -- korkup dusurmek yerine normal gonderim yoluna
+// devam etmeli. Mevcut testlerin cogu zaten _timestamp'siz kayit kullaniyor
+// (orn. {"a": 1}); bu test o varsayimi ACIKCA dogruluyor.
+func TestTahliyeZamanDamgasizKayitYasKontroluAtlar(t *testing.T) {
+	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
+	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0)
+
+	sunucu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"code":200,"status":[]}`)
+	}))
+	defer sunucu.Close()
+
+	o := YeniObserveIstemci(sunucu.URL, "default", "u", "p")
+	s := testStore(o, k, "dns_queries", "")
+
+	gonderilen, dusurulen, err := s.TahliyeTuru()
+	if err != nil {
+		t.Fatalf("TahliyeTuru: %v", err)
+	}
+	if gonderilen != 1 || dusurulen != 0 {
+		t.Errorf("gonderilen=%d dusurulen=%d, (1,0) bekleniyordu (yas kontrolu atlanmali)", gonderilen, dusurulen)
 	}
 }
 
@@ -644,9 +773,11 @@ func TestTahliyeBaglantiSifirlamaBelirsizSayilirSayacArtar(t *testing.T) {
 	}
 }
 
-// Baglanti reddi (ECONNREFUSED) KESIN muamele gormeli: sayac artmaz, tur
-// hemen bitirilir (kalan dosyalar denenmez).
-func TestTahliyeBaglantiReddiKesinSayilirTuruBitirir(t *testing.T) {
+// Baglanti reddi (ECONNREFUSED) KESIN muamele gormeli: sayac artmaz,
+// dosyaya dokunulmaz. Servis tamamen erisilemez oldugu icin ikinci dosya
+// da ayni kesin hatayla karsilasir ama YINE DE DENENIR -- tur erken
+// bitirilmez.
+func TestTahliyeBaglantiReddiKesinSayilirDigerDosyalarDaDenenir(t *testing.T) {
 	k, _ := YeniKuyruk(t.TempDir(), 1<<20)
 	_ = k.Yaz("dns_queries", []map[string]any{{"a": 1}}, 0)
 	_ = k.Yaz("dns_queries", []map[string]any{{"a": 2}}, 0)
@@ -663,8 +794,8 @@ func TestTahliyeBaglantiReddiKesinSayilirTuruBitirir(t *testing.T) {
 	if gonderilen != 0 || dusurulen != 0 {
 		t.Errorf("gonderilen=%d dusurulen=%d, ikisi de 0 olmaliydi", gonderilen, dusurulen)
 	}
-	if got := atomic.LoadInt32(&istekSayisi); got != 1 {
-		t.Errorf("istek sayisi = %d, 1 olmaliydi (kalan dosya denenmemeliydi)", got)
+	if got := atomic.LoadInt32(&istekSayisi); got != 2 {
+		t.Errorf("istek sayisi = %d, 2 olmaliydi (her iki dosya da denenmeliydi)", got)
 	}
 
 	d, _ := k.Dosyalar()

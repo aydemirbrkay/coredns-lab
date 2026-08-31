@@ -138,6 +138,14 @@ func (k *KatalogKaynagi) Indir(ctx context.Context) ([]Servis, []KategoriGirdisi
 // yol iceren kurallar, jokerler, regexp'ler, yorum satirlari. Bunlar DNS
 // DUZEYINDE eslestirilemez -- veritabanina yazilsalardi hicbir zaman
 // eslesmeyen cop girdilere donusurlerdi.
+//
+// ISTISNA ("@@||ornek.com^") ve KOZMETIK ("ornek.com##.sec",
+// "ornek.com#@#.sec", "ornek.com#$#..." gibi "#" iceren) kurallar da
+// BILEREK atlanir -- ikisi de DOMAIN BLOK ETMEZ: istisna "bunu ENGELLEME"
+// demek (tam tersi), kozmetik ise yalniz sayfa ogesi gizler/gosterir.
+// Bu ayirt edilmeden gecirilirse (ornegin sadece "@@"/"#" karakterleri
+// kirpilirsa) yanlislikla siniflandirmaya giren bir alan adi, kullanici
+// hicbir kural yazmadan "engelli" gorunurdu.
 func kuralindanAlanAdi(kural string) string {
 	s := strings.TrimSpace(kural)
 	if s == "" || strings.HasPrefix(s, "!") || strings.HasPrefix(s, "#") {
@@ -145,6 +153,12 @@ func kuralindanAlanAdi(kural string) string {
 	}
 	if strings.HasPrefix(s, "/") {
 		return "" // regexp kurali
+	}
+	if strings.HasPrefix(s, "@@") {
+		return "" // istisna (allowlist) kurali
+	}
+	if strings.Contains(s, "#") {
+		return "" // kozmetik kural (##, #@#, #$#, #?#...) -- gecerli bir alan adinda "#" hic bulunmaz
 	}
 
 	// Modifier'lari at: "||ornek.com^$important"

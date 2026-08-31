@@ -330,6 +330,43 @@ func (k *Kuyruk) Sil(yol string) error {
 // ama sinirsiz kopya degil.
 const belirsizUstSinir = 3
 
+// openObserveTazeSinir, bir kaydin OpenObserve'a gonderilmek icin en fazla
+// ne kadar "eski" olabilecegi.
+//
+// OpenObserve'un kendi varsayilani ZO_INGEST_ALLOWED_UPTO=5 saat -- daha
+// eski veriyi HTTP 200 icinde "failed" olarak sessizce reddediyor (canli
+// hatayla dogrulandi: "Too old data, only last 5 hours data can be
+// ingested. Data discarded."). Burada 1 saat DUSUK tutuluyor: kuyruk
+// isleme gecikmesi + makine saati sapmasi sinirin TAM UZERINDE "gonder,
+// reddedilsin, sonra KESIN hata olarak sonsuza dek yeniden dene" dongusune
+// sokmasin.
+//
+// Operator ZO_INGEST_ALLOWED_UPTO'yu degistirirse bu sabit senkron
+// KALMAYABILIR -- o durumda en kotu ihtimalle dosya erken (gereksiz yere)
+// dusurulur ya da OpenObserve'a bosuna gonderilip KESIN hatayla surekli
+// yeniden denenir; ikisi de bu sabitin YANLIS olmasindan once de var olan
+// davranislar, yeni bir veri kaybi TURU yaratmaz.
+const openObserveTazeSinir = 4 * time.Hour
+
+// enYeniKayitZamani, bir batch'teki kayitlarin EN YENI _timestamp'ini
+// (mikrosaniye, bkz. store.go WriteBatch) doner. Hicbir kayitta gecerli
+// bir _timestamp yoksa (beklenmez ama gecmis surum kayitlariyla olabilir)
+// ok=false doner -- cagiran bu durumda yas kontrolunu ATLAYIP normal
+// gonderim yoluna devam etmeli, sessizce dusurmemeli.
+func enYeniKayitZamani(kayitlar []map[string]any) (en time.Time, ok bool) {
+	for _, k := range kayitlar {
+		us := int64(sayi(k["_timestamp"]))
+		if us == 0 {
+			continue
+		}
+		t := time.UnixMicro(us)
+		if !ok || t.After(en) {
+			en, ok = t, true
+		}
+	}
+	return en, ok
+}
+
 // belirsizMi, hatanin "teslim edildi mi" sorusunu belirsiz birakip
 // birakmadigini soyler. true ise (zaman asimi, akis ortasinda kopan
 // baglanti) kayit sunucuya ulasmis olabilir. false ise (baglanti reddi,
@@ -366,20 +403,38 @@ func belirsizMi(err error) bool {
 // geri cekilme ve loglama cagiranin (querylog) isi.
 //
 // Dosyalar en eskiden baslanarak sirayla denenir:
+//
 //   - okuma hatasi -> dosya silinmis olabilir (os.ErrNotExist) ya da gecici
 //     bir erisim sorunu (izin, kilit) olabilir; iki durumda da dosyaya
 //     dokunulmaz, sonraki dosyaya gecilir
+//
 //   - okunan kayit sayisi 0 (dosya tamamen bozuk, tek satiri bile JSON
 //     olarak cozulemedi) -> Ingest HIC cagrilmadan dosya silinir,
 //     dusurulen++ (kayip veriyi "gonderildi" saymamak icin)
+//
 //   - basarili -> dosya silinir, gonderilen++
+//
 //   - KESIN hata (baglanti reddi, kimlik hatasi, 4xx/5xx) -> dosyaya
-//     dokunulmaz (sinirsiz yeniden denenecek) ve tur hemen bitirilir --
-//     servis erisilemezse kalan dosyalari denemenin anlami yok
+//     dokunulmaz (sinirsiz yeniden denenecek), sonraki dosyaya gecilir --
+//     bu dosyanin gonderilememesi digerlerinin de erisilemez oldugu
+//     anlamina gelmez (orn. kimlik hatasi tek bir stream'e ozel olabilir,
+//     ya da servis bu dosyayi isleyip cevap dondururken kesilmis olabilir);
+//     tek bir kalici bozuk dosya yuzunden ayni turdaki saglam dosyalarin
+//     hepsini beklemeye birakmiyoruz
+//
 //   - BELIRSIZ hata (zaman asimi, akis ortasinda kopan baglanti) -> deneme
 //     sayaci artirilarak yeniden yazilir, eskisi silinir; sayac
 //     belirsizUstSinir'e ulasirsa dosya yeniden yazilmadan dusurulur
 //     (dusurulen++)
+//
+//   - TUM KAYITLARI COK ESKI dosya (bkz. openObserveTazeSinir) -> Ingest
+//     HIC cagrilmadan dusurulur (dusurulen++). OpenObserve varsayilan
+//     olarak belirli bir pencereden eski veriyi reddediyor (canli hatayla
+//     dogrulandi: "Too old data, only last 5 hours data can be ingested");
+//     bu tur bir red KESIN sayilir ama zamanla DUZELMEZ -- dosya sinirsiz
+//     yeniden denenirse hicbir zaman basarili olmadan sonsuza dek kuyrukta
+//     kalir. Erken tespit hem bosuna HTTP cagrisini hem bu sonsuz donguyu
+//     onler.
 //
 // s.kuyruk ya da s.o2 nil ise (OpenObserveBagla hic cagrilmamis) sessizce
 // (0, 0, nil) doner -- bu bir hata degil, henuz kurulmamis bir durum.
@@ -421,11 +476,28 @@ func (s *Store) TahliyeTuru() (gonderilen, dusurulen int, err error) {
 			continue
 		}
 
+		if en, ok := enYeniKayitZamani(kayitlar); ok && time.Since(en) > openObserveTazeSinir {
+			// Dosyadaki EN YENI kayit bile OpenObserve'un kabul penceresinden
+			// eski: gonderim denemek bosuna bir HTTP cagrisi ve KESIN hata
+			// dalina (asagida) dusup sinirsiz yeniden denenen ama hicbir
+			// zaman basarili OLAMAYACAK bir dosya yaratir -- veri zamanla
+			// DAHA da eskir, asla tazelenmez. Gercek kayip; yuksek sesle
+			// logluyoruz (bkz. buda() ile ayni gerekce).
+			log.Printf("kuyruk dosyasi COK ESKI (en yeni kaydi %s once), OpenObserve'e gonderilmeden DUSURULDU (veri KAYBOLDU): %s",
+				time.Since(en).Round(time.Minute), d.Yol)
+			_ = b.kuyruk.Sil(d.Yol)
+			dusurulen++
+			continue
+		}
+
 		if ierr := b.o2.Ingest(d.Stream, kayitlar); ierr != nil {
 			if !belirsizMi(ierr) {
-				// KESIN hata: servis erisilemez durumda, kalan dosyalari
-				// denemenin anlami yok. Dosyaya dokunmadan turu bitir.
-				break
+				// KESIN hata: bu dosya icin servis erisilemez ya da istek
+				// gecersiz. Dosyaya dokunulmaz (sinirsiz yeniden denenecek)
+				// ama TUR DEVAM EDER -- ayni sorun diger dosyalar icin de
+				// gecerli olmayabilir, tek bozuk dosya saglam olanlari
+				// bekletmemeli.
+				continue
 			}
 
 			deneme := d.BelirsizDeneme + 1

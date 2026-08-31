@@ -109,8 +109,11 @@ func (s *Store) KategoriYaz(girdiler []KategoriGirdisi, kaynak string) error {
 	simdi := time.Now()
 	var yazilan int
 	for _, g := range girdiler {
-		d := hedefiNormallestir(g.Domain, "domain")
-		if d == "" || g.Kategori == "" {
+		d, err := hedefiNormallestir(g.Domain, "domain")
+		if err != nil || d == "" || g.Kategori == "" {
+			// Gecersiz bir alan adi (bozuk katalog satiri, saf IP,
+			// public suffix...) sessizce ATLANIR: bir kaynagin tek
+			// bozuk satiri tum katalog ice aktarimini durdurmamali.
 			continue
 		}
 		if _, err := ifade.Exec(d, g.Kategori, g.ServisID, kaynak, oncelik, simdi); err != nil {
@@ -164,7 +167,10 @@ func (s *Store) KategoriSil(domain string) error {
 	if s == nil || s.db == nil {
 		return ErrVeritabaniYok
 	}
-	d := hedefiNormallestir(domain, "domain")
+	d, err := hedefiNormallestir(domain, "domain")
+	if err != nil {
+		return err
+	}
 	if d == "" {
 		return errors.New("alan adi bos olamaz")
 	}
@@ -183,6 +189,76 @@ func (s *Store) KategoriSil(domain string) error {
 
 	kategoriSurumu.Add(1)
 	return nil
+}
+
+// KategoriGecersizleriTemizle, kategori_domain tablosunda artik GECERSIZ
+// sayilan satirlari siler. Tek seferlik bir goc: Grup 0/1 duzeltmelerinden
+// (hedefiNormallestir'e IDN/etiket/IP dogrulamasi, kuralindanAlanAdi'na
+// istisna/kozmetik kural filtresi eklenmesi) ONCE yazilmis bozuk AdGuard
+// kurallari ("@@||ornek.com", "ornek.com##.reklam", "~ornek.com", saf IP...)
+// veritabaninda kalici olarak durur -- katalog yeniden indirildiginde
+// UZERINE YAZILMAZ (ON CONFLICT yalnizca hala uretilen alan adlarini
+// gunceller, yetim satirlari SILMEZ).
+//
+// IDEMPOTENT: bir satirin gecerliligi bugunku hedefiNormallestir ile
+// yeniden kontrol edilir; gecerli satirlara (farkli normallestirilmis
+// olsa bile -- ornegin eski bir IDN kaydi) DOKUNULMAZ, yalnizca hata
+// donenler silinir.
+func (s *Store) KategoriGecersizleriTemizle() (int, error) {
+	if s == nil || s.db == nil {
+		return 0, ErrVeritabaniYok
+	}
+
+	satirlar, err := s.db.Query(`SELECT domain FROM kategori_domain`)
+	if err != nil {
+		return 0, fmt.Errorf("kategori domain listesi okunamadi: %w", err)
+	}
+	var gecersizler []string
+	for satirlar.Next() {
+		var d string
+		if err := satirlar.Scan(&d); err != nil {
+			satirlar.Close()
+			return 0, fmt.Errorf("kategori domain cozulemedi: %w", err)
+		}
+		if depoAlanAdiGecersizMi(d) {
+			gecersizler = append(gecersizler, d)
+		}
+	}
+	if err := satirlar.Err(); err != nil {
+		satirlar.Close()
+		return 0, err
+	}
+	satirlar.Close()
+
+	if len(gecersizler) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("temizlik baslatilamadi: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // Commit basariliysa etkisiz
+
+	ifade, err := tx.Prepare(`DELETE FROM kategori_domain WHERE domain = ?`)
+	if err != nil {
+		return 0, fmt.Errorf("silme ifadesi hazirlanamadi: %w", err)
+	}
+	defer ifade.Close()
+
+	var silinen int
+	for _, d := range gecersizler {
+		if _, err := ifade.Exec(d); err != nil {
+			return 0, fmt.Errorf("gecersiz kayit silinemedi (%s): %w", d, err)
+		}
+		silinen++
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("temizlik tamamlanamadi: %w", err)
+	}
+	kategoriSurumu.Add(1)
+	return silinen, nil
 }
 
 // ServisYaz, servis (platform) tanimlarini toplu yazar. Oncelik kurali

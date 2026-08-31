@@ -188,3 +188,115 @@ func TestKatalogIceAktar(t *testing.T) {
 		}
 	}
 }
+
+// AdGuard'in ISTISNA (allowlist, "@@") ve KOZMETIK ("##", "#@#", "#$#",
+// "#?#") kural sozdizimleri DOMAIN BLOK ETMEZ -- istisna "bunu ENGELLEME"
+// demek (tersi), kozmetik ise yalniz sayfa ogesi gizler/gosterir. Ikisi
+// de bugun yanlislikla "alan adi" gibi ayristirilip siniflandirmaya
+// giriyordu.
+func TestKuralindanAlanAdiIstisnaVeKozmetikKurallariAtlar(t *testing.T) {
+	testler := map[string]string{
+		"@@||ornek.com^":           "",
+		"@@||ornek.com^$important": "",
+		"example.com##.reklam":     "",
+		"example.com#@#.reklam":    "",
+		"example.com#$#body{}":     "",
+		"example.com#?#.reklam":    "",
+	}
+	for girdi, beklenen := range testler {
+		if got := kuralindanAlanAdi(girdi); got != beklenen {
+			t.Errorf("kuralindanAlanAdi(%q) = %q, beklenen %q", girdi, got, beklenen)
+		}
+	}
+}
+
+// Uctan uca: bir servisin kurallari hem GERCEK bir engelleme kurali hem
+// istisna/kozmetik "curup" kurallari icerdiginde, yalniz gercek alan adi
+// siniflandirmaya girmeli.
+//
+// Istisna kurali BILEREK yolsuz yazildi ("@@||gercekservis.com^", DEGIL
+// "@@||gercekservis.com/yol^"): yollu hali zaten var olan "/" filtresine
+// takilirdi, bu test ozellikle "@@" onekinin KENDI BASINA yakalandigini
+// kanitlamali. Kozmetik kural da BASKA bir alan adi hedefliyor
+// ("baskadomain.net") ki kirli sonuc GERCEK kuralinkiyle CAKISIP hatayi
+// gizlemesin.
+func TestKatalogIceAktarIstisnaVeKozmetikKurallariAtlar(t *testing.T) {
+	s := newTestStore(t)
+	karisikKatalog := map[string]any{
+		"blocked_services": []map[string]any{
+			{"id": "karisik", "name": "Karisik", "group": "social_network",
+				"rules": []string{
+					"||gercekservis.com^",
+					"@@||gercekservis.com^",
+					"baskadomain.net##.reklam-alani",
+				}},
+		},
+	}
+	sunucu := sahteKatalog(t, karisikKatalog)
+	defer sunucu.Close()
+
+	k := &KatalogKaynagi{Adres: sunucu.URL}
+	servisler, girdiler, err := k.Indir(context.Background())
+	if err != nil {
+		t.Fatalf("Indir: %v", err)
+	}
+	if _, err := s.KatalogIceAktar(servisler, girdiler); err != nil {
+		t.Fatalf("KatalogIceAktar: %v", err)
+	}
+
+	mevcut, _ := s.KategoriGirdileri()
+	if len(mevcut) != 1 || mevcut[0].Domain != "gercekservis.com" {
+		t.Errorf("siniflandirma = %+v, yalniz \"gercekservis.com\" olmaliydi", mevcut)
+	}
+}
+
+// "~" negasyon oneki ve ":port" eki KURALINDANALANADI SEVIYESINDE ayrica
+// islenmiyor -- bunlar zaten Grup 0'in paylasilan dogrulamasindan
+// (hedefiNormallestir, KategoriYaz icinde cagriliyor) geciyor: "~" iceren
+// bir hedef idna tarafindan REDDEDILIYOR (izinsiz karakter), ":port" ise
+// hostCikar tarafindan SESSIZCE ATILIYOR (net/url ana bilgisayar adini
+// porttan ayikliyor). Bu test o paylasilan savunmanin katalog ithalati
+// icin de calistigini KANITLIYOR -- kuralindanAlanAdi'nin KENDISI bu
+// karakterleri ELEMIYOR, bir alt katman eliyor.
+func TestKatalogIceAktarTildeVePortluHedefleriDogruIsler(t *testing.T) {
+	s := newTestStore(t)
+	katalog := map[string]any{
+		"blocked_services": []map[string]any{
+			{"id": "karisik2", "name": "Karisik2", "group": "social_network",
+				"rules": []string{
+					"||servis.com^",
+					"~digerdomain.com",
+					"||portluservis.com:8080^",
+				}},
+		},
+	}
+	sunucu := sahteKatalog(t, katalog)
+	defer sunucu.Close()
+
+	k := &KatalogKaynagi{Adres: sunucu.URL}
+	servisler, girdiler, err := k.Indir(context.Background())
+	if err != nil {
+		t.Fatalf("Indir: %v", err)
+	}
+	if _, err := s.KatalogIceAktar(servisler, girdiler); err != nil {
+		t.Fatalf("KatalogIceAktar: %v", err)
+	}
+
+	mevcut, _ := s.KategoriGirdileri()
+	alanlar := map[string]bool{}
+	for _, g := range mevcut {
+		alanlar[g.Domain] = true
+	}
+	if !alanlar["servis.com"] {
+		t.Error("servis.com siniflandirmaya girmedi")
+	}
+	if !alanlar["portluservis.com"] {
+		t.Errorf("portluservis.com (port temizlenmis hali) siniflandirmaya girmedi: %+v", mevcut)
+	}
+	if alanlar["digerdomain.com"] || alanlar["~digerdomain.com"] {
+		t.Errorf("tilde onekli hedef sizdi: %+v", mevcut)
+	}
+	if len(mevcut) != 2 {
+		t.Errorf("%d girdi var, 2 olmaliydi: %+v", len(mevcut), mevcut)
+	}
+}

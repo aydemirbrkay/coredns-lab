@@ -147,3 +147,17 @@ func kovaSorgusu(f StatsFilter, kova string) string {
 func kovaZamani(etiket string) (time.Time, error) {
 	return time.ParseInLocation("2006-01-02T15:04:05", etiket, time.UTC)
 }
+
+// patlamaYaricapiSorgusu, "bu kural neleri kapatacak" onizlemesi
+// (OlasiEslesmeler) icin ADAY qname'leri (adet ile) getirir.
+//
+// Aday havuzu BILEREK GENIS tutulur: SQL tarafinda yalniz KABA bir LIKE
+// filtresi var (hedef metni GECEN qname'ler). KESIN daraltma -- ozellikle
+// "benzeri" modu icin PSL kimlik etiketi sinirlamasi -- SQL'in ifade
+// edemeyecegi bir mantik oldugu icin Go tarafinda, OlasiEslesmeler
+// icinde yapilir.
+func patlamaYaricapiSorgusu(hedef string, gizli []string) string {
+	q := `SELECT qname, count(*) AS adet FROM "dns_queries"`
+	q = whereEkle(q, kosullar("", "", hedef, nil, gizli, nil))
+	return q + " GROUP BY qname ORDER BY adet DESC"
+}

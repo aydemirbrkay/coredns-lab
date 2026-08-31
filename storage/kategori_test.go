@@ -2,6 +2,7 @@ package storage
 
 import (
 	"testing"
+	"time"
 )
 
 func TestKategoriEkleVeAra(t *testing.T) {
@@ -195,5 +196,109 @@ func TestKategoriYazBosBatchGuvenli(t *testing.T) {
 	s := newTestStore(t)
 	if err := s.KategoriYaz(nil, KaynakKatalog); err != nil {
 		t.Errorf("bos batch hata verdi: %v", err)
+	}
+}
+
+// KategoriYaz, hedefin TAMAMI bir public suffix ("edu.tr" gibi) olsa
+// bile kabul etmeli: bu, TUM bir ust duzey uzantiyi bir kategoriye
+// TOPLU olarak etiketlemek icin mesru bir kullanim (bkz. kategoriler.json
+// "edu_tr" servisi). Fiilen ENGELLEME ancak kullanici ayrica
+// hedef_tipi="kategori" bir politika kurali eklerse gerceklesir --
+// siniflandirma tek basina davranisi degistirmez.
+//
+// KuralEkle (politika kurali) AYNI degeri REDDETMELI: orada dogrudan bir
+// aksiyon (block/deny) bagli ve tum uzantiyi aninda kapatirdi.
+func TestKategoriYazPublicSuffixDegeriKabulEderKuralEkleReddeder(t *testing.T) {
+	s := newTestStore(t)
+
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "edu.tr", Kategori: "egitim"},
+	}, KaynakGomulu); err != nil {
+		t.Fatalf("KategoriYaz: %v", err)
+	}
+	girdiler, _ := s.KategoriGirdileri()
+	if len(girdiler) != 1 || girdiler[0].Domain != "edu.tr" {
+		t.Errorf("siniflandirma reddedildi/degisti: %+v", girdiler)
+	}
+
+	if _, err := s.KuralEkle(Kural{Hedef: "edu.tr", Aksiyon: "block"}); err == nil {
+		t.Error("politika kurali 'edu.tr' kabul edildi, reddedilmeliydi")
+	}
+}
+
+// KategoriGecersizleriTemizle: Grup 0/1 duzeltmelerinden ONCE yazilmis
+// bozuk siniflandirma satirlarini (eski AdGuard ayristirici hatasinin
+// urettigi "@@ornek.com" gibi cop kayitlar) veritabanindan siler.
+// Dogrudan SQL ile yazildi -- KategoriYaz zaten bu girdileri REDDEDIYOR,
+// eski/bozuk veriyi simule etmenin tek yolu dogrudan INSERT.
+func TestKategoriGecersizleriTemizleBozukKayitlariSiler(t *testing.T) {
+	s := newTestStore(t)
+
+	simdi := time.Now()
+	bozukVeGecerli := []struct {
+		domain string
+		bozuk  bool
+	}{
+		// "@@||ornek.com" -- eski (Grup 1'den ONCEKI) kuralindanAlanAdi'nin
+		// "@@||ornek.com^" girdisinden GERCEKTEN uretecegi deger: "||"
+		// oneki "@@" ile basladigi icin TrimPrefix'e YAKALANMAZ, sadece
+		// sondaki "^" atilir.
+		{"@@||ornek.com", true},
+		{"ornek.com##.reklam", true},
+		{"~digerdomain.com", true},
+		{"1.2.3.4", true},
+		{"gecerli.com", false},
+		{"cdninstagram.com", false},
+	}
+	for _, g := range bozukVeGecerli {
+		if _, err := s.db.Exec(
+			`INSERT INTO kategori_domain (domain, kategori, servis_id, kaynak, oncelik, eklendi)
+			 VALUES (?, 'sosyal_medya', '', ?, 1, ?)`,
+			g.domain, KaynakKatalog, simdi); err != nil {
+			t.Fatalf("dogrudan ekleme (%s): %v", g.domain, err)
+		}
+	}
+
+	silinen, err := s.KategoriGecersizleriTemizle()
+	if err != nil {
+		t.Fatalf("KategoriGecersizleriTemizle: %v", err)
+	}
+	if silinen != 4 {
+		t.Errorf("silinen = %d, 4 olmaliydi", silinen)
+	}
+
+	kalan, _ := s.KategoriGirdileri()
+	if len(kalan) != 2 {
+		t.Fatalf("%d girdi kaldi, 2 olmaliydi: %+v", len(kalan), kalan)
+	}
+	kalanlar := map[string]bool{}
+	for _, g := range kalan {
+		kalanlar[g.Domain] = true
+	}
+	if !kalanlar["gecerli.com"] || !kalanlar["cdninstagram.com"] {
+		t.Errorf("gecerli kayitlar da silinmis: %+v", kalan)
+	}
+}
+
+// Idempotent: ikinci cagrida (temizlenecek bir sey kalmayinca) 0 donmeli
+// ve gecerli veriye dokunulmamali.
+func TestKategoriGecersizleriTemizleIkinciCagridaSifirDoner(t *testing.T) {
+	s := newTestStore(t)
+	_ = s.KategoriYaz([]KategoriGirdisi{{Domain: "gecerli.com", Kategori: "oyun"}}, KaynakGomulu)
+
+	if _, err := s.KategoriGecersizleriTemizle(); err != nil {
+		t.Fatalf("ilk cagri: %v", err)
+	}
+	ikinci, err := s.KategoriGecersizleriTemizle()
+	if err != nil {
+		t.Fatalf("ikinci cagri: %v", err)
+	}
+	if ikinci != 0 {
+		t.Errorf("ikinci cagri %d sildi, 0 olmaliydi", ikinci)
+	}
+
+	kalan, _ := s.KategoriGirdileri()
+	if len(kalan) != 1 || kalan[0].Domain != "gecerli.com" {
+		t.Errorf("gecerli veri bozuldu: %+v", kalan)
 	}
 }

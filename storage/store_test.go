@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,110 @@ func TestOpenCreatesSchemaAndEnablesWAL(t *testing.T) {
 	}
 	if n != 0 {
 		t.Error("dns_queries tablosu SQLite'ta hala var; OpenObserve'e tasinmis olmali")
+	}
+}
+
+// eslemeKisitiniGenislet ESKI (dar) kisitla kurulmus bir veritabanini
+// GENISLETMELI: "benzeri" degeri artik kabul edilmeli, mevcut satirlar
+// (id DAHIL) korunmali, benzersizlik indeksi calismaya devam etmeli.
+// Elle kurulan tablo, bu goc yazilmadan onceki GERCEK bir veritabaninin
+// (yalniz 'tam'/'alt_alan_adlari' kabul eden) birebir kopyasi.
+func TestOpenEslemeKisitiniEskiVeritabanindaGenisletir(t *testing.T) {
+	yol := filepath.Join(t.TempDir(), "eski.db")
+
+	ham, err := sql.Open("sqlite", yol)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := ham.Exec(`
+		CREATE TABLE politika_kurallari (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			hedef_tipi  TEXT NOT NULL DEFAULT 'domain'
+			            CHECK(hedef_tipi IN ('domain','kategori','servis')),
+			hedef       TEXT NOT NULL,
+			aksiyon     TEXT NOT NULL
+			            CHECK(aksiyon IN ('allow','watch','block','deny')),
+			kapsam_tipi TEXT NOT NULL DEFAULT 'global'
+			            CHECK(kapsam_tipi IN ('global','cihaz','grup')),
+			kapsam      TEXT NOT NULL DEFAULT '',
+			oncelik     INTEGER NOT NULL DEFAULT 0,
+			olusturuldu DATETIME NOT NULL,
+			olusturan   TEXT NOT NULL DEFAULT '',
+			esleme      TEXT NOT NULL DEFAULT 'alt_alan_adlari'
+			            CHECK(esleme IN ('tam','alt_alan_adlari'))
+		)`); err != nil {
+		t.Fatalf("eski tablo olusturulamadi: %v", err)
+	}
+	if _, err := ham.Exec(`CREATE UNIQUE INDEX idx_kural_hedef
+		ON politika_kurallari(hedef_tipi, hedef, kapsam_tipi, kapsam)`); err != nil {
+		t.Fatalf("eski indeks olusturulamadi: %v", err)
+	}
+	if _, err := ham.Exec(`
+		INSERT INTO politika_kurallari (id, hedef, aksiyon, olusturuldu, olusturan)
+		VALUES (42, 'eski-kural.com', 'block', '2026-01-01 00:00:00.000', 'gecmis-yonetici')`); err != nil {
+		t.Fatalf("eski satir eklenemedi: %v", err)
+	}
+	if err := ham.Close(); err != nil {
+		t.Fatalf("ham baglanti kapatilamadi: %v", err)
+	}
+
+	// Paketin KENDI Open()'i ile ac -- goc otomatik calismali.
+	s, err := Open(yol)
+	if err != nil {
+		t.Fatalf("Open (goc): %v", err)
+	}
+	defer s.Close()
+
+	kurallar, err := s.Kurallar()
+	if err != nil {
+		t.Fatalf("Kurallar: %v", err)
+	}
+	if len(kurallar) != 1 || kurallar[0].ID != 42 || kurallar[0].Hedef != "eski-kural.com" ||
+		kurallar[0].Olusturan != "gecmis-yonetici" {
+		t.Errorf("eski veri korunmadi (id/hedef/olusturan): %+v", kurallar)
+	}
+
+	if _, err := s.KuralEkle(Kural{Hedef: "yenimarka", Esleme: "benzeri", Aksiyon: "block"}); err != nil {
+		t.Errorf("goc sonrasi 'benzeri' hala reddediliyor: %v", err)
+	}
+
+	// Benzersizlik indeksi hala calisiyor mu: ayni hedefe ikinci kural
+	// USTUNE YAZMALI, yeni satir eklememeli.
+	if _, err := s.KuralEkle(Kural{Hedef: "eski-kural.com", Aksiyon: "watch"}); err != nil {
+		t.Fatalf("ayni hedefe ikinci kural: %v", err)
+	}
+	kurallar2, _ := s.Kurallar()
+	if len(kurallar2) != 2 {
+		t.Errorf("%d kural var, 2 olmaliydi (indeks calismali): %+v", len(kurallar2), kurallar2)
+	}
+}
+
+// Goc IDEMPOTENT olmali: zaten genis kisitla kurulmus (Open() bir kez
+// calismis) bir veritabanini IKINCI kez acmak hataya ya da veri
+// kaybina yol acmamali.
+func TestOpenEslemeKisitiniGenisletmeIkinciCagridaGuvenli(t *testing.T) {
+	yol := filepath.Join(t.TempDir(), "iki-kez.db")
+
+	s1, err := Open(yol)
+	if err != nil {
+		t.Fatalf("ilk Open: %v", err)
+	}
+	if _, err := s1.KuralEkle(Kural{Hedef: "marka", Esleme: "benzeri", Aksiyon: "block"}); err != nil {
+		t.Fatalf("KuralEkle: %v", err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("s1.Close: %v", err)
+	}
+
+	s2, err := Open(yol)
+	if err != nil {
+		t.Fatalf("ikinci Open (goc idempotent olmali): %v", err)
+	}
+	defer s2.Close()
+
+	kurallar, _ := s2.Kurallar()
+	if len(kurallar) != 1 || kurallar[0].Hedef != "marka" {
+		t.Errorf("ikinci acilista veri bozuldu: %+v", kurallar)
 	}
 }
 
