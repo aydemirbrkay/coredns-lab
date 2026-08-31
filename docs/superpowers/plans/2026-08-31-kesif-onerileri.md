@@ -160,8 +160,20 @@ git commit -m "storage: kesif_onerileri ve kesif_durum semasini ekle"
 
 **Interfaces:**
 - Consumes: `Store.KategoriYaz([]KategoriGirdisi, kaynak string) error`
-  (mevcut, `storage/kategori.go`), `internal/state.KurallariYenile()`
-  (mevcut).
+  (mevcut, `storage/kategori.go`).
+- **MİMARİ DÜZELTME (Task 2'nin ilk uygulama denemesinde bulundu):**
+  `internal/state` paketi zaten `storage`'ı import ediyor (`state.go`,
+  `bus.go`) — `storage`'ın `internal/state`'i geri import etmesi bir
+  DERLEME DÖNGÜSÜ (`import cycle`) olurdu, Go bunu asla kabul etmez. Var
+  olan HER `state.KurallariYenile()` çağrısı zaten `controlpanel/*.go`
+  içinde (`atama.go`, `cihazgrup.go`, `kategori.go`, `kural.go`,
+  `preset.go`) — hiçbiri `storage` içinde değil. Bu, projenin zaten var
+  olan mimari kuralı: `storage` katmanı saf veri işlemi yapar, reload
+  tetiklemesi HTTP handler katmanının (`controlpanel`) işi. Bu yüzden
+  `KesifOnayla`/`KesifTopluOnayla` `state.KurallariYenile()` ÇAĞIRMAZ —
+  bunu çağırmak Task 6'nın (`controlpanel/kesif.go`) sorumluluğu, tıpkı
+  `storage.KategoriYaz`'ın da bunu çağırmaması ve çağıranının
+  (`controlpanel/kategori.go`) çağırması gibi.
 - Produces:
   - `type KesifOnerisi struct { ID int64; Domain, ServisID, Kategori,
     Yontem string; PaylasimliCDN bool; Gorulme int; IlkGorulen,
@@ -273,27 +285,37 @@ func TestKesifReddetBirDahaOnerilmez(t *testing.T) {
 	}
 }
 
-func TestKesifTopluOnaylaTekTraiReloadTetikler(t *testing.T) {
+func TestKesifTopluOnaylaBirdenFazlaOneriyiTekSeferdeYazar(t *testing.T) {
 	s := newTestStore(t)
 	id1 := kesifAdaySatiriEkle(t, s, "igcdn2.net", "instagram", "sosyal_medya")
 	id2 := kesifAdaySatiriEkle(t, s, "edge-x9.io", "facebook", "sosyal_medya")
 
-	sayac := 0
-	kaldir := state.KuralYenileyiciAyarla(func() { sayac++ })
-	defer kaldir()
-
 	if err := s.KesifTopluOnayla([]int64{id1, id2}, "berkay", "fqdn"); err != nil {
 		t.Fatalf("KesifTopluOnayla: %v", err)
 	}
-	if sayac != 1 {
-		t.Errorf("KurallariYenile %d kez cagirildi, 1 bekleniyordu", sayac)
+
+	girdiler, _ := s.KategoriGirdileri()
+	bulunan := map[string]bool{}
+	for _, g := range girdiler {
+		bulunan[g.Domain] = true
+	}
+	if !bulunan["igcdn2.net"] || !bulunan["edge-x9.io"] {
+		t.Fatalf("her iki domain de kategori_domain'e yazilmis olmali: %+v", girdiler)
+	}
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 0 {
+		t.Fatalf("onaylanan oneriler hala bekliyor listesinde: %+v", oneriler)
 	}
 }
 ```
 
-`storage/kesif_test.go`'nun import bloğuna `"time"` ve
-`"github.com/aydemirbrkay/coredns-lab/internal/state"` ekle (dosyanın
-en üstüne).
+`storage/kesif_test.go`'nun import bloğuna `"time"` ekle (dosyanın en
+üstüne) — `internal/state` BU DOSYADA KULLANILMIYOR (yukarıdaki mimari
+düzeltmeye bkz.), import etme.
+
+**Not (reload testi Task 6'da):** "N onayda `state.KurallariYenile()`
+TEK sefer çağrılır" testi bu dosyada YOK — çağrı `controlpanel` katmanında
+yaşadığı için o test Task 6'nın `controlpanel/kesif_test.go`'sunda.
 
 - [ ] **Step 2: Testleri çalıştırıp başarısız olduklarını doğrula**
 
@@ -316,8 +338,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/aydemirbrkay/coredns-lab/internal/state"
 )
 
 // KesifOnerisi, bekleyen/islenmis bir kesif adayi.
@@ -388,25 +408,33 @@ func kesifOneriGetir(tx *sql.Tx, id int64) (KesifOnerisi, error) {
 }
 
 // KesifOnayla, TEK bir oneriyi onaylar: kategori_domain'e KaynakElle
-// olarak yazar, oneriyi "onaylandi" isaretler, trie'yi yeniden kurdurur.
+// olarak yazar, oneriyi "onaylandi" isaretler.
+//
+// TRIE'YI YENIDEN KURDURMAZ: bu fonksiyon saf bir veri islemi katmani
+// (storage), reload tetiklemesi CAGIRANIN (controlpanel/kesif.go, Task 6)
+// sorumlulugunda -- internal/state zaten storage'i import ettigi icin
+// storage'in internal/state'i geri import etmesi bir derleme dongusu
+// olurdu. storage.KategoriYaz de ayni sebeple state.KurallariYenile()
+// cagirmiyor, caniranlari (controlpanel/kategori.go) cagiriyor -- ayni
+// desen.
 //
 // kapsamModu su an SADECE "fqdn" destekliyor -- "ust_alan_adi" (apex
 // genisletme, paylasimli CDN korumasiyla birlikte) ayri bir gelecek
 // adimda eklenecek (spec bolum 4.6, "kapsam DISI" degil ama bu ilk
 // surumde YOK).
 func (s *Store) KesifOnayla(id int64, kullanici, kapsamModu string) error {
-	return s.kesifTopluOnaylaIc([]int64{id}, kullanici, kapsamModu, true)
+	return s.kesifTopluOnaylaIc([]int64{id}, kullanici, kapsamModu)
 }
 
-// KesifTopluOnayla, BIRDEN FAZLA oneriyi TEK bir state.KurallariYenile()
-// cagrisiyla onaylar -- panelde bir admin N oneriyi art arda
-// onayladiginda trie'nin N kez sifirdan kurulmasini onlemek icin (bkz.
-// spec bolum 4.6/7).
+// KesifTopluOnayla, BIRDEN FAZLA oneriyi TEK bir KategoriYaz cagrisiyla
+// onaylar -- panelde bir admin N oneriyi art arda onayladiginda N ayri
+// yazma islemi yerine tek toplu yazim yapmak icin (bkz. spec bolum 4.6/7).
+// Trie reload'u yine CAGIRANIN sorumlulugunda (bkz. KesifOnayla yorumu).
 func (s *Store) KesifTopluOnayla(idler []int64, kullanici, kapsamModu string) error {
-	return s.kesifTopluOnaylaIc(idler, kullanici, kapsamModu, true)
+	return s.kesifTopluOnaylaIc(idler, kullanici, kapsamModu)
 }
 
-func (s *Store) kesifTopluOnaylaIc(idler []int64, kullanici, kapsamModu string, yenile bool) error {
+func (s *Store) kesifTopluOnaylaIc(idler []int64, kullanici, kapsamModu string) error {
 	if s == nil || s.db == nil {
 		return ErrVeritabaniYok
 	}
@@ -444,9 +472,6 @@ func (s *Store) kesifTopluOnaylaIc(idler []int64, kullanici, kapsamModu string, 
 		if err := s.KategoriYaz(girdiler, KaynakElle); err != nil {
 			return fmt.Errorf("kategori_domain yazilamadi: %w", err)
 		}
-	}
-	if yenile {
-		state.KurallariYenile()
 	}
 	return nil
 }
@@ -1351,7 +1376,8 @@ git commit -m "storage: paylasimli CDN isaretleme ve eski oneri temizligi ekle"
 - Modify: `controlpanel/setup.go`
 
 **Interfaces:**
-- Consumes: Task 2-5'teki tüm `Store.Kesif*` metotları.
+- Consumes: Task 2-5'teki tüm `Store.Kesif*` metotları,
+  `internal/state.KurallariYenile()` (mevcut).
 - Produces:
   - `GET /api/kesif/oneriler`
   - `POST /api/kesif/tara` (Geçiş A'yı tetikler)
@@ -1362,6 +1388,15 @@ git commit -m "storage: paylasimli CDN isaretleme ve eski oneri temizligi ekle"
 Mevcut `controlpanel/preset.go`/`atama.go` desenini (auth,
 `readyStore()`, `denetle()`, `writeErr`/`writeJSON`) BİREBİR takip
 ediyor.
+
+**ÖNEMLİ (Task 2'nin ilk uygulama denemesinde bulunan mimari düzeltme
+buraya taşındı):** `storage.KesifOnayla`/`KesifTopluOnayla`
+`state.KurallariYenile()` ÇAĞIRMAZ (storage, internal/state'i import
+edemez — döngüsel bağımlılık olurdu). Bu çağrıyı yapmak BU task'ın işi —
+`handleKesifOnayla` VE `handleKesifTopluOnayla`, `store.Kesif*` çağrısı
+BAŞARILI döndükten SONRA `state.KurallariYenile()` çağırmalı, tıpkı
+`controlpanel/preset.go`/`atama.go`/`kategori.go`'nun zaten yaptığı gibi.
+"N onayda tek reload" garantisinin gerçek testi de burada.
 
 - [ ] **Step 1: `controlpanel/kesif.go`'yu yaz**
 
@@ -1379,6 +1414,7 @@ import (
 	"strconv"
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
+	"github.com/aydemirbrkay/coredns-lab/internal/state"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
@@ -1453,6 +1489,7 @@ func handleKesifOnayla(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	state.KurallariYenile()
 	denetle(u.Ad, "kesif_onayla", strconv.FormatInt(id, 10), istemciIP(r))
 
 	writeJSON(w, map[string]any{"ok": true})
@@ -1489,6 +1526,7 @@ func handleKesifTopluOnayla(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	state.KurallariYenile()
 	denetle(u.Ad, "kesif_toplu_onayla", fmt.Sprintf("%d oneri", len(govde.Idler)), istemciIP(r))
 
 	writeJSON(w, map[string]any{"ok": true})
@@ -1572,9 +1610,17 @@ func TestHandleKesifOnerileriBosListeDoner(t *testing.T) {
 
 (Bu adım, uygulayanın önce `controlpanel/preset_test.go`'yu tam olarak
 okuyup oradaki gerçek yardımcı fonksiyon adlarıyla — placeholder değil —
-en az şu üç testi yazmasını gerektirir: boş liste dönüşü, tarama sonrası
+en az şu dört testi yazmasını gerektirir: boş liste dönüşü, tarama sonrası
 oneri listelenmesi bir sahte OpenObserve ile, onayla/reddet'in doğru
-HTTP kodu döndüğü, yönetici olmayan bir kullanıcının 403 aldığı.)
+HTTP kodu döndüğü, yönetici olmayan bir kullanıcının 403 aldığı.
+
+**Beşinci test — ZORUNLU, bu görevin en önemli testi:** `POST
+/api/kesif/toplu-onayla`'ya 2+ id gönderildiğinde
+`internal/state.KuralYenileyiciAyarla(func() { sayac++ })` ile kaydedilen
+sayacın TAM OLARAK 1 kez arttığını doğrula (`defer kaldir()` ile temizle).
+Bu, Task 2'nin mimari düzeltmesiyle (storage state'i import edemiyor)
+sorumluluğun bu handler'a taşındığı garantinin GERÇEK testi — bu test
+olmadan "N onayda tek reload" iddiası doğrulanmamış kalır.)
 
 - [ ] **Step 4: Derle ve mevcut testleri çalıştır**
 
