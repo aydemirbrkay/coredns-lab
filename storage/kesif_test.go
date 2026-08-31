@@ -249,3 +249,124 @@ func TestKesifSemaYuklenir(t *testing.T) {
 		t.Fatalf("kesif_durum'a yazilamadi: %v", err)
 	}
 }
+
+func TestKesifZamanselKorelasyonEsikGecenAdayiOnerir(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	// Checkpoint'i ONCEDEN 3 saat geriye ayarla -- "ilk calistirma, son 1
+	// dakika" ozel durumuna DUSMEMESI icin (bkz. Task 3'teki ayni gerekce).
+	if err := s.kesifCheckpointYaz("son_tarama_b", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "facebook.com", Kategori: "sosyal_medya", ServisID: "facebook"},
+	}, KaynakKatalog); err != nil {
+		t.Fatalf("on kosul: %v", err)
+	}
+
+	// AYNI cihazdan, 6 FARKLI "oturumda" (birbirinden en az 60sn uzak),
+	// facebook.com ile birlikte "edge-x9.io" da soruluyor.
+	var events []Event
+	taban := time.Now().Add(-2 * time.Hour)
+	for oturum := 0; oturum < 6; oturum++ {
+		an := taban.Add(time.Duration(oturum) * 5 * time.Minute)
+		events = append(events,
+			Event{TS: an, ClientIP: "10.0.0.5", QName: "facebook.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+			Event{TS: an.Add(2 * time.Second), ClientIP: "10.0.0.5", QName: "edge-x9.io", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+		)
+	}
+	if _, err := s.WriteBatch(events); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	yeni, err := s.KesifTaraZamanselKorelasyon()
+	if err != nil {
+		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
+	}
+	if yeni != 1 {
+		t.Fatalf("yeni aday = %d, 1 bekleniyordu", yeni)
+	}
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 1 || oneriler[0].Domain != "edge-x9.io" || oneriler[0].Yontem != "zamansal_korelasyon" {
+		t.Fatalf("oneriler = %+v", oneriler)
+	}
+}
+
+func TestKesifZamanselKorelasyonEsikAltiAdayiOnermez(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_b", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "facebook.com", Kategori: "sosyal_medya", ServisID: "facebook"},
+	}, KaynakKatalog); err != nil {
+		t.Fatalf("on kosul: %v", err)
+	}
+
+	// SADECE 2 farkli oturum -- K=5 esigini GECMIYOR.
+	var events []Event
+	taban := time.Now().Add(-2 * time.Hour)
+	for oturum := 0; oturum < 2; oturum++ {
+		an := taban.Add(time.Duration(oturum) * 5 * time.Minute)
+		events = append(events,
+			Event{TS: an, ClientIP: "10.0.0.5", QName: "facebook.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+			Event{TS: an.Add(2 * time.Second), ClientIP: "10.0.0.5", QName: "az-goruleyen.io", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+		)
+	}
+	if _, err := s.WriteBatch(events); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	yeni, err := s.KesifTaraZamanselKorelasyon()
+	if err != nil {
+		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
+	}
+	if yeni != 0 {
+		t.Fatalf("yeni aday = %d, 0 bekleniyordu (esik gecilmedi)", yeni)
+	}
+}
+
+func TestKesifZamanselKorelasyonArkaPlanGurultusunuEler(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_b", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "facebook.com", Kategori: "sosyal_medya", ServisID: "facebook"},
+		{Domain: "netflix.com", Kategori: "video_yayin", ServisID: "netflix"},
+	}, KaynakKatalog); err != nil {
+		t.Fatalf("on kosul: %v", err)
+	}
+
+	// "telemetri.example.com", HEM facebook HEM netflix oturumlarinda
+	// ESIT sikilikta goruluyor -- S'ye ozgu degil, genel arka plan
+	// gurultusu. Ozgullux suzgeci bunu ELEMELI.
+	var events []Event
+	taban := time.Now().Add(-2 * time.Hour)
+	for oturum := 0; oturum < 6; oturum++ {
+		an := taban.Add(time.Duration(oturum) * 5 * time.Minute)
+		events = append(events,
+			Event{TS: an, ClientIP: "10.0.0.5", QName: "facebook.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+			Event{TS: an.Add(1 * time.Second), ClientIP: "10.0.0.5", QName: "telemetri.example.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+		)
+	}
+	for oturum := 0; oturum < 6; oturum++ {
+		an := taban.Add(time.Duration(oturum)*5*time.Minute + 90*time.Second)
+		events = append(events,
+			Event{TS: an, ClientIP: "10.0.0.5", QName: "netflix.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+			Event{TS: an.Add(1 * time.Second), ClientIP: "10.0.0.5", QName: "telemetri.example.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+		)
+	}
+	if _, err := s.WriteBatch(events); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	if _, err := s.KesifTaraZamanselKorelasyon(); err != nil {
+		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
+	}
+	oneriler, _ := s.KesifOnerileri()
+	for _, o := range oneriler {
+		if o.Domain == "telemetri.example.com" {
+			t.Errorf("telemetri.example.com onerildi, arka plan gurultusu olarak elenmeliydi: %+v", o)
+		}
+	}
+}

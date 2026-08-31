@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -445,4 +446,228 @@ func (s *Store) kesifAdayUpsert(domain, servisID, kategori, yontem string, gorul
 		return false, fmt.Errorf("kesif adayi eklenemedi: %w", err)
 	}
 	return true, nil
+}
+
+const (
+	// kesifPencere, bir servis domaininin gorulme aninin +-'i icindeki
+	// hangi diger sorgularin "ayni oturumda" sayilacagini belirler.
+	kesifPencere = 3 * time.Second
+
+	// kesifOturumBosluk, iki servis-anchor arasinin FARKLI bir oturum
+	// sayilmasi icin gereken asgari bosluk -- ayni uygulama oturumu
+	// icinde ayni servis domaini saniyeler icinde defalarca sorulabilir,
+	// bunlarin hepsini AYRI oturum saymak K esigini yapaylikla sisirirdi.
+	kesifOturumBosluk = 60 * time.Second
+
+	// kesifMinOturum, bir adayin onerilebilmesi icin gereken asgari
+	// farkli oturum sayisi (bkz. spec 4.3, K).
+	kesifMinOturum = 5
+
+	// kesifOzgulOraniEsigi, bir adayin "S'ye ozgu" sayilmasi icin S ile
+	// birlikte gorulme sayisinin TOPLAM (S'li + S'siz) gorulme sayisina
+	// orani en az bu olmali. Altinda kalirsa (S olsun olmasin HER YERDE
+	// esit sikilikta goruluyor) genel arka plan gurultusu sayilir ve
+	// elenir (bkz. spec 4.3 adim 5).
+	kesifOzgulOraniEsigi = 0.5
+)
+
+type kesifHamOlay struct {
+	ts       time.Time
+	clientIP string
+	qname    string
+}
+
+func kesifHamOlaySorgusu(gizli []string) string {
+	q := `SELECT _timestamp, client_ip, qname FROM "dns_queries"`
+	q = whereEkle(q, kosullar("", "", "", nil, gizli, nil))
+	return q + " ORDER BY client_ip, _timestamp"
+}
+
+// kesifAdayIstatistik, tek bir (domain, servis_id) cifti icin biriken
+// oturum/gorulme sayaclari.
+type kesifAdayIstatistik struct {
+	servisID        string
+	kategori        string
+	sonOturumAnkoru time.Time // son sayilan oturumun servis-anchor zamani
+	oturumSayisi    int
+	sVarkenGorulme  int // S'nin +-pencere araliginda gorulme sayisi
+	toplamGorulme   int // bu domainin HAM VERIDE, S olsun olmasin, TOPLAM gorulme sayisi
+}
+
+// KesifTaraZamanselKorelasyon (Gecis B): checkpoint'ten simdiye kadarki
+// HAM olaylari (distinct degil, her sorgu) client_ip+zaman sirasiyla
+// ceker, her cihazin KENDI zaman cizelgesinde bilinen servis
+// domainlerinin +-kesifPencere araligindaki siniflandirilmamis
+// domainleri aday isaretler, K farkli oturum + ozgullux esigini gecen
+// adaylari onerir. SADECE gece calistirilmasi tasarlanan agir bir
+// islem (bkz. spec 4.3) -- HAM olay hacmiyle olcekleniyor.
+func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
+	if s == nil || s.db == nil {
+		return 0, ErrVeritabaniYok
+	}
+	b := s.bag()
+	if b.o2 == nil {
+		return 0, ErrObserveYok
+	}
+
+	bilinenServis := map[string]string{} // domain -> servis_id
+	kategoriBySID := map[string]string{}
+	girdiler, err := s.KategoriGirdileri()
+	if err != nil {
+		return 0, fmt.Errorf("kategori girdileri okunamadi: %w", err)
+	}
+	for _, g := range girdiler {
+		if g.ServisID != "" {
+			bilinenServis[g.Domain] = g.ServisID
+		}
+	}
+	servisler, err := s.Servisler()
+	if err != nil {
+		return 0, fmt.Errorf("servisler okunamadi: %w", err)
+	}
+	for _, sv := range servisler {
+		kategoriBySID[sv.ID] = sv.Kategori
+	}
+
+	gizli, err := s.GizlenenCihazlar()
+	if err != nil {
+		return 0, fmt.Errorf("gizleme listesi okunamadi: %w", err)
+	}
+
+	baslangic, err := s.kesifCheckpointOku("son_tarama_b")
+	if err != nil {
+		return 0, err
+	}
+	simdi := time.Now()
+	if baslangic.IsZero() {
+		baslangic = simdi.Add(-time.Minute)
+	}
+
+	sonuc, err := b.o2.Ara(kesifHamOlaySorgusu(gizli), baslangic, simdi, kesifAdayUstSinir, 0)
+	if err != nil {
+		return 0, fmt.Errorf("kesif ham olay sorgusu: %w", err)
+	}
+
+	var olaylar []kesifHamOlay
+	for _, h := range sonuc.Hits {
+		qname := strings.TrimSuffix(strings.ToLower(metin(h["qname"])), ".")
+		if qname == "" {
+			continue
+		}
+		olaylar = append(olaylar, kesifHamOlay{
+			ts:       zamanDamgasiCoz(h["_timestamp"]),
+			clientIP: metin(h["client_ip"]),
+			qname:    qname,
+		})
+	}
+	sort.Slice(olaylar, func(i, j int) bool {
+		if olaylar[i].clientIP != olaylar[j].clientIP {
+			return olaylar[i].clientIP < olaylar[j].clientIP
+		}
+		return olaylar[i].ts.Before(olaylar[j].ts)
+	})
+
+	// istatistikler[domain][servisID] -- ayni domain birden fazla
+	// servisle korelasyona girebilir (bkz. spec 4.1, UNIQUE(domain,servis_id)).
+	istatistikler := map[string]map[string]*kesifAdayIstatistik{}
+	adayEkle := func(domain, servisID, kategori string, an time.Time) {
+		if istatistikler[domain] == nil {
+			istatistikler[domain] = map[string]*kesifAdayIstatistik{}
+		}
+		ist := istatistikler[domain][servisID]
+		if ist == nil {
+			ist = &kesifAdayIstatistik{servisID: servisID, kategori: kategori}
+			istatistikler[domain][servisID] = ist
+		}
+		ist.sVarkenGorulme++
+		if ist.sonOturumAnkoru.IsZero() || an.Sub(ist.sonOturumAnkoru) > kesifOturumBosluk {
+			ist.oturumSayisi++
+			ist.sonOturumAnkoru = an
+		}
+	}
+	toplamGorulme := map[string]int{} // domain -> HER baglamda toplam gorulme
+
+	// client_ip bazli pencereleme: ayni cihazin kendi zaman cizelgesi
+	// ICINDE ilerliyoruz, farkli cihazlar ASLA karismiyor (bkz. spec 4.3
+	// adim 2 -- bu, korelasyonun anlamli olmasi icin ZORUNLU).
+	baslar := 0
+	for i := 1; i <= len(olaylar); i++ {
+		if i < len(olaylar) && olaylar[i].clientIP == olaylar[baslar].clientIP {
+			continue
+		}
+		grup := olaylar[baslar:i]
+		for _, o := range grup {
+			toplamGorulme[o.qname]++
+		}
+		for j, anchor := range grup {
+			servisID, biliniyor := bilinenServis[anchor.qname]
+			if !biliniyor {
+				continue
+			}
+			for k := j - 1; k >= 0 && anchor.ts.Sub(grup[k].ts) <= kesifPencere; k-- {
+				aday := grup[k]
+				if _, biliniyorMu := bilinenServis[aday.qname]; biliniyorMu {
+					continue
+				}
+				adayEkle(aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
+			}
+			for k := j + 1; k < len(grup) && grup[k].ts.Sub(anchor.ts) <= kesifPencere; k++ {
+				aday := grup[k]
+				if _, biliniyorMu := bilinenServis[aday.qname]; biliniyorMu {
+					continue
+				}
+				adayEkle(aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
+			}
+		}
+		baslar = i
+	}
+
+	simdiStr := simdi.UTC().Format(tsLayout)
+	for domain, servisMap := range istatistikler {
+		for servisID, ist := range servisMap {
+			if ist.oturumSayisi < kesifMinOturum {
+				continue
+			}
+			ist.toplamGorulme = toplamGorulme[domain]
+			if ist.toplamGorulme == 0 {
+				continue
+			}
+			ozgulOran := float64(ist.sVarkenGorulme) / float64(ist.toplamGorulme)
+			// NOT (Task 4 kendi-inceleme duzeltmesi): brief'in orijinal
+			// kosulu "< kesifOzgulOraniEsigi" idi (SIKI kucuktur). Spec
+			// (4.3 adim 5) acikca "S ile birlikte OLDUGU KADAR (ya da
+			// daha sik) S'siz de goruluyorsa ele" diyor -- yani S'siz
+			// sayi >= S'li sayiya esit veya fazlaysa da elenmeli. Esigi
+			// TAM ustunde (S'li == S'siz, oran == 0.5) tutan bir domain
+			// suzgecten "<" ile GECERDI (0.5 < 0.5 yanlis), oysa bu TAM
+			// OLARAK spec'in tarif ettigi arka plan gurultusu durumu --
+			// TestKesifZamanselKorelasyonArkaPlanGurultusunuEler bunu
+			// kanitliyor (facebook VE netflix oturumlarinda ESIT
+			// sikilikta gorulen telemetri.example.com, oran tam 0.5).
+			// Bu yuzden "<=" kullaniliyor: aday KESINLIKLE S'siz
+			// gorulmeden DAHA SIK gorulmeli (oran > 0.5).
+			if ozgulOran <= kesifOzgulOraniEsigi {
+				continue // genel arka plan gurultusu (bkz. spec 4.3 adim 5)
+			}
+			eklendiMi, err := s.kesifAdayUpsert(domain, servisID, ist.kategori, "zamansal_korelasyon", ist.sVarkenGorulme, simdiStr)
+			if err != nil {
+				return yeniAday, err
+			}
+			if eklendiMi {
+				yeniAday++
+			}
+		}
+	}
+
+	if err := s.kesifCheckpointYaz("son_tarama_b", simdi); err != nil {
+		return yeniAday, fmt.Errorf("checkpoint yazilamadi: %w", err)
+	}
+	return yeniAday, nil
+}
+
+// zamanDamgasiCoz, OpenObserve'nin "_timestamp" alanini (mikrosaniye
+// epoch, float64 olarak JSON'dan geliyor) time.Time'a cevirir.
+func zamanDamgasiCoz(v any) time.Time {
+	mikro := int64(sayi(v))
+	return time.UnixMicro(mikro).UTC()
 }
