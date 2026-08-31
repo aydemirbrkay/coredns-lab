@@ -32,7 +32,7 @@ func newTestSink(t *testing.T, buffer, batch int, flush time.Duration) (*Sink, *
 	store.OpenObserveBagla(istemci, kuyruk, "dns_queries", "audit")
 
 	bus := state.NewEventBus()
-	return NewSink(store, bus, buffer, batch, flush), store, bus
+	return NewSink(store, bus, nil, buffer, batch, flush), store, bus
 }
 
 func TestSinkWritesToStore(t *testing.T) {
@@ -83,7 +83,7 @@ func TestSinkKuyruklananFailedSayilmaz(t *testing.T) {
 	store.OpenObserveBagla(istemci, kuyruk, "dns_queries", "audit")
 
 	bus := state.NewEventBus()
-	s := NewSink(store, bus, 128, 4, 50*time.Millisecond)
+	s := NewSink(store, bus, nil, 128, 4, 50*time.Millisecond)
 	s.Start()
 	s.Push(storage.Event{TS: time.Now(), ClientIP: "10.0.0.1", QName: "a.com"})
 	s.Close()

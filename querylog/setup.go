@@ -29,12 +29,23 @@ type config struct {
 	geoip   geoipConfig   // geoip alt blogu; bkz. geoip.go
 }
 
+// GRUP 7.2/7.4 varsayilan buyutmesi -- yapilacaklar.md'deki ham rakamlar
+// (buffer 1M, batch 65536) OLCULDU ve BILEREK KULLANILMADI: buffer artik
+// SHARD BASINA (bkz. sink.go, 8 shard) -- 1.000.000 x 8 shard x
+// sizeof(storage.Event) (256 bayt, olculdu) ~1.95 GB'lik BOS kanal
+// arabellegi anlamina gelir; bu makine (ev agi, tek Windows kutusu) icin
+// olcusuz. Sharding'in kendisi zaten TOPLAM kapasiteyi 8 KATINA
+// cikardigi icin (eskiden tek kanal 8192, simdi 8 kanal), per-shard
+// degeri 4 KAT artirmak (8192->32768) toplam kapasiteyi 32 KATINA
+// (65.536->262.144 olay, ~64 MB bos yapi, gercekci dolulukta ~125 MB)
+// cikariyor -- guvenli ve olculebilir bir buyume, "1M" gibi rastgele
+// buyuk bir sayi degil. batch de ayni gerekceyle 256->2048 (8 kat).
 func defaultConfig() config {
 	return config{
 		dsn:     "querylog.db",
-		buffer:  8192,
-		batch:   256,
-		flush:   500 * time.Millisecond,
+		buffer:  32768,
+		batch:   2048,
+		flush:   250 * time.Millisecond,
 		console: true,
 		// Varsayilan 7 gun. Suresiz DNS gecmisi bir gozetim sisteminde
 		// olculuLugu asar (KVKK md.4: "islendikleri amac icin gerekli olan
@@ -68,10 +79,35 @@ func setup(c *caddy.Controller) error {
 		log.Errorf("DNS calismaya devam ediyor, kayit TUTULMAYACAK")
 	}
 
+	// GRUP 7.4: "console on" acikken GURULTULU bir uyari + calisma
+	// zamaninda satir/saniye TAVANI. Corefile'daki yorum operatorden
+	// "uretimde kapat" demeyi bekliyordu; bunu HATIRLAMAYA birakmak
+	// yerine hem gorunur bir uyari basiyoruz hem de tavan otomatik
+	// devreye giriyor (bkz. konsolsinir.go).
+	var konsolSiniri *konsolSinirlayici
+	if cfg.console {
+		konsolSiniri = yeniKonsolSinirlayici(varsayilanKonsolAzamiSatirSaniye)
+		log.Warningf("console on: her sorgu konsola/log dosyasina basiliyor -- "+
+			"bu ERISIM DENETIMSIZ ikinci bir kayit kopyasidir ve yuksek trafikte "+
+			"performansi etkileyebilir (saniyede en fazla %d satirla sinirlandi). "+
+			"Uretimde 'console off' onerilir.", varsayilanKonsolAzamiSatirSaniye)
+	}
+
+	// GeoIP: cozumleyici BOS olarak simdi olusturuluyor; dosyanin acilmasi
+	// (ve taze kurulumda indirilmesi) ARKA PLANDA oluyor (bkz. asagidaki
+	// OnStartup). DNS acilisi GeoIP'yi beklemez -- dolana kadar kayitlar
+	// yalnizca ulke alani bos olarak yazilir.
+	//
+	// SINK'TEN ONCE olusturuluyor (Grup 7.3): ulke cozumu artik DNS sicak
+	// yolunda DEGIL, Sink'in arka plan goroutine'inde yapiliyor (bkz.
+	// sink.go:dongu, ulkeKoduEkle) -- bu yuzden NewSink'e DOGRUDAN
+	// geciriliyor, QueryLog'a DEGIL.
+	geoCozumleyici := &geoflag.CountryResolver{}
+
 	// state hazir degilse sink nil kalir; Sink metotlari nil alicida guvenli.
 	var sink *Sink
 	if state.Ready() {
-		sink = NewSink(state.Store(), state.Bus(), cfg.buffer, cfg.batch, cfg.flush)
+		sink = NewSink(state.Store(), state.Bus(), geoCozumleyici, cfg.buffer, cfg.batch, cfg.flush)
 	}
 
 	// Sayaclari panele acalim: onceden written/dropped/failed hicbir HTTP
@@ -143,11 +179,8 @@ func setup(c *caddy.Controller) error {
 		return nil
 	})
 
-	// GeoIP: cozumleyici BOS olarak simdi olusturuluyor ve asagida
-	// QueryLog'a veriliyor; dosyanin acilmasi (ve taze kurulumda
-	// indirilmesi) ARKA PLANDA oluyor. DNS acilisi GeoIP'yi beklemez --
-	// dolana kadar kayitlar yalnizca ulke alani bos olarak yazilir.
-	geoCozumleyici := &geoflag.CountryResolver{}
+	// GeoIP'nin acilis/guncelleme dongusu (cozumleyicinin kendisi yukarida,
+	// sink'ten once olusturuldu -- bkz. o yorumdaki gerekce).
 	geoipDur := make(chan struct{})
 	c.OnStartup(func() error {
 		go guvenliCalistir("geoip kurulumu", func() {
@@ -177,7 +210,7 @@ func setup(c *caddy.Controller) error {
 	})
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
-		return QueryLog{Next: next, Sink: sink, Console: cfg.console, Geo: geoCozumleyici}
+		return QueryLog{Next: next, Sink: sink, Console: cfg.console, konsolSiniri: konsolSiniri}
 	})
 
 	return nil

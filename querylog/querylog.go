@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coredns/coredns/plugin"
@@ -11,7 +12,6 @@ import (
 	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 
-	"github.com/aydemirbrkay/coredns-lab/geoflag"
 	"github.com/aydemirbrkay/coredns-lab/internal/karar"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
@@ -36,13 +36,22 @@ type QueryLog struct {
 	// kapatilabilir; telefon bagliyken cikti cok gurultulu olabiliyor.
 	Console bool
 
-	// Geo, cevap adresinin ulkesini cozer. NIL OLABILIR: Corefile'da
-	// geoip blogu yoksa ya da mmdb dosyasi acilamadiysa GeoIP sessizce
-	// devre disi kalir. Lookup nil alicida guvenli, ek kontrol gerekmez.
-	Geo *geoflag.CountryResolver
+	// konsolSiniri, Console acikken saniyede basilacak satir sayisina
+	// tavan koyar (Grup 7.4) -- nil ise (testlerde, ya da hic
+	// kurulmadiysa) SINIRSIZ. setup.go bunu HER ZAMAN kurar; testler
+	// genelde bos birakip sinirsiz davranisi kullanir.
+	konsolSiniri *konsolSinirlayici
 }
 
 func (q QueryLog) Name() string { return "querylog" }
+
+// recorderPool, her sorguda YENI bir *recorder ayirmamak icin (Grup 7.1).
+// Get/Put cifti ServeDNS'in basinda/sonunda calisir; recorder'in TUM
+// mutable alanlari reset() ile temizlenir, onceki sorgunun verisi bir
+// sonrakine SIZMAZ.
+var recorderPool = sync.Pool{
+	New: func() any { return &recorder{} },
+}
 
 func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
 	start := time.Now()
@@ -50,13 +59,24 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 
 	// Gercek yaziciyi kendi sarmalayicimizin icine koyuyoruz. forward cevabi
 	// yazmaya calistiginda once bizim WriteMsg'imize ugrayacak.
-	rec := &recorder{ResponseWriter: w}
+	rec := recorderPool.Get().(*recorder)
+	rec.reset(w)
+	defer recorderPool.Put(rec)
 
 	// Politika karari tasiyicisi: dnsfilter ZINCIRDE ASAGIDA calisiyor ama
 	// karari BURASI kayda yaziyor. Go context'i asagi aktigi icin ctx'e bir
-	// ISARETCI koyuyoruz; dnsfilter onun icine yaziyor, biz geri dondugumuzde
-	// okuyoruz (bkz. internal/karar).
-	ctx, kararTasiyici := karar.Ekle(ctx)
+	// ISARETCI koyuyoruz; dnsfilter onun icine yaziyor, biz geri
+	// dondugumuzde okuyoruz (bkz. internal/karar).
+	//
+	// GRUP 7.1: isaretci ARTIK recorder'in KENDI Karar alaninin adresi
+	// (&rec.k) -- eskiden karar.Ekle kendisi &Karar{} ayirirdi (context
+	// dugumune EK bir ayirma). recorder zaten sync.Pool'dan geri
+	// kazanildigi icin bu alani ODUNC vermek AYRI bir ayirmayi ONLUYOR.
+	// (dnsfilter'in w'ye DOGRUDAN yazmasi DENENDI ama coredns'in kendi
+	// plugin.NextOrFailure'i w'yi her hopta pluginWriter'iyla sarmaladigi
+	// icin tur dogrulamasi guvenilmez cikti -- bkz. internal/karar paket
+	// yorumu.)
+	ctx = karar.Ekle(ctx, &rec.k)
 
 	// Zincirin bir alt halkasini cagir, sarmalayiciyi asagi gonder.
 	rcode, err := plugin.NextOrFailure(q.Name(), q.Next, ctx, rec, r)
@@ -64,14 +84,24 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	// Buraya geldigimizde cevap yazilmis ve rec.msg dolmus durumda.
 	latency := float64(time.Since(start).Microseconds()) / 1000
 
-	var answers []string
+	// GRUP 7.1: cevap adresleri netip.Addr OLARAK toplaniyor -- eskiden
+	// her kayit icin net.IP.String() cagrilip (heap ayirma) bir []string
+	// olusturuluyor, GeoIP aramasi icin bu STRING'LER netip.ParseAddr ile
+	// GERI netip.Addr'a cevriliyordu. Simdi tek yon: ham bayttan dogrudan
+	// netip.Addr'a (ayirmasiz), stringlestirme SADECE (ve YALNIZCA) kayit
+	// gercekten yazilacaksa (bkz. asagidaki q.Sink != nil blogu).
+	var addrs []netip.Addr
 	if rec.msg != nil {
 		for _, rr := range rec.msg.Answer {
 			switch v := rr.(type) {
 			case *dns.A:
-				answers = append(answers, v.A.String())
+				if a, ok := netip.AddrFromSlice(v.A.To4()); ok {
+					addrs = append(addrs, a)
+				}
 			case *dns.AAAA:
-				answers = append(answers, v.AAAA.String())
+				if a, ok := netip.AddrFromSlice(v.AAAA.To16()); ok {
+					addrs = append(addrs, a)
+				}
 			}
 		}
 	}
@@ -89,39 +119,42 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	qname := strings.TrimSuffix(st.Name(), ".")
 	rcodeStr := dns.RcodeToString[rcode]
 
-	if q.Console {
+	// GRUP 7.4: konsolSiniri (nil ise sinirsiz) log.Infof'un kendisinin
+	// (senkron stdout/dosya yazmasi) yuksek QPS'te DNS sicak yolunu
+	// yavaslatmasini onler.
+	if q.Console && q.konsolSiniri.izinVer() {
 		log.Infof("%-15s %-6s %-38s -> %v  [%s %.1fms]",
-			st.IP(), st.Type(), qname, answers, rcodeStr, latency)
+			st.IP(), st.Type(), qname, addrs, rcodeStr, latency)
 	}
 
 	if q.Sink != nil {
-		// Ulke, ILK A/AAAA cevabindan aliniyor. Hepsini aramak DNS yolunda
-		// gereksiz is olurdu: cok cevapli sorgularda (CDN'ler tipik olarak
-		// boyle) adresler nerdeyse her zaman ayni bolgeden gelir.
-		//
-		// Bu blogun ICINDE: kayit yazilmayacaksa (sink yok) sonucu
-		// kullanilmayan bir arama yapmanin anlami yok.
-		//
-		// Maliyet olculdu: arama basina ~400 ns, 1 ayirma (bkz.
-		// geoflag.BenchmarkLookup). 100k QPS'te tek cekirdegin %4'u.
-		ulkeKodu := ilkCevabinUlkesi(q.Geo, answers)
+		// Stringlestirme SADECE burada: kayit yazilmayacaksa (sink yok)
+		// bu isin anlami yok (ayni felsefe eskiden GeoIP aramasi icin de
+		// gecerliydi, bkz. eski yorum). CountryCode BILEREK BOS birakiliyor
+		// -- Sink'in arka plan goroutine'i dolduracak (bkz. sink.go).
+		var answerStrs []string
+		if len(addrs) > 0 {
+			answerStrs = make([]string, len(addrs))
+			for i, a := range addrs {
+				answerStrs[i] = a.String()
+			}
+		}
 
 		// Push asla bloklamaz: kuyruk doluysa kaydi duserir. DNS yolunda
 		// db.Exec CAGIRILMAZ.
 		q.Sink.Push(storage.Event{
-			TS:          start,
-			ClientIP:    st.IP(),
-			QName:       qname,
-			QType:       st.Type(),
-			Rcode:       rcodeStr,
-			Answers:     answers,
-			CountryCode: ulkeKodu,
-			Decision:    kararliDeger(kararTasiyici.Aksiyon),
-			RuleID:      kararTasiyici.KuralID,
-			Category:    kararTasiyici.Kategori,
-			Service:     kararTasiyici.Servis,
-			Profile:     kararTasiyici.Profil,
-			LatencyMS:   latency,
+			TS:        start,
+			ClientIP:  st.IP(),
+			QName:     qname,
+			QType:     st.Type(),
+			Rcode:     rcodeStr,
+			Answers:   answerStrs,
+			Decision:  kararliDeger(rec.k.Aksiyon),
+			RuleID:    rec.k.KuralID,
+			Category:  rec.k.Kategori,
+			Service:   rec.k.Servis,
+			Profile:   rec.k.Profil,
+			LatencyMS: latency,
 		})
 	}
 
@@ -131,13 +164,30 @@ func (q QueryLog) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 // recorder, gercek ResponseWriter'i sarmalayip yazilan cevabin kopyasini
 // tutar. Gomulu alan sayesinde diger tum metotlar otomatik devralinir;
 // sadece WriteMsg'i degistiriyoruz.
+//
+// GRUP 7.1: sync.Pool'dan geri kazanildigi icin ARTIK sorgu basina
+// AYRILMIYOR (bkz. recorderPool, reset). k alani (karar.Karar) de
+// buraya tasindi -- context.WithValue'ya konan isaretci artik BU ALANIN
+// adresi (&rec.k), boylece ayri bir &Karar{} ayirmasi gerekmiyor (bkz.
+// ServeDNS'teki karar.Ekle cagrisi).
 type recorder struct {
 	dns.ResponseWriter
 	msg *dns.Msg
+	k   karar.Karar
 
 	// hamYazildi, cevabin WriteMsg yerine ham Write ile gonderildigini
 	// isaretler. Bkz. Write.
 	hamYazildi bool
+}
+
+// reset, recorder'i HAVUZDAN geri alinirken temiz bir duruma getirir --
+// onceki sorgunun msg/k/hamYazildi degerleri bir SONRAKI sorguya
+// SIZMAMALI.
+func (rc *recorder) reset(w dns.ResponseWriter) {
+	rc.ResponseWriter = w
+	rc.msg = nil
+	rc.k = karar.Karar{}
+	rc.hamYazildi = false
 }
 
 func (rc *recorder) WriteMsg(m *dns.Msg) error {
@@ -148,9 +198,9 @@ func (rc *recorder) WriteMsg(m *dns.Msg) error {
 // Write, cevabi ham bayt olarak yazan eklentileri yakalar.
 //
 // Mevcut zincirde (forward + cache + template + errors) hicbiri bu yolu
-// kullanmiyor. Ama M4'te eklenecek bir engelleme/yonlendirme eklentisi ham
-// yazarsa WriteMsg hic cagrilmaz, rc.msg nil kalir ve kayitlar SESSIZCE
-// eksik olurdu -- cevap ve gercek rcode goruntuye girmezdi. Baytlari
+// kullanmiyor. Ama bir engelleme/yonlendirme eklentisi ham yazarsa
+// WriteMsg hic cagrilmaz, rc.msg nil kalir ve kayitlar SESSIZCE eksik
+// olurdu -- cevap ve gercek rcode goruntuye girmezdi. Baytlari
 // ayristirmayi denemiyoruz (maliyetli ve kirilgan), yalnizca durumu
 // isaretliyoruz ki eksiklik gorunur olsun.
 func (rc *recorder) Write(b []byte) (int, error) {
@@ -158,29 +208,12 @@ func (rc *recorder) Write(b []byte) (int, error) {
 	return rc.ResponseWriter.Write(b)
 }
 
-// ilkCevabinUlkesi, cevap adreslerinden ILKINI ulke koduna cevirir.
-//
-// Cozumleyici nil ise, cevap yoksa ya da adres ayristirilamiyorsa bos
-// doner -- hicbir durumda panik atmaz. GeoIP bir KOLAYLIK; kayit
-// tutmadaki bir eksiklik DNS cozumlemesini asla durdurmamali.
-func ilkCevabinUlkesi(geo *geoflag.CountryResolver, answers []string) string {
-	if geo == nil || len(answers) == 0 {
-		return ""
-	}
-	ip, err := netip.ParseAddr(answers[0])
-	if err != nil {
-		return ""
-	}
-	kod, _ := geo.Lookup(ip)
-	return kod
-}
-
 // kararliDeger, tasiyici bos kaldiysa varsayilani doner.
 //
 // Tasiyici, dnsfilter zincirde YOKSA (Corefile'da satir yok ya da
-// eklenti hic yuklenmedi) hic yazilmaz. Kayda bos bir "decision" gitmesi
-// panelin karar etiketini "-" yapardi; hicbir kural uygulanmadiysa dogru
-// deger "allow".
+// eklenti hic yuklenmedi) karari HIC yazmaz (recorder.k sifir degerinde
+// kalir). Kayda bos bir "decision" gitmesi panelin karar etiketini "-"
+// yapardi; hicbir kural uygulanmadiysa dogru deger "allow".
 func kararliDeger(aksiyon string) string {
 	if aksiyon == "" {
 		return varsayilanKarar
