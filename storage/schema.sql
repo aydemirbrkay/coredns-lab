@@ -163,3 +163,32 @@ CREATE TABLE IF NOT EXISTS preset_atamalari (
     atandi      DATETIME NOT NULL,
     PRIMARY KEY (kapsam_tipi, kapsam, kategori)
 );
+
+-- Kesif onerileri: dnsfilter'in dis, gozlemsel bir katmani (bkz.
+-- docs/superpowers/specs/2026-08-31-kesif-onerileri-design.md). Yeni
+-- tablo, goc GEREKMIYOR (CREATE TABLE IF NOT EXISTS her acilista calisir).
+CREATE TABLE IF NOT EXISTS kesif_onerileri (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain         TEXT NOT NULL,
+    servis_id      TEXT NOT NULL,
+    kategori       TEXT NOT NULL,
+    yontem         TEXT NOT NULL CHECK(yontem IN ('isim_eslesmesi','zamansal_korelasyon')),
+    paylasimli_cdn INTEGER NOT NULL DEFAULT 0,
+    gorulme        INTEGER NOT NULL DEFAULT 0,
+    ilk_gorulen    DATETIME NOT NULL,
+    son_gorulme    DATETIME NOT NULL,
+    durum          TEXT NOT NULL DEFAULT 'bekliyor'
+                   CHECK(durum IN ('bekliyor','onaylandi','reddedildi'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kesif_domain_servis
+    ON kesif_onerileri(domain, servis_id);
+CREATE INDEX IF NOT EXISTS idx_kesif_durum ON kesif_onerileri(durum);
+
+-- Tek satirlik checkpoint: Gecis A ve Gecis B en son ne zamana kadar
+-- OpenObserve'i taradi. id=1 disinda satir olmamali (CHECK ile
+-- zorlaniyor) -- birden fazla checkpoint satiri anlamsiz olurdu.
+CREATE TABLE IF NOT EXISTS kesif_durum (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    son_tarama_a  DATETIME,
+    son_tarama_b  DATETIME
+);
