@@ -375,7 +375,7 @@ async function yuklePresetler() {
 
   $('preset-listesi').innerHTML = presetDizini.length
     ? presetDizini.map((p) => `<tr>
-        <td>${esc(p.isim)}</td>
+        <td><button type="button" class="linkgibi preset-duzenle" data-id="${esc(p.id)}">${esc(p.isim)}</button></td>
         <td>${esc(katAd(p.taban_kategori))}</td>
         <td class="num">${sayi(p.kullanim)}</td>
         <td><button class="ghost preset-sil" data-id="${esc(p.id)}">Sil</button></td>
@@ -1309,6 +1309,14 @@ function olaylariBagla() {
     } catch (err) {
       hata(err.message);
     }
+  });
+
+  document.addEventListener('click', (e) => {
+    const dugme = e.target.closest('.preset-duzenle');
+    if (!dugme) return;
+    const preset = presetDizini.find((p) => String(p.id) === dugme.dataset.id);
+    if (!preset) return;
+    presetDialogAc(preset).catch((err) => hata(err.message));
   });
 
   // -------------------------------------------------------- filtre atama

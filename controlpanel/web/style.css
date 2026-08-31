@@ -678,3 +678,8 @@ dialog#parola-kutu label, dialog#preset-kutu label, dialog#kategori-yeni-kutu la
   font-size: 0.85em;
   margin-left: 8px;
 }
+
+.linkgibi {
+  background: none; border: none; padding: 0;
+  color: inherit; text-decoration: underline; cursor: pointer; font: inherit;
+}
