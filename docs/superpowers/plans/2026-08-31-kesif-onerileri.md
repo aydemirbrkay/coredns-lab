@@ -614,6 +614,16 @@ func TestKesifTaraIsimEslesmesiYeniDomainBulur(t *testing.T) {
 	s, _ := newTestStoreObserve(t)
 	simdi := time.Now().Add(-time.Hour)
 
+	// Checkpoint'i ONCEDEN 3 saat geriye ayarla -- taramanin "ilk
+	// calistirma" ozel durumuna (checkpoint yok -> sadece son 1 dakika)
+	// DUSMEMESI icin. Bu test STEADY-STATE (duzenli tekrarlanan tarama)
+	// davranisini sinamak istiyor, "hic hic calismamis sistem" durumunu
+	// DEGIL -- o ayri, kucuk bir teste ait (bkz.
+	// TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere asagida).
+	if err := s.kesifCheckpointYaz("son_tarama_a", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+
 	if err := s.KategoriYaz([]KategoriGirdisi{
 		{Domain: "instagram.com", Kategori: "sosyal_medya", ServisID: "instagram"},
 	}, KaynakKatalog); err != nil {
@@ -654,6 +664,9 @@ func TestKesifTaraIsimEslesmesiYeniDomainBulur(t *testing.T) {
 
 func TestKesifTaraIsimEslesmesiCheckpointIlerler(t *testing.T) {
 	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_a", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
 	if _, err := s.db.Exec(`INSERT INTO servisler (id, ad, kategori, kaynak) VALUES ('netflix','Netflix','video_yayin','gomulu')`); err != nil {
 		t.Fatalf("servis eklenemedi: %v", err)
 	}
@@ -677,6 +690,30 @@ func TestKesifTaraIsimEslesmesiCheckpointIlerler(t *testing.T) {
 	oneriler, _ := s.KesifOnerileri()
 	if len(oneriler) != 1 {
 		t.Fatalf("oneri kayboldu: %+v", oneriler)
+	}
+}
+
+// TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere, checkpoint HIC
+// yokken (sistem yeni acilmis) taramanin sadece son 1 dakikaya baktigini
+// dogrular -- kullanicinin tasarim karari geregi ("sistem ilk acildiginda
+// gecmise donuk buyuk bir tarama YAPMASIN, simdiden itibaren birikmeye
+// baslasin", bkz. spec). Yukaridaki iki test bunun DISINDA, checkpoint
+// ONCEDEN ayarlanmis "duzenli calisan sistem" durumunu sinar.
+func TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if _, err := s.db.Exec(`INSERT INTO servisler (id, ad, kategori, kaynak) VALUES ('spotify','Spotify','video_yayin','gomulu')`); err != nil {
+		t.Fatalf("servis eklenemedi: %v", err)
+	}
+	// Cok yeni bir olay (10 saniye once) -- "son 1 dakika" penceresine
+	// GIRMELI.
+	seed(t, s, time.Now().Add(-10*time.Second), ev("spotify-cdn3.net", 2))
+
+	yeni, err := s.KesifTaraIsimEslesmesi()
+	if err != nil {
+		t.Fatalf("KesifTaraIsimEslesmesi: %v", err)
+	}
+	if yeni != 1 {
+		t.Fatalf("yeni aday = %d, 1 bekleniyordu (ilk calistirmanin kisa penceresi icinde)", yeni)
 	}
 }
 ```
@@ -927,6 +964,11 @@ git commit -m "storage: gecis A (isim eslesmesi) tarama motorunu ekle"
 ```go
 func TestKesifZamanselKorelasyonEsikGecenAdayiOnerir(t *testing.T) {
 	s, _ := newTestStoreObserve(t)
+	// Checkpoint'i ONCEDEN 3 saat geriye ayarla -- "ilk calistirma, son 1
+	// dakika" ozel durumuna DUSMEMESI icin (bkz. Task 3'teki ayni gerekce).
+	if err := s.kesifCheckpointYaz("son_tarama_b", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
 	if err := s.KategoriYaz([]KategoriGirdisi{
 		{Domain: "facebook.com", Kategori: "sosyal_medya", ServisID: "facebook"},
 	}, KaynakKatalog); err != nil {
@@ -963,6 +1005,9 @@ func TestKesifZamanselKorelasyonEsikGecenAdayiOnerir(t *testing.T) {
 
 func TestKesifZamanselKorelasyonEsikAltiAdayiOnermez(t *testing.T) {
 	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_b", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
 	if err := s.KategoriYaz([]KategoriGirdisi{
 		{Domain: "facebook.com", Kategori: "sosyal_medya", ServisID: "facebook"},
 	}, KaynakKatalog); err != nil {
@@ -994,6 +1039,9 @@ func TestKesifZamanselKorelasyonEsikAltiAdayiOnermez(t *testing.T) {
 
 func TestKesifZamanselKorelasyonArkaPlanGurultusunuEler(t *testing.T) {
 	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_b", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
 	if err := s.KategoriYaz([]KategoriGirdisi{
 		{Domain: "facebook.com", Kategori: "sosyal_medya", ServisID: "facebook"},
 		{Domain: "netflix.com", Kategori: "video_yayin", ServisID: "netflix"},
@@ -1301,10 +1349,12 @@ func TestKesifPaylasimliCDNIsaretlenir(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO servisler (id, ad, kategori, kaynak) VALUES ('netflix','Netflix','video_yayin','katalog')`); err != nil {
 		t.Fatalf("servis eklenemedi: %v", err)
 	}
-	seed(t, s, time.Now().Add(-time.Hour), ev("d111.cloudfront.net", 3))
 	// "cloudfront" kimlik etiketinde "netflix" gecmiyor, bu yuzden Gecis
 	// A ile degil ZAMANSAL korelasyonla eslesmis gibi davranan bir test
-	// kurulumu yerine, dogrudan upsert cagirip isaretlemeyi test ediyoruz.
+	// kurulumu yerine, dogrudan upsert cagirip isaretlemeyi test ediyoruz
+	// -- OpenObserve'e hic sorgu gitmiyor, bu yuzden bir seed() cagrisina
+	// gerek YOK (Task 3/4'teki checkpoint-penceresi meselesi burada
+	// gecerli degil).
 	if _, err := s.kesifAdayUpsert("d111.cloudfront.net", "netflix", "video_yayin", "zamansal_korelasyon", 5, time.Now().UTC().Format(tsLayout)); err != nil {
 		t.Fatalf("kesifAdayUpsert: %v", err)
 	}
