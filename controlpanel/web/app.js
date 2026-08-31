@@ -448,18 +448,27 @@ async function atamaKategorileriCiz() {
       .join('');
     return `<tr>
       <td>${esc(katAd(k))}</td>
-      <td><select class="politika atama-preset" data-kategori="${esc(k)}">${secenekler}</select></td>
+      <td>
+        <select class="politika atama-preset" data-kategori="${esc(k)}" data-onceki-deger="${esc(mevcut)}">${secenekler}</select>
+        <span class="atama-onay" data-kategori="${esc(k)}" hidden>✓ kaydedildi</span>
+      </td>
     </tr>`;
   }).join('');
 }
 
 async function atamaUygula(kategori, presetId) {
-  await yolla('PUT', '/api/filtre-atama', {
-    kapsam_tipi: atamaHedef.kapsam_tipi,
-    kapsam: atamaHedef.kapsam,
-    kategori,
-    preset_id: presetId === '' ? null : Number(presetId),
-  });
+  try {
+    await yolla('PUT', '/api/filtre-atama', {
+      kapsam_tipi: atamaHedef.kapsam_tipi,
+      kapsam: atamaHedef.kapsam,
+      kategori,
+      preset_id: presetId === '' ? null : Number(presetId),
+    });
+    return true;
+  } catch (err) {
+    hata(err.message);
+    return false;
+  }
 }
 
 // ------------------------------------------------------------------ cihazgrup
@@ -1195,7 +1204,20 @@ function olaylariBagla() {
     } else if (sec.classList.contains('cihazgrup')) {
       cihazGrubunuUygula(sec.dataset.ip, sec.value).catch((err) => hata(err.message));
     } else if (sec.classList.contains('atama-preset')) {
-      atamaUygula(sec.dataset.kategori, sec.value).catch((err) => hata(err.message));
+      const kategori = sec.dataset.kategori;
+      const oncekiDeger = sec.dataset.oncekiDeger || '';
+      atamaUygula(kategori, sec.value).then((basarili) => {
+        if (basarili) {
+          sec.dataset.oncekiDeger = sec.value;
+          const onay = document.querySelector(`.atama-onay[data-kategori="${CSS.escape(kategori)}"]`);
+          if (onay) {
+            onay.hidden = false;
+            setTimeout(() => { onay.hidden = true; }, 2000);
+          }
+        } else {
+          sec.value = oncekiDeger;
+        }
+      });
     }
   });
 
