@@ -128,6 +128,113 @@ func TestKesifTopluOnaylaBirdenFazlaOneriyiTekSeferdeYazar(t *testing.T) {
 	}
 }
 
+func TestKesifTaraIsimEslesmesiYeniDomainBulur(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	simdi := time.Now().Add(-time.Hour)
+
+	// Checkpoint'i ONCEDEN 3 saat geriye ayarla -- taramanin "ilk
+	// calistirma" ozel durumuna (checkpoint yok -> sadece son 1 dakika)
+	// DUSMEMESI icin. Bu test STEADY-STATE (duzenli tekrarlanan tarama)
+	// davranisini sinamak istiyor, "hic hic calismamis sistem" durumunu
+	// DEGIL -- o ayri, kucuk bir teste ait (bkz.
+	// TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere asagida).
+	if err := s.kesifCheckpointYaz("son_tarama_a", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "instagram.com", Kategori: "sosyal_medya", ServisID: "instagram"},
+	}, KaynakKatalog); err != nil {
+		t.Fatalf("on kosul KategoriYaz: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO servisler (id, ad, kategori, kaynak) VALUES ('instagram','Instagram','sosyal_medya','katalog')`); err != nil {
+		t.Fatalf("servis eklenemedi: %v", err)
+	}
+
+	seed(t, s, simdi,
+		ev("instagram.com", 5), // zaten katalogda, aday OLMAMALI
+		ev("igcdn2.net", 8),    // "instagram" kimlik etiketinde YOK -- aday OLMAMALI
+		ev("metadata.com", 3))  // ayri bir servis icin negatif kontrol asagida
+
+	if _, err := s.db.Exec(`INSERT INTO servisler (id, ad, kategori, kaynak) VALUES ('meta','Meta','sosyal_medya','katalog')`); err != nil {
+		t.Fatalf("servis eklenemedi: %v", err)
+	}
+	seed(t, s, simdi.Add(time.Minute),
+		ev("digital-meta.com", 4), // "meta" etiketin BASINDA degil ama '-' ile ayrilmis -- KABUL
+		ev("metadatax.com", 2))    // "meta" etiketin ICINDE, sinirsiz -- RET
+
+	yeni, err := s.KesifTaraIsimEslesmesi()
+	if err != nil {
+		t.Fatalf("KesifTaraIsimEslesmesi: %v", err)
+	}
+	if yeni != 1 {
+		t.Fatalf("yeni aday sayisi = %d, 1 bekleniyordu (sadece digital-meta.com)", yeni)
+	}
+
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 1 || oneriler[0].Domain != "digital-meta.com" || oneriler[0].ServisID != "meta" {
+		t.Fatalf("oneriler = %+v", oneriler)
+	}
+	if oneriler[0].Yontem != "isim_eslesmesi" {
+		t.Errorf("yontem = %q, isim_eslesmesi bekleniyordu", oneriler[0].Yontem)
+	}
+}
+
+func TestKesifTaraIsimEslesmesiCheckpointIlerler(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_a", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO servisler (id, ad, kategori, kaynak) VALUES ('netflix','Netflix','video_yayin','gomulu')`); err != nil {
+		t.Fatalf("servis eklenemedi: %v", err)
+	}
+	seed(t, s, time.Now().Add(-time.Hour), ev("netflix-cdn2.net", 3))
+
+	yeni1, err := s.KesifTaraIsimEslesmesi()
+	if err != nil || yeni1 != 1 {
+		t.Fatalf("ilk tarama: yeni=%d err=%v", yeni1, err)
+	}
+
+	// checkpoint ilerledigi icin AYNI kayitlar ikinci taramada TEKRAR
+	// islenmemeli (yeni domain bulunmamali, ama var olan oneri de
+	// silinmemeli).
+	yeni2, err := s.KesifTaraIsimEslesmesi()
+	if err != nil {
+		t.Fatalf("ikinci tarama: %v", err)
+	}
+	if yeni2 != 0 {
+		t.Errorf("ikinci tarama yeni=%d, 0 bekleniyordu (checkpoint ilerlemis olmali)", yeni2)
+	}
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 1 {
+		t.Fatalf("oneri kayboldu: %+v", oneriler)
+	}
+}
+
+// TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere, checkpoint HIC
+// yokken (sistem yeni acilmis) taramanin sadece son 1 dakikaya baktigini
+// dogrular -- kullanicinin tasarim karari geregi ("sistem ilk acildiginda
+// gecmise donuk buyuk bir tarama YAPMASIN, simdiden itibaren birikmeye
+// baslasin", bkz. spec). Yukaridaki iki test bunun DISINDA, checkpoint
+// ONCEDEN ayarlanmis "duzenli calisan sistem" durumunu sinar.
+func TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if _, err := s.db.Exec(`INSERT INTO servisler (id, ad, kategori, kaynak) VALUES ('spotify','Spotify','video_yayin','gomulu')`); err != nil {
+		t.Fatalf("servis eklenemedi: %v", err)
+	}
+	// Cok yeni bir olay (10 saniye once) -- "son 1 dakika" penceresine
+	// GIRMELI.
+	seed(t, s, time.Now().Add(-10*time.Second), ev("spotify-cdn3.net", 2))
+
+	yeni, err := s.KesifTaraIsimEslesmesi()
+	if err != nil {
+		t.Fatalf("KesifTaraIsimEslesmesi: %v", err)
+	}
+	if yeni != 1 {
+		t.Fatalf("yeni aday = %d, 1 bekleniyordu (ilk calistirmanin kisa penceresi icinde)", yeni)
+	}
+}
+
 func TestKesifSemaYuklenir(t *testing.T) {
 	s := newTestStore(t)
 

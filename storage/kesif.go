@@ -10,7 +10,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/aydemirbrkay/coredns-lab/domainmatch"
 )
 
 // KesifOnerisi, bekleyen/islenmis bir kesif adayi.
@@ -225,4 +228,221 @@ func (s *Store) KesifReddet(id int64) error {
 		return ErrKesifOnerisiYok
 	}
 	return nil
+}
+
+// kesifMinTokenUzunlugu, otomata eklenecek servis ID'lerinin asgari
+// uzunlugu -- 3 karakterden kisa ID'ler ("x" gibi) asiri genel token
+// gurultusu uretir (bkz. dnsfilter/setup.go'daki ayni gerekce,
+// "bilinen marka kisayolu" yorumu).
+const kesifMinTokenUzunlugu = 3
+
+var kesifPsl = domainmatch.YeniPSL()
+
+// kesifCheckpointOku, Gecis A/B'nin en son taradigi zamani doner. Hic
+// taranmamissa (satir yok) SIFIR time.Time doner -- cagiran bunu "cok
+// eski, siniri yok" olarak yorumlamali DEGIL, ilk calistirmada
+// "simdiden baslasin" ilkesi geregi cagiran "simdi"yi kullanir (bkz.
+// asagidaki KesifTaraIsimEslesmesi).
+// NOT (Task 3 kendi-inceleme duzeltmesi): sql.NullString + time.Parse(tsLayout, ...)
+// YERINE dogrudan sql.NullTime kullaniliyor. Brief'in ilk hali NullString
+// kullaniyordu ama DATETIME sutun affinitisine sahip bir sutunu
+// modernc.org/sqlite otomatik time.Time'a cozup donduruyor; hedef *string
+// (NullString icindeki) olunca database/sql'in convertAssign'i bunu
+// RFC3339Nano ile YENIDEN bicimlendiriyor ("2026-08-31T16:35:52.819Z"),
+// tsLayout ("2006-01-02 15:04:05.000") ile PARSE EDILEMEZ hale geliyor --
+// checkpoint yazildiktan hemen sonra okunmaya calisilinca hata veriyordu
+// (kategori.go:151'deki g.Eklendi time.Time alanina DOGRUDAN Scan eden
+// AYNI projedeki kurulu desenle tutarli hale getirildi).
+func (s *Store) kesifCheckpointOku(sutun string) (time.Time, error) {
+	var deger sql.NullTime
+	err := s.db.QueryRow(`SELECT ` + sutun + ` FROM kesif_durum WHERE id = 1`).Scan(&deger)
+	if errors.Is(err, sql.ErrNoRows) || !deger.Valid {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("kesif checkpoint okunamadi: %w", err)
+	}
+	return deger.Time, nil
+}
+
+func (s *Store) kesifCheckpointYaz(sutun string, an time.Time) error {
+	_, err := s.db.Exec(
+		`INSERT INTO kesif_durum (id, `+sutun+`) VALUES (1, ?)
+		 ON CONFLICT(id) DO UPDATE SET `+sutun+` = excluded.`+sutun,
+		an.UTC().Format(tsLayout))
+	return err
+}
+
+// kesifTokenEtiketSiniriKabul, bir token'in kimlik etiketi icinde SADECE
+// basta ya da '-'/'.' ile ayrilmis bir sinirdan sonra baslamasi VE
+// hemen ARDINDAN da (varsa) '-' ile ayrilmis ya da etiketin sonu olmasi
+// gerektigini kontrol eder. Uretim yolundaki (onizleme.go
+// patlamaEslesiyorMu) SINIRSIZ strings.Contains'ten BILEREK farkli --
+// kesif DENETIMSIZ yeni veri urettigi icin ek bir suzgec burada gerekli
+// (bkz. spec 4.2, adim 4). Uretim yolunda DEGISIKLIK YOK.
+//
+// NOT (Task 3 kendi-inceleme duzeltmesi): SADECE bas sinirini kontrol
+// etmek YETERSIZ -- "meta" token'i "metadata" etiketinin TAM BASINDA
+// (idx==0) baslar ama hemen ardindan "data" gelir, bir ayirac veya
+// etiket sonu DEGIL. Bu, gorevin kendi tasarim hedefinin ("meta"
+// yanlislikla "metadata.com" icinde eslesmemeli) tam olarak onlemeye
+// calistigi durum -- SADECE bas kontrolu bunu ONLEMEZ, bu yuzden
+// eslesmenin HEMEN SONRASI da (etiketin sonu ya da '-') dogrulaniyor.
+func kesifTokenEtiketSiniriKabul(etiket, token string) bool {
+	idx := strings.Index(etiket, token)
+	if idx < 0 {
+		return false
+	}
+	if idx > 0 {
+		onceki := etiket[idx-1]
+		if onceki != '-' && onceki != '.' {
+			return false
+		}
+	}
+	sonrakiIdx := idx + len(token)
+	if sonrakiIdx < len(etiket) && etiket[sonrakiIdx] != '-' {
+		return false
+	}
+	return true
+}
+
+// KesifTaraIsimEslesmesi (Gecis A): servisler tablosundaki TUM ID'lerden
+// tek bir Aho-Corasick otomati kurar, checkpoint'ten simdiye kadarki
+// YENI sorgulanmis domainleri OpenObserve'den tek bir toplu sorguyla
+// ceker, kimlik etiketi eslesen ama kategori_domain'de olmayanlari aday
+// olarak isaretler. yeniAday, bu cagride EKLENEN (guncellenen degil)
+// satir sayisidir.
+func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
+	if s == nil || s.db == nil {
+		return 0, ErrVeritabaniYok
+	}
+	b := s.bag()
+	if b.o2 == nil {
+		return 0, ErrObserveYok
+	}
+
+	servisler, err := s.Servisler()
+	if err != nil {
+		return 0, fmt.Errorf("servisler okunamadi: %w", err)
+	}
+	kategoriBySID := map[string]string{}
+	otomat := domainmatch.YeniOtomat[string]()
+	for _, sv := range servisler {
+		kategoriBySID[sv.ID] = sv.Kategori
+		if len(sv.ID) < kesifMinTokenUzunlugu {
+			continue
+		}
+		otomat.Ekle(sv.ID, sv.ID)
+	}
+	otomat.Kur()
+
+	bilinen := map[string]bool{}
+	girdiler, err := s.KategoriGirdileri()
+	if err != nil {
+		return 0, fmt.Errorf("kategori girdileri okunamadi: %w", err)
+	}
+	for _, g := range girdiler {
+		bilinen[g.Domain] = true
+	}
+
+	gizli, err := s.GizlenenCihazlar()
+	if err != nil {
+		return 0, fmt.Errorf("gizleme listesi okunamadi: %w", err)
+	}
+
+	baslangic, err := s.kesifCheckpointOku("son_tarama_a")
+	if err != nil {
+		return 0, err
+	}
+	simdi := time.Now()
+	if baslangic.IsZero() {
+		baslangic = simdi.Add(-time.Minute) // ilk calistirma: "simdiden baslasin"
+	}
+
+	sonuc, err := b.o2.Ara(kesifDistinctQnameSorgusu(gizli), baslangic, simdi, kesifAdayUstSinir, 0)
+	if err != nil {
+		return 0, fmt.Errorf("kesif aday sorgusu: %w", err)
+	}
+
+	simdiStr := simdi.UTC().Format(tsLayout)
+	for _, h := range sonuc.Hits {
+		qname := strings.TrimSuffix(strings.ToLower(metin(h["qname"])), ".")
+		if qname == "" || bilinen[qname] {
+			continue
+		}
+		etiket := kesifPsl.KimlikEtiketi(qname)
+		if etiket == "" {
+			continue
+		}
+		degerIfc, bulunduMu := otomat.Bul(etiket)
+		if !bulunduMu {
+			continue
+		}
+		servisID := degerIfc
+		if !kesifTokenEtiketSiniriKabul(etiket, servisID) {
+			continue
+		}
+
+		gorulme := int(sayi(h["adet"]))
+		eklendiMi, err := s.kesifAdayUpsert(qname, servisID, kategoriBySID[servisID], "isim_eslesmesi", gorulme, simdiStr)
+		if err != nil {
+			return yeniAday, err
+		}
+		if eklendiMi {
+			yeniAday++
+		}
+	}
+
+	if err := s.kesifCheckpointYaz("son_tarama_a", simdi); err != nil {
+		return yeniAday, fmt.Errorf("checkpoint yazilamadi: %w", err)
+	}
+	return yeniAday, nil
+}
+
+// kesifAdayUstSinir, OpenObserve'den cekilen aday qname sayisinin ust
+// siniri -- onizleme.go'daki patlamaYaricapiAdaySinir ile ayni gerekce
+// (asiri genis bir sonuc paneli/belllegi yormasin).
+const kesifAdayUstSinir = 5000
+
+func kesifDistinctQnameSorgusu(gizli []string) string {
+	q := `SELECT qname, count(*) AS adet FROM "dns_queries"`
+	q = whereEkle(q, kosullar("", "", "", nil, gizli, nil))
+	return q + " GROUP BY qname ORDER BY adet DESC"
+}
+
+// kesifAdayUpsert, bir adayi kesif_onerileri'ne ekler ya da (SADECE
+// 'bekliyor' durumundaysa) gorulme/son_gorulme'sini gunceller. Onaylanmis
+// ya da reddedilmis bir onerinin uzerine ASLA yazilmaz -- reddedilen bir
+// yanlis pozitif (bkz. spec riskler) bir sonraki taramada sessizce geri
+// gelmemeli.
+func (s *Store) kesifAdayUpsert(domain, servisID, kategori, yontem string, gorulme int, simdiStr string) (eklendiMi bool, err error) {
+	res, err := s.db.Exec(`
+		UPDATE kesif_onerileri SET gorulme = ?, son_gorulme = ?
+		WHERE domain = ? AND servis_id = ? AND durum = 'bekliyor'`,
+		gorulme, simdiStr, domain, servisID)
+	if err != nil {
+		return false, fmt.Errorf("kesif adayi guncellenemedi: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return false, nil
+	}
+
+	// Satir yok VEYA onaylanmis/reddedilmis (guncelleme 0 satir etkiledi)
+	// -- ikisini ayirt etmek icin var olup olmadigina bak.
+	var mevcut int
+	err = s.db.QueryRow(`SELECT COUNT(*) FROM kesif_onerileri WHERE domain = ? AND servis_id = ?`, domain, servisID).Scan(&mevcut)
+	if err != nil {
+		return false, fmt.Errorf("kesif adayi kontrol edilemedi: %w", err)
+	}
+	if mevcut > 0 {
+		return false, nil // onaylanmis/reddedilmis, dokunma
+	}
+
+	if _, err := s.db.Exec(`
+		INSERT INTO kesif_onerileri (domain, servis_id, kategori, yontem, gorulme, ilk_gorulen, son_gorulme)
+		VALUES (?,?,?,?,?,?,?)`,
+		domain, servisID, kategori, yontem, gorulme, simdiStr, simdiStr); err != nil {
+		return false, fmt.Errorf("kesif adayi eklenemedi: %w", err)
+	}
+	return true, nil
 }
