@@ -381,6 +381,10 @@ async function yuklePresetler() {
         <td><button class="ghost preset-sil" data-id="${esc(p.id)}">Sil</button></td>
       </tr>`).join('')
     : '<tr class="bos"><td colspan="4">Henüz özelleştirilmiş filtre yok.</td></tr>';
+
+  if (!$('tab-filtreatama').hidden) {
+    await atamaKayitliFiltreleriCiz();
+  }
 }
 
 function preskatSecenekleriDoldur() {
@@ -454,6 +458,18 @@ async function atamaKategorileriCiz() {
       </td>
     </tr>`;
   }).join('');
+}
+
+async function atamaKayitliFiltreleriCiz() {
+  if (!presetDizini.length) presetDizini = await getir('/api/kategori-presetleri');
+  const el = $('atama-kayitli-filtreler');
+  if (!presetDizini.length) {
+    el.textContent = 'Henüz kayıtlı filtre yok.';
+    return;
+  }
+  el.innerHTML = 'Kayıtlı filtreler: ' + presetDizini
+    .map((p) => `<button type="button" class="linkgibi atama-preset-duzenle" data-id="${esc(p.id)}">${esc(p.isim)}</button>`)
+    .join(' · ');
 }
 
 async function atamaUygula(kategori, presetId) {
@@ -1117,6 +1133,7 @@ function sekmeKur() {
         if (!presetDizini.length) {
           getir('/api/kategori-presetleri').then((p) => { presetDizini = p; }).catch((e) => hata(e.message));
         }
+        atamaKayitliFiltreleriCiz().catch((e) => hata(e.message));
       } else if (dugme.dataset.tab === 'kullanicilar') {
         Promise.all([yukleKullanicilar(), yukleGizliCihazlar(), yukleDenetim(), yukleCihazGruplari()])
           .catch((e) => hata(e.message));
@@ -1333,6 +1350,18 @@ function olaylariBagla() {
     const kapsam = kapsamTipi === 'grup' ? $('atama-grup').value : $('atama-cihaz').value;
     if (!kapsam) return;
     atamaHedefiUygula(kapsamTipi, kapsam).catch((err) => hata(err.message));
+  });
+
+  $('atama-yeni-preset').addEventListener('click', () => {
+    presetDialogAc(null).catch((err) => hata(err.message));
+  });
+
+  document.addEventListener('click', (e) => {
+    const dugme = e.target.closest('.atama-preset-duzenle');
+    if (!dugme) return;
+    const preset = presetDizini.find((p) => String(p.id) === dugme.dataset.id);
+    if (!preset) return;
+    presetDialogAc(preset).catch((err) => hata(err.message));
   });
 
   // ------------------------------------------------------------ cihazgrup
