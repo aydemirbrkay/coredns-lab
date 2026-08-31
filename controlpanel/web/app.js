@@ -1229,13 +1229,31 @@ function olaylariBagla() {
   });
 
   // ---------------------------------------------------- preset olusturucu
-  $('preset-ac').addEventListener('click', async () => {
+  let presetDuzenlenenId = null; // null = olustur modu, sayi = duzenle modu
+
+  async function presetDialogAc(preset) {
     $('preset-form').reset();
     $('preset-hata').hidden = true;
-    presetPlatformSecim = new Map();
+    presetDuzenlenenId = preset ? preset.id : null;
+    $('preset-baslik').textContent = preset ? 'Filtreyi düzenle' : 'Yeni kategori filtresi';
+
     preskatSecenekleriDoldur();
+
+    presetPlatformSecim = new Map();
+    if (preset) {
+      $('preset-isim').value = preset.isim;
+      $('preset-kategori').value = preset.taban_kategori;
+      for (const g of (preset.girdiler || [])) {
+        presetPlatformSecim.set(g.servis_id, g.aksiyon);
+      }
+    }
+
     await presetPlatformlariCiz().catch((e) => hata(e.message));
     $('preset-kutu').showModal();
+  }
+
+  $('preset-ac').addEventListener('click', () => {
+    presetDialogAc(null).catch((e) => hata(e.message));
   });
 
   $('preset-vazgec').addEventListener('click', () => $('preset-kutu').close());
@@ -1257,7 +1275,7 @@ function olaylariBagla() {
     try {
       const girdiler = [...presetPlatformSecim.entries()]
         .map(([servis_id, aksiyon]) => ({ servis_id, aksiyon }));
-      await yolla('POST', '/api/kategori-presetleri', {
+      const govde = {
         isim: $('preset-isim').value.trim(),
         taban_kategori: $('preset-kategori').value,
         // Listelenmeyen platformlar icin varsayilan hep "watch": zaten
@@ -1265,7 +1283,12 @@ function olaylariBagla() {
         // (bkz. dialog-govde'deki aciklama metni).
         varsayilan_aksiyon: 'watch',
         girdiler,
-      });
+      };
+      if (presetDuzenlenenId === null) {
+        await yolla('POST', '/api/kategori-presetleri', govde);
+      } else {
+        await yolla('PUT', `/api/kategori-presetleri/${presetDuzenlenenId}`, govde);
+      }
       $('preset-kutu').close();
       hata(null);
       await yuklePresetler();
