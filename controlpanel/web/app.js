@@ -384,6 +384,7 @@ async function yuklePresetler() {
 
   if (!$('tab-filtreatama').hidden) {
     await atamaKayitliFiltreleriCiz();
+    if (atamaHedef) await atamaKategorileriCiz();
   }
 }
 
