@@ -11,9 +11,16 @@
 
     querylog {
         dsn     querylog.db
-        buffer  8192
-        batch   256
-        flush   500ms
+        # Grup 7.2: sink artik istemci IP'sine gore 8 PARALEL shard'a
+        # bolunuyor (bkz. querylog/sink.go) -- buffer/batch SHARD BASINA,
+        # toplam kapasite bunun 8 kati. Degerler yapilacaklar.md'deki ham
+        # "1M/65536" hedeflerinden BILEREK kucuk (bkz. querylog/setup.go
+        # defaultConfig yorumu): bu makine icin olculmus, guvenli bir
+        # buyume (toplam ~262K kayit / ~64 MB bos yapi), gelisiguzel
+        # buyuk bir sayi degil.
+        buffer  32768
+        batch   2048
+        flush   250ms
         # console on: her sorgu konsola da basilir. Bu, veritabanindan
         # BAGIMSIZ ikinci bir kopyadir ve hicbir erisim denetiminden
         # gecmez -- terminal gecmisinde ve kaydirma tamponunda kalir.
@@ -40,18 +47,33 @@
     # yalnizca panelden eklenen satirlarla olusur.
     #
     # uyari_ip: "deny" aksiyonunun dondurecegi adres. Bu adreste kucuk bir
-    # HTTP sunucusu "bu site engellendi" sayfasini sunar. Yalnizca bu
-    # makineden test ediyorsan 127.0.0.1 yeterli; agdaki DIGER cihazlarin
-    # da uyari sayfasini gorebilmesi icin buraya bu makinenin LAN adresini
-    # yaz (Corefile'in basindaki "bind" satirinda gorunen adres).
+    # HTTP sunucusu "bu site engellendi" sayfasini sunar (her zaman 80/443
+    # portlarinda -- tarayici http(s):// isteginde port yazmadan bu
+    # portlara baglanir, baska bir port yapilandirilamaz).
     #
-    # Port 80 BILEREK: tarayici engellenen siteye giderken port yazmaz.
-    # Port doluysa sunucu acilmaz ama engelleme yine calisir -- yalnizca
-    # uyari sayfasi yerine baglanti hatasi gorunur.
+    # ADANMIS (bu makinenin ana LAN adresinden AYRI) bir ikincil IP
+    # kullanilmasi ONERILIR: boylece port 80/443 baska hicbir servisle
+    # (IIS, gelistirme sunucusu, panelin kendisi...) CAKISMAZ. Ikincil
+    # adres eklemek icin (yonetici PowerShell):
+    #   New-NetIPAddress -InterfaceAlias "Wi-Fi" -IPAddress 10.38.0.99 -PrefixLength 24
+    # Yalnizca bu makineden test ediyorsan 127.0.0.1 de yeterli; agdaki
+    # DIGER cihazlarin uyari sayfasini gorebilmesi icin LAN'da erisilebilir
+    # bir adres gerekir.
+    #
+    # ACILISTA DOGRULANIR: adres bu makinenin hicbir ag arayuzune ait
+    # degilse gurultulu bir uyari basilir (bkz. dnsfilter/uyari.go:uyariIPMakineyeAitMi).
+    # BOS BIRAKILIRSA "deny" NXDOMAIN'e (block gibi) duser -- sessizce izin
+    # vermek "engelledim" denen bir kurali fiilen etkisiz birakirdi.
     dnsfilter {
-        uyari_ip   127.0.0.1
-        uyari_port 80
+        uyari_ip 10.38.0.13
     }
+
+    # Grup 7.5: Prometheus metrikleri (CoreDNS'in kendi yerlesik eklentisi,
+    # ayrica kod gerektirmiyor -- main.go zaten tum core/plugin'leri
+    # gomuyor). localhost:9153/metrics adresinde acilir, yalnizca bu
+    # makineden erisilebilir. tools/yukteknik yuk testi sirasindaki GC
+    # duraklamasini buradan okuyor.
+    prometheus 127.0.0.1:9153
 
     # Panel DNS zincirine girmez, yalnizca bir HTTP sunucusu baslatir.
     #
@@ -77,7 +99,20 @@
     #
     # Kayitlari BOZMAZ: main.go querylog'u cache'ten ONCE zincire koyuyor,
     # bu yuzden onbellekten karsilanan sorgular da kaydediliyor. Dogrulandi.
-    cache 300
+    #
+    # Grup 7.4: varsayilan kapasite (256 shard * 39 = 9984 kayit) bir ev
+    # aginin gordugu farkli alan adi cesitliligi icin dar -- success/denial
+    # ACIKCA buyutuldu. yapilacaklar.md'deki ham rakamlar (success 2.000.000,
+    # denial 500.000) 100.000+ sorgu/sn hedefi icindi ve BILEREK
+    # KULLANILMADI: bu makine (ev agi, tek Windows kutusu) icin olcusuz
+    # bellek harcardi (her kayit ~100-300 bayt, 2M kayit tek basina
+    # yuzlerce MB). success 100.000 / denial 20.000, gercekci bir ev agi
+    # trafiginin (birkac bin farkli alan adi) KAT KAT uzerinde bir tavan
+    # sagliyor, birkac on MB'la.
+    cache 300 {
+        success 100000 300 30
+        denial  20000  30  5
+    }
 
     # Ust akisa TLS ile gidiliyor (DoT, 853 portu).
     #
