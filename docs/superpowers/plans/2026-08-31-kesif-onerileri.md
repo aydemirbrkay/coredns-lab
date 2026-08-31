@@ -270,6 +270,13 @@ func TestKesifOnaylaElleKaydinUzerineYazmaz(t *testing.T) {
 			t.Errorf("elle kayit ezildi: %+v", g)
 		}
 	}
+
+	// Siniflandirma yazilmasa da ADMININ ONAY KARARI gecerli olmali --
+	// oneri 'bekliyor' listesinde KALMAMALI (final inceleme, Important #2).
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 0 {
+		t.Fatalf("elle korumasi nedeniyle yazilmayan oneri hala bekliyor listesinde: %+v", oneriler)
+	}
 }
 
 func TestKesifReddetBirDahaOnerilmez(t *testing.T) {
@@ -442,16 +449,19 @@ func (s *Store) kesifTopluOnaylaIc(idler []int64, kullanici, kapsamModu string) 
 		return fmt.Errorf("desteklenmeyen kapsam modu: %q", kapsamModu)
 	}
 
+	// ADIM 1: OKU + KARAR VER (yazma yok). Salt-okunur bir tx icinde --
+	// birden fazla SELECT'in tutarli bir anlik goruntude kalmasi icin,
+	// ama bu asamada hicbir UPDATE/INSERT yapilmiyor.
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("kesif onayi baslatilamadi: %w", err)
 	}
-	defer tx.Rollback() //nolint:errcheck // Commit basariliysa etkisiz
-
 	var girdiler []KategoriGirdisi
+	var islenecekIdler []int64
 	for _, id := range idler {
 		k, err := kesifOneriGetir(tx, id)
 		if err != nil {
+			tx.Rollback() //nolint:errcheck
 			return err
 		}
 		if k.Durum != "bekliyor" {
@@ -476,6 +486,7 @@ func (s *Store) kesifTopluOnaylaIc(idler []int64, kullanici, kapsamModu string) 
 		var mevcutKaynak string
 		err = tx.QueryRow(`SELECT kaynak FROM kategori_domain WHERE domain = ?`, k.Domain).Scan(&mevcutKaynak)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			tx.Rollback() //nolint:errcheck
 			return fmt.Errorf("mevcut siniflandirma kontrol edilemedi: %w", err)
 		}
 		if mevcutKaynak != KaynakElle {
@@ -483,18 +494,51 @@ func (s *Store) kesifTopluOnaylaIc(idler []int64, kullanici, kapsamModu string) 
 				Domain: k.Domain, Kategori: k.Kategori, ServisID: k.ServisID,
 			})
 		}
-
-		if _, err := tx.Exec(`UPDATE kesif_onerileri SET durum = 'onaylandi' WHERE id = ?`, id); err != nil {
-			return fmt.Errorf("oneri guncellenemedi: %w", err)
-		}
+		islenecekIdler = append(islenecekIdler, id)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("kesif onayi kaydedilemedi: %w", err)
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return fmt.Errorf("kesif onayi okuma islemi kapatilamadi: %w", err)
 	}
 
+	// ADIM 2: SINIFLANDIRMAYI YAZ. Bu BASARISIZ olursa HICBIR oneri
+	// 'onaylandi' isaretlenmedigi icin hepsi 'bekliyor' kalir -- admin
+	// tekrar onaylamayi denedigi zaman islem sessizce atlanmiyor,
+	// oldugu gibi yeniden denenir (bkz. asagidaki MIMARI DUZELTME notu).
+	//
+	// MIMARI DUZELTME (final inceleme, Important #1): onceki tasarimda
+	// oneri durumu ONCE 'onaylandi' isaretlenip SONRA KategoriYaz ayri
+	// bir islemde cagriliyordu -- KategoriYaz basarisiz olursa oneri
+	// KALICI OLARAK 'onaylandi' isaretli ama siniflandirma HIC
+	// yazilmamis kalirdi, VE bir sonraki deneme "zaten islenmis"
+	// diyerek sessizce atlardi (veri kaybi, sessiz ve KURTARILAMAZ).
+	// Sirayi degistirerek (once yaz, SONRA isaretle) bu risk ortadan
+	// kalkiyor: yazma basarisiz olursa hicbir sey isaretlenmedigi icin
+	// guvenli sekilde yeniden denenebilir.
 	if len(girdiler) > 0 {
 		if err := s.KategoriYaz(girdiler, KaynakElle); err != nil {
 			return fmt.Errorf("kategori_domain yazilamadi: %w", err)
+		}
+	}
+
+	// ADIM 3: ONERILERI ISARETLE. Bu noktada siniflandirma zaten
+	// basariyla yazildi (ya da hic yazilacak bir sey yoktu) -- SADECE
+	// simdi 'onaylandi' isaretleniyor. Bu adim basarisiz olsa bile
+	// (cok dusuk ihtimal, ayni DB) en kotu durum zararsiz: oneri hala
+	// 'bekliyor' gorunur, bir sonraki onay denemesi AYNI (zaten dogru)
+	// veriyi tekrar yazar -- veri kaybi degil, zararsiz tekrar.
+	if len(islenecekIdler) > 0 {
+		tx2, err := s.db.Begin()
+		if err != nil {
+			return fmt.Errorf("kesif onayi isaretleme baslatilamadi: %w", err)
+		}
+		defer tx2.Rollback() //nolint:errcheck // Commit basariliysa etkisiz
+		for _, id := range islenecekIdler {
+			if _, err := tx2.Exec(`UPDATE kesif_onerileri SET durum = 'onaylandi' WHERE id = ?`, id); err != nil {
+				return fmt.Errorf("oneri guncellenemedi: %w", err)
+			}
+		}
+		if err := tx2.Commit(); err != nil {
+			return fmt.Errorf("kesif onayi kaydedilemedi: %w", err)
 		}
 	}
 	return nil
