@@ -44,7 +44,8 @@ func kurallarla(t *testing.T, kurallar ...storage.Kural) (*DNSFilter, *altHalka)
 
 func sorgulaTip(t *testing.T, f *DNSFilter, ad string, tip uint16) (*dns.Msg, *karar.Karar, int) {
 	t.Helper()
-	ctx, k := karar.Ekle(context.Background())
+	k := &karar.Karar{}
+	ctx := karar.Ekle(context.Background(), k)
 	r := new(dns.Msg)
 	r.SetQuestion(dns.Fqdn(ad), tip)
 	y := &yakalayici{ResponseWriter: &test.ResponseWriter{}}
@@ -58,6 +59,22 @@ func sorgulaTip(t *testing.T, f *DNSFilter, ad string, tip uint16) (*dns.Msg, *k
 func sorgula(t *testing.T, f *DNSFilter, ad string) (*dns.Msg, *karar.Karar, int) {
 	t.Helper()
 	return sorgulaTip(t, f, ad, dns.TypeA)
+}
+
+// sorgulaIP, belirli bir istemci IP'siyle sorgu gonderir -- cihaz>grup>
+// global oncelik testleri hangi cihazdan geldigine bagli.
+func sorgulaIP(t *testing.T, f *DNSFilter, ad, clientIP string) (*dns.Msg, *karar.Karar, int) {
+	t.Helper()
+	k := &karar.Karar{}
+	ctx := karar.Ekle(context.Background(), k)
+	r := new(dns.Msg)
+	r.SetQuestion(dns.Fqdn(ad), dns.TypeA)
+	y := &yakalayici{ResponseWriter: &test.ResponseWriter{RemoteIP: clientIP}}
+	rcode, err := f.ServeDNS(ctx, y, r)
+	if err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	return y.msg, k, rcode
 }
 
 // VARSAYILAN: kural yoksa hicbir sey engellenmez. Projenin acik kurali.
@@ -148,8 +165,10 @@ func TestDenyUyariIPsiDondurur(t *testing.T) {
 // block gibi davranmali. Aksi halde "engelledim" denen bir kural fiilen
 // hicbir sey yapmazdi.
 func TestDenyUyariIPsiYoksaBlockGibiDavranir(t *testing.T) {
-	d := &FiltreDurumu{Kurallar: domainmatch.Yeni[storage.Kural]()}
-	d.Kurallar.Ekle("instagram.com", storage.Kural{ID: 3, Hedef: "instagram.com", Aksiyon: "deny"})
+	d := &FiltreDurumu{Kurallar: map[string]*domainmatch.Trie[storage.Kural]{
+		kapsamGlobal: domainmatch.Yeni[storage.Kural](),
+	}}
+	d.Kurallar[kapsamGlobal].Ekle("instagram.com", storage.Kural{ID: 3, Hedef: "instagram.com", Aksiyon: "deny"})
 	alt := &altHalka{}
 	f := &DNSFilter{Next: alt} // UyariIP YOK
 	f.DurumuAyarla(d)
@@ -196,8 +215,10 @@ func TestEtiketSiniriAsilmaz(t *testing.T) {
 // AAAA sorgusunda deny, AAAA kaydi donmeli -- A kaydi donmek protokol
 // ihlali olur ve bazi cozumleyicilerde cevap yok sayilir.
 func TestDenyAAAASorgusundaAAAADondurur(t *testing.T) {
-	d := &FiltreDurumu{Kurallar: domainmatch.Yeni[storage.Kural]()}
-	d.Kurallar.Ekle("instagram.com", storage.Kural{Hedef: "instagram.com", Aksiyon: "deny"})
+	d := &FiltreDurumu{Kurallar: map[string]*domainmatch.Trie[storage.Kural]{
+		kapsamGlobal: domainmatch.Yeni[storage.Kural](),
+	}}
+	d.Kurallar[kapsamGlobal].Ekle("instagram.com", storage.Kural{Hedef: "instagram.com", Aksiyon: "deny"})
 	alt := &altHalka{}
 	f := &DNSFilter{Next: alt, UyariIP: net.ParseIP("192.168.1.10"), UyariIPv6: net.ParseIP("fd00::1")}
 	f.DurumuAyarla(d)
@@ -227,7 +248,8 @@ func TestDenyAAAAIPv6YoksaBosCevapDoner(t *testing.T) {
 	}
 }
 
-// Karar tasiyicisi YOKSA (querylog zincirde degil) filtre yine calismali.
+// Karar tasiyicisi YOKSA (querylog zincirde degil, ctx'e hic Ekle
+// cagrilmamis) filtre yine calismali.
 func TestTasiyiciYokkenCalisir(t *testing.T) {
 	f, alt := kurallarla(t, storage.Kural{Hedef: "instagram.com", Aksiyon: "block"})
 
@@ -270,5 +292,148 @@ func TestEngellemeWriteMsgKullanir(t *testing.T) {
 	}
 	if !msg.Response {
 		t.Error("cevap bayragi kurulmamis")
+	}
+}
+
+// Cihaz>grup>global oncelik matrisi. Her satir bagimsiz bir kombinasyon:
+// hangi kapsamlarda kural var, hangisi kazanmali.
+func TestCihazGrupGlobalOncelikMatrisi(t *testing.T) {
+	kural := func(kapsamTipi, kapsam, aksiyon string) storage.Kural {
+		return storage.Kural{
+			HedefTipi: "domain", Hedef: "site.com", Aksiyon: aksiyon,
+			KapsamTipi: kapsamTipi, Kapsam: kapsam,
+		}
+	}
+
+	testler := []struct {
+		ad            string
+		kurallar      []storage.Kural
+		cihazGruplari map[string]string
+		clientIP      string
+		beklenen      string // "" = kural yok, izin
+	}{
+		{
+			ad:       "yalniz global -> global kazanir",
+			kurallar: []storage.Kural{kural("global", "", "block")},
+			clientIP: "10.0.0.5",
+			beklenen: "block",
+		},
+		{
+			ad: "cihaz + global -> cihaz kazanir",
+			kurallar: []storage.Kural{
+				kural("global", "", "block"),
+				kural("cihaz", "10.0.0.5", "allow"),
+			},
+			clientIP: "10.0.0.5",
+			beklenen: "allow",
+		},
+		{
+			ad: "grup + global, cihazin grubu var -> grup kazanir",
+			kurallar: []storage.Kural{
+				kural("global", "", "allow"),
+				kural("grup", "misafir", "block"),
+			},
+			cihazGruplari: map[string]string{"10.0.0.5": "misafir"},
+			clientIP:      "10.0.0.5",
+			beklenen:      "block",
+		},
+		{
+			ad: "cihaz + grup + global -> cihaz kazanir",
+			kurallar: []storage.Kural{
+				kural("global", "", "block"),
+				kural("grup", "misafir", "block"),
+				kural("cihaz", "10.0.0.5", "allow"),
+			},
+			cihazGruplari: map[string]string{"10.0.0.5": "misafir"},
+			clientIP:      "10.0.0.5",
+			beklenen:      "allow",
+		},
+		{
+			ad: "grup kurali var ama cihazin grubu yok -> global'e duser",
+			kurallar: []storage.Kural{
+				kural("global", "", "allow"),
+				kural("grup", "misafir", "block"),
+			},
+			clientIP: "10.0.0.9", // cihazGruplari'nda yok
+			beklenen: "allow",
+		},
+		{
+			ad: "cihazin grubu var ama o grup icin kural yok -> global'e duser",
+			kurallar: []storage.Kural{
+				kural("global", "", "block"),
+			},
+			cihazGruplari: map[string]string{"10.0.0.5": "calisan"},
+			clientIP:      "10.0.0.5",
+			beklenen:      "block",
+		},
+	}
+
+	for _, tt := range testler {
+		t.Run(tt.ad, func(t *testing.T) {
+			f, _ := durumlaCihaz(t, tt.kurallar, tt.cihazGruplari)
+			_, k, _ := sorgulaIP(t, f, "site.com", tt.clientIP)
+
+			if tt.beklenen == "" {
+				if k.Aksiyon != karar.Allow || k.KuralID != "" {
+					t.Errorf("kural yok bekleniyordu, alindi: %+v", k)
+				}
+				return
+			}
+			gorunenAksiyon := k.Aksiyon
+			if gorunenAksiyon == "" {
+				gorunenAksiyon = "allow"
+			}
+			if gorunenAksiyon != tt.beklenen {
+				t.Errorf("aksiyon = %q, %q bekleniyordu", gorunenAksiyon, tt.beklenen)
+			}
+		})
+	}
+}
+
+// KURAL KALDIRILINCA SITE HIZLICA ACILMALI.
+//
+// Bizim tarafimiz aninda doner (trie yeniden kurulur), ama istemci
+// ONBELLEGI araya giriyor. NXDOMAIN'in ne kadar onbelleklenecegi
+// AUTHORITY bolumundeki SOA kaydinin MINIMUM alanindan gelir (RFC 2308).
+// SOA YOKSA cozumleyici kendi varsayilanini kullanir -- Windows'ta bu
+// dakikalar surebilir ve kullanici kurali kaldirmasina ragmen siteye
+// giremez ("panelde sildim ama olmadi").
+//
+// Bu yuzden NXDOMAIN cevabina KISA negatif TTL tasiyan bir SOA koyuyoruz.
+func TestBlockCevabiKisaNegatifTTLTasir(t *testing.T) {
+	f, _ := kurallarla(t, storage.Kural{Hedef: "instagram.com", Aksiyon: "block"})
+
+	msg, _, _ := sorgula(t, f, "instagram.com")
+	if msg == nil {
+		t.Fatal("cevap yazilmadi")
+	}
+	if len(msg.Ns) == 0 {
+		t.Fatal("authority bolumu bos: SOA yok, negatif onbellek suresi istemciye kaliyor")
+	}
+
+	soa, ok := msg.Ns[0].(*dns.SOA)
+	if !ok {
+		t.Fatalf("authority kaydi SOA degil: %T", msg.Ns[0])
+	}
+	if soa.Minttl > engellenenTTL {
+		t.Errorf("SOA minimum TTL = %d, en fazla %d olmaliydi", soa.Minttl, engellenenTTL)
+	}
+	if soa.Hdr.Ttl > engellenenTTL {
+		t.Errorf("SOA kayit TTL = %d, en fazla %d olmaliydi", soa.Hdr.Ttl, engellenenTTL)
+	}
+}
+
+// SOA'nin sahibi (owner) sorgulanan adin KOK ALANI olmali: istemciler
+// negatif onbellegi bu ada gore tutar. Sorgunun tam adini koymak, alt
+// alan adlari icin onbellegin paylasilmamasina yol acar.
+func TestBlockSoaKokAlanAdinaAit(t *testing.T) {
+	f, _ := kurallarla(t, storage.Kural{Hedef: "instagram.com", Aksiyon: "block"})
+
+	msg, _, _ := sorgula(t, f, "cdn.instagram.com")
+	if msg == nil || len(msg.Ns) == 0 {
+		t.Fatal("SOA yok")
+	}
+	if got := msg.Ns[0].Header().Name; got != "cdn.instagram.com." {
+		t.Errorf("SOA sahibi = %q, sorgulanan ad olmaliydi", got)
 	}
 }

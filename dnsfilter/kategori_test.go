@@ -10,24 +10,67 @@ import (
 )
 
 // durumla, verilen kurallar ve siniflandirmalarla bir filtre kurar.
+// Kurallar KENDI kapsam_tipi/kapsam alanlarina gore dogru haritaya
+// dagitilir (Dilim 4) -- bos/global ise bosGlobalDurum'un kullandigi
+// "kapsamGlobal" anahtarina gider.
+//
+// kurallariYukle (setup.go) ile KASITLI OLARAK PARALEL: o gercek
+// veritabanindan okuyup ayni dagitim mantigini uyguluyor, bu ise ayni
+// mantigi DB'siz, hizli birim testleri icin tekrarliyor. Ikisi
+// AYRISIRSA testler gercek davranisi kanitlamaz -- degisiklik yapan
+// biri digerini unutursa bu fonksiyonu da guncellemeli.
 func durumla(t *testing.T, kurallar []storage.Kural, siniflar map[string]Siniflandirma) (*DNSFilter, *altHalka) {
 	t.Helper()
 
-	d := &FiltreDurumu{
-		Kurallar:          domainmatch.Yeni[storage.Kural](),
-		Siniflandirmalar:  domainmatch.Yeni[Siniflandirma](),
-		ServisKurallari:   map[string]storage.Kural{},
-		KategoriKurallari: map[string]storage.Kural{},
-	}
-	for _, k := range kurallar {
-		switch k.HedefTipi {
-		case "servis":
-			d.ServisKurallari[k.Hedef] = k
-		case "kategori":
-			d.KategoriKurallari[k.Hedef] = k
-		default:
-			d.Kurallar.Ekle(k.Hedef, k)
+	// servisAlanAdlari, "benzeri" kurallarindaki BILINEN MARKA kisayolu
+	// icin: kurallariYukle'deki AYNI turetme, siniflar'dan (girdiler'in
+	// test karsiligi).
+	servisAlanAdlari := map[string][]string{}
+	for alan, s := range siniflar {
+		if s.ServisID == "" {
+			continue
 		}
+		servisAlanAdlari[s.ServisID] = append(servisAlanAdlari[s.ServisID], alan)
+	}
+
+	d := bosGlobalDurum()
+	for _, k := range kurallar {
+		kapsam := kapsamGlobal
+		if k.KapsamTipi != "" && k.KapsamTipi != "global" {
+			kapsam = k.KapsamTipi + ":" + k.Kapsam
+		}
+		if d.Kurallar[kapsam] == nil {
+			d.Kurallar[kapsam] = domainmatch.Yeni[storage.Kural]()
+		}
+		if d.ServisKurallari[kapsam] == nil {
+			d.ServisKurallari[kapsam] = map[string]storage.Kural{}
+		}
+		if d.KategoriKurallari[kapsam] == nil {
+			d.KategoriKurallari[kapsam] = map[string]storage.Kural{}
+		}
+		if d.BenzeriOtomatlari[kapsam] == nil {
+			d.BenzeriOtomatlari[kapsam] = domainmatch.YeniOtomat[storage.Kural]()
+		}
+
+		switch {
+		case k.HedefTipi == "servis":
+			d.ServisKurallari[kapsam][k.Hedef] = k
+		case k.HedefTipi == "kategori":
+			d.KategoriKurallari[kapsam][k.Hedef] = k
+		case k.HedefTipi == "domain" && k.Esleme == "benzeri":
+			if alanlar, biliniyor := servisAlanAdlari[k.Hedef]; biliniyor {
+				for _, alan := range alanlar {
+					d.Kurallar[kapsam].Ekle(alan, k)
+				}
+			} else {
+				d.BenzeriOtomatlari[kapsam].Ekle(k.Hedef, k)
+			}
+		default:
+			d.Kurallar[kapsam].Ekle(k.Hedef, k)
+		}
+	}
+	for _, otomat := range d.BenzeriOtomatlari {
+		otomat.Kur()
 	}
 	for alan, s := range siniflar {
 		d.Siniflandirmalar.Ekle(alan, s)
@@ -36,6 +79,15 @@ func durumla(t *testing.T, kurallar []storage.Kural, siniflar map[string]Sinifla
 	alt := &altHalka{}
 	f := &DNSFilter{Next: alt, UyariIP: net.ParseIP("192.168.1.10")}
 	f.DurumuAyarla(d)
+	return f, alt
+}
+
+// durumlaCihaz, durumla'nin cihaz gruplarini da ayarlayabilen surumu --
+// cihaz>grup>global oncelik testleri icin.
+func durumlaCihaz(t *testing.T, kurallar []storage.Kural, cihazGruplari map[string]string) (*DNSFilter, *altHalka) {
+	t.Helper()
+	f, alt := durumla(t, kurallar, nil)
+	f.suankiDurum().CihazGruplari = cihazGruplari
 	return f, alt
 }
 

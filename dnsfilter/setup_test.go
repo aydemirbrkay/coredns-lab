@@ -1,10 +1,51 @@
 package dnsfilter
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/coredns/caddy"
+
+	"github.com/aydemirbrkay/coredns-lab/internal/state"
 )
+
+// TestMain, kurallariYukle'nin okudugu state.Store()'u test binary'si
+// basina BIR KEZ kurar (state paketi tek ornek tutuyor, bkz.
+// controlpanel/api_test.go'daki ayni desen/gerekce). OpenObserve
+// BAGLANMIYOR -- kurallariYukle yalnizca DURUM okumalari
+// (Kurallar/KategoriGirdileri/CihazGruplari) yapiyor, log tarafina hic
+// dokunmuyor.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "dnsfilter-test-*")
+	if err != nil {
+		panic(err)
+	}
+	if err := state.Init(filepath.Join(dir, "test.db")); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+// TestKurallariYukleCihazGruplariniYukler, kurallariYukle'nin
+// store.CihazGruplari()'ni okuyup FiltreDurumu.CihazGruplari'e dogru
+// aktardigini dogrular -- cihaz>grup>global eslesmenin dayandigi verinin
+// GERCEKTEN veritabanindan geldigini kanitlayan tek entegrasyon testi.
+func TestKurallariYukleCihazGruplariniYukler(t *testing.T) {
+	store := state.Store()
+	if err := store.CihazGrubuYaz("192.168.1.50", "misafir"); err != nil {
+		t.Fatalf("CihazGrubuYaz: %v", err)
+	}
+	t.Cleanup(func() { store.CihazGrubuYaz("192.168.1.50", "") })
+
+	f := &DNSFilter{}
+	kurallariYukle(f)
+
+	d := f.suankiDurum()
+	if d.CihazGruplari["192.168.1.50"] != "misafir" {
+		t.Errorf("cihaz grubu yuklenmedi: %+v", d.CihazGruplari)
+	}
+}
 
 // Blok yazilmazsa eklenti calismali: "deny" o zaman NXDOMAIN'e duser
 // (bkz. TestDenyUyariIPsiYoksaBlockGibiDavranir) ama watch/block calisir.
@@ -67,31 +108,16 @@ func TestParseGecersizKisaBicimReddedilir(t *testing.T) {
 	}
 }
 
-func TestParseUyariPort(t *testing.T) {
-	cfg, err := parse(caddy.NewTestController("dns", `dnsfilter {
-		uyari_ip   192.168.1.10
-		uyari_port 8081
-	}`))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if cfg.uyariPort != 8081 {
-		t.Errorf("uyari_port = %d", cfg.uyariPort)
-	}
-}
-
-// Gecersiz port SESSIZ kabul edilmemeli: 0 ya da 70000 yazan biri
-// "uyari sayfasi acilmiyor" diye ararken sorunun kendi ayarinda
-// oldugunu goremezdi.
-func TestParseGecersizPortReddedilir(t *testing.T) {
-	for _, girdi := range []string{
-		`dnsfilter { uyari_port 0 }`,
-		`dnsfilter { uyari_port 70000 }`,
-		`dnsfilter { uyari_port -1 }`,
-		`dnsfilter { uyari_port abc }`,
-	} {
-		if _, err := parse(caddy.NewTestController("dns", girdi)); err == nil {
-			t.Errorf("kabul edildi, reddedilmeliydi: %s", girdi)
-		}
+// GRUP 6.2: "uyari_port" ARTIK BIR COREFILE DIREKTIFI DEGIL -- 80 disinda
+// bir deger tarayicinin davranisini degistirmiyor (tarayici http://
+// isteginde HER ZAMAN 80'e baglanir), yalnizca sayfayi GORUNMEZ kiliyordu
+// (kullanici deger yazar, sayfa hicbir zaman acilmaz, "calismiyor" diye
+// saatlerce arar). Yanlis kullanima acik bir ayari Corefile'da tutmanin
+// faydasi yok -- testlerin ihtiyac duydugu port hala bir fonksiyon
+// argumani olarak KODDA duruyor (bkz. uyariSunucusuBaslat, uyari_test.go),
+// yalnizca DISA (Corefile'a) acilmiyor.
+func TestParseUyariPortArtikBilinmeyenAyar(t *testing.T) {
+	if _, err := parse(caddy.NewTestController("dns", `dnsfilter { uyari_port 8081 }`)); err == nil {
+		t.Error("uyari_port kabul edildi, reddedilmeliydi (Grup 6.2: kaldirildi)")
 	}
 }

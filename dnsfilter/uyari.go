@@ -1,6 +1,7 @@
 package dnsfilter
 
 import (
+	"crypto/tls"
 	_ "embed"
 	"fmt"
 	"html"
@@ -9,20 +10,69 @@ import (
 	"time"
 )
 
-// varsayilanUyariPort, uyari sayfasi sunucusunun portu.
+// varsayilanUyariPort, uyari sayfasi sunucusunun (HTTP bacagi) portu.
 //
 // 80 BILEREK: tarayici engellenen siteye giderken port yazmaz. Baska bir
 // port secilirse kullanici uyari sayfasini HIC goremez -- tarayici 80'e
 // baglanmaya calisir ve "baglanti reddedildi" der.
 const varsayilanUyariPort = 80
 
+// uyariTLSPort, uyari sayfasinin HTTPS bacaginin portu. Bu, varsayilanUyariPort'un
+// AKSINE YAPILANDIRILAMAZ: tarayicilar https:// istekleri icin HER ZAMAN
+// 443'e baglanir, uyari_port ne olursa olsun -- HTTP'nin varsayilan olarak
+// hep 80 kullanmasiyla ayni gerekce (yukaridaki nota bak).
+const uyariTLSPort = 443
+
+// uyariIPMakineyeAitMi, verilen adresin bu makinenin AG ARAYUZLERINDEN
+// birine atanmis olup olmadigini soyler (Grup 6.3).
+//
+// NEDEN GEREKLI: uyari_ip yanlis yazilirsa (ornegin operator baska bir
+// cihazin adresini kopyalarsa) net.Listen zaten basarisiz olur, ama o
+// hata genel bir "cannot assign requested address" mesaji -- SORUNUN
+// NE OLDUGUNU (adresin bu makineye ait olmadigini) SOYLEMEZ. Bu kontrol,
+// bind DENEMEDEN ONCE ACIKCA soyleyen bir uyari uretebilmek icin var
+// (bkz. setup.go).
+//
+// nil IP icin GUVENLI: false, nil doner -- "deny" hic yapilandirilmamis
+// demektir, cagiran (setup.go) bu kontrolu zaten yalnizca uyari_ip
+// VERILMISSE cagiriyor ama savunma amacli burada da kontrol edildi.
+func uyariIPMakineyeAitMi(ip net.IP) (bool, error) {
+	if ip == nil {
+		return false, nil
+	}
+
+	adresler, err := net.InterfaceAddrs()
+	if err != nil {
+		return false, fmt.Errorf("ag arayuzleri okunamadi: %w", err)
+	}
+	for _, a := range adresler {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if ipNet.IP.Equal(ip) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // uyariSunucusuBaslat, "deny" aksiyonunun yonlendirdigi adreste uyari
-// sayfasini sunar.
+// sayfasini sunar -- hem duz HTTP (80) hem HTTPS (443, kendinden imzali)
+// bacagiyla. Ikisi de gerekli: tarayici http:// istekte 80'e, https://
+// istekte 443'e baglanir; bugun sitelerin buyuk cogunlugu HTTPS-only
+// oldugu icin yalnizca 80'i dinlemek "yonlendirilen siteye hic
+// baglanamiyorum" gibi gorunen bir davranisa yol acar (bkz. sertifika.go
+// dosyasindaki NEDEN GECERLI BIR SERTIFIKA IMKANSIZ notu).
 //
 // BASARISIZLIK DNS'I DURDURMAZ: port 80 doluysa (IIS, baska bir sunucu)
 // ya da adres bu makineye ait degilse yalnizca uyari basilir. Engelleme
 // calismaya devam eder; kullanici uyari sayfasi yerine bir baglanti
-// hatasi gorur -- istenmeyen ama kabul edilebilir bir bozulma.
+// hatasi gorur -- istenmeyen ama kabul edilebilir bir bozulma. HTTPS
+// bacagi (443) AYRICA best-effort: 80 basariyla acildiktan sonra 443
+// acilamazsa (izin, port dolu) yalnizca bir uyari loglanir, fonksiyon yine
+// basariyla doner -- 443 olmadan da HTTP siteler ve DNS engelleme/
+// yonlendirme calismaya devam eder.
 func uyariSunucusuBaslat(ip net.IP, port int) (kapat func(), err error) {
 	if ip == nil {
 		return func() {}, nil // "deny" yapilandirilmamis; sunucu gereksiz
@@ -53,7 +103,61 @@ func uyariSunucusuBaslat(ip net.IP, port int) (kapat func(), err error) {
 	}()
 	log.Infof("uyari sayfasi acik: http://%s", adres)
 
-	return func() { _ = sunucu.Close() }, nil
+	kapatTLS := uyariTLSSunucusuBaslat(ip)
+
+	return func() {
+		_ = sunucu.Close()
+		kapatTLS()
+	}, nil
+}
+
+// uyariTLSSunucusuBaslat, ayni uyari sayfasini HTTPS (443) uzerinden de
+// sunar. Sertifika kendinden imzali ve surec basina uretilir (bkz.
+// sertifika.go). Basarisizlik SESSIZCE (bir uyari loglanip) yutulur --
+// bu, ana HTTP sunucusunun (uyariSunucusuBaslat) yaninda IKINCIL,
+// "olsa iyi olur" bir katman.
+func uyariTLSSunucusuBaslat(ip net.IP) (kapat func()) {
+	_, kapat = uyariTLSSunucusuBaslatPort(ip, uyariTLSPort)
+	return kapat
+}
+
+// uyariTLSSunucusuBaslatPort, uyariTLSSunucusuBaslat'in port PARAMETRELI
+// hali. Ayri tutulma sebebi test edilebilirlik: gercek 443'u dinlemek
+// (sabit uyariTLSPort) testlerde baska bir yerel servisle (IIS Express,
+// baska bir gelistirme sunucusu) CAKISABILIR; testler bunun yerine 0
+// (isletim sisteminin sectigi bos bir port) gecirip donen adresi kullanir.
+func uyariTLSSunucusuBaslatPort(ip net.IP, port int) (adres string, kapat func()) {
+	der, anahtar, err := kendindenImzaliSertifikaUret(ip)
+	if err != nil {
+		log.Warningf("uyari sayfasi icin TLS sertifikasi uretilemedi, HTTPS siteler icin uyari sayfasi GOSTERILEMEYECEK: %v", err)
+		return "", func() {}
+	}
+
+	hedefAdres := net.JoinHostPort(ip.String(), fmt.Sprint(port))
+	tlsAyari := &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: anahtar}},
+	}
+	dinleyici, err := tls.Listen("tcp", hedefAdres, tlsAyari)
+	if err != nil {
+		log.Warningf("uyari sayfasi TLS %s adresinde acilamadi, HTTPS siteler icin uyari sayfasi GOSTERILEMEYECEK: %v", hedefAdres, err)
+		return "", func() {}
+	}
+	gercekAdres := dinleyici.Addr().String()
+
+	sunucu := &http.Server{
+		Handler:           uyariSayfasi(),
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+	}
+
+	go func() {
+		if err := sunucu.Serve(dinleyici); err != nil && err != http.ErrServerClosed {
+			log.Errorf("uyari sayfasi TLS sunucusu durdu: %v", err)
+		}
+	}()
+	log.Infof("uyari sayfasi (HTTPS, kendinden imzali -- tarayici guven uyarisi gosterecek) acik: https://%s", gercekAdres)
+
+	return gercekAdres, func() { _ = sunucu.Close() }
 }
 
 // uyariSayfasi, engelleme sayfasini ureten islev.
