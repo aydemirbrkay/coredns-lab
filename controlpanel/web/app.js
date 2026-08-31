@@ -179,10 +179,8 @@ function katPolitikaSecici(tip, hedef) {
   const mevcut = katKuralDizini.get(katKuralAnahtari(tip, hedef)) || '';
   const secenekler = [
     ['', 'kural yok'],
-    ['watch', 'izle'],
     ['block', 'engelle'],
     ['deny', 'yönlendir'],
-    ['allow', 'izin ver'],
   ].map(([deger, etiket]) =>
     `<option value="${esc(deger)}"${deger === mevcut ? ' selected' : ''}>${esc(etiket)}</option>`
   ).join('');
@@ -223,8 +221,12 @@ async function yukleKategoriler() {
         <td>${esc(katAd(k))}</td>
         <td class="num">${sayi(sayimlar[k])}</td>
         <td>${katPolitikaSecici('kategori', k)}</td>
+        <td>
+          <button type="button" class="ghost kat-goruntule" data-kategori="${esc(k)}">Görüntüle</button>
+          <button type="button" class="ghost kat-yeni" data-kategori="${esc(k)}">New</button>
+        </td>
       </tr>`).join('')
-    : '<tr class="bos"><td colspan="3">Sınıflandırma yok.</td></tr>';
+    : '<tr class="bos"><td colspan="4">Sınıflandırma yok.</td></tr>';
 
   const secenekler = kategoriler
     .map((k) => `<option value="${esc(k)}">${esc(katAd(k))}</option>`).join('');
@@ -232,17 +234,14 @@ async function yukleKategoriler() {
     $('kat-secim').innerHTML = secenekler;
     if (secili && kategoriler.indexOf(secili) >= 0) $('kat-secim').value = secili;
   }
-  $('kat-form-kategori').innerHTML = secenekler;
-
   const aktif = $('kat-secim').value;
   const servisler = (veri.servisler || []).filter((s) => !aktif || s.kategori === aktif);
   $('kat-servisler').innerHTML = servisler.length
     ? servisler.map((s) => `<tr>
         <td>${esc(s.ad)}</td>
         <td>${esc(katAd(s.kategori))}</td>
-        <td>${katPolitikaSecici('servis', s.id)}</td>
       </tr>`).join('')
-    : '<tr class="bos"><td colspan="3">Bu kategoride platform yok.</td></tr>';
+    : '<tr class="bos"><td colspan="2">Bu kategoride platform yok.</td></tr>';
 
   // Girdiler YALNIZCA secili kategori icin geliyor: katalog indirildiginde
   // binlerce satir olabilir ve hepsini her istekte cizmek paneli kilitlerdi.
@@ -263,60 +262,237 @@ async function yukleKategoriler() {
     : '<tr class="bos"><td colspan="5">Bu kategoride alan adı yok.</td></tr>';
 }
 
+// Kategori goruntule diyalogu: SALT OKUNUR, yalniz o kategorinin
+// platformlarini listeler -- ekleme burada yapilmiyor (bkz. kategoriYeniAc).
+function kategoriGoruntuleAc(kategori) {
+  $('kategori-goruntule-baslik').textContent = katAd(kategori);
+  const platformlar = [...servisDizini.values()].filter((s) => s.kategori === kategori);
+  $('kategori-goruntule-platformlar').innerHTML = platformlar.length
+    ? platformlar.map((s) => `<tr><td>${esc(s.ad)}</td><td>${esc(katAd(s.kategori))}</td></tr>`).join('')
+    : '<tr class="bos"><td colspan="2">Bu kategoride platform yok.</td></tr>';
+  $('kategori-goruntule-kutu').showModal();
+}
+
+// Kategori yeni-ekle diyalogu: var olan bir kategoriye ("New", satirdaki
+// dugme) ya da hic var olmayan yeni bir kategoriye (baslikaki "New",
+// kategori=null) domain/platform eklemek icin. Var olan kategoriden
+// acilinca kategori adi ONCEDEN DOLU gelir VE KILITLENIR (readOnly):
+// kullanici hangi kategoriye ekledigini yanlislikla degistirip baska bir
+// kategoriye yazmamali. Bastaki genel "New"den (kategori=null) acilinca
+// alan bos ve DUZENLENEBILIR kalir -- o zaman henuz hic kategori secilmis
+// degildir.
+function kategoriYeniAc(kategori) {
+  $('kategori-yeni-form').reset();
+  $('kategori-yeni-hata').hidden = true;
+  $('kategori-yeni-basari').hidden = true;
+  $('kategori-yeni-baslik').textContent = kategori ? katAd(kategori) + ' — yeni kayıt' : 'Yeni kategori';
+  $('kategori-yeni-kategori').value = kategori || '';
+  $('kategori-yeni-kategori').readOnly = Boolean(kategori);
+  $('kategori-yeni-kutu').showModal();
+}
+
+// Alan adindan basit bir platform kimligi (servis_id) turetir: TLD'nin
+// hemen solundaki etiket alinir ("ornekmarket.com" -> "ornekmarket",
+// "mail.google.com" -> "google"). Tam bir public-suffix listesi burada
+// GEREKSIZ -- bu, kullaniciya hic sorulmayan KIBAR bir varsayilan;
+// yanlis turetilse bile (nadir cok etiketli uzantilarda, orn.
+// "ornek.com.tr" -> "com") tek sonucu ayni kategoride ayri bir "platform"
+// satiri gorunmesidir, engelleme davranisini ETKILEMEZ.
+function alanAdindanPlatformTuret(domain) {
+  const etiketler = domain.toLowerCase().split('.').filter(Boolean);
+  if (etiketler.length < 2) return etiketler[0] || '';
+  return etiketler[etiketler.length - 2];
+}
+
 // ------------------------------------------------------------------ politika
 
-// Satirdaki dropdown, BU ALAN ADI ICIN TAM eslesen kurali gosterir.
-//
-// Neden tam eslesme: kural instagram.com'da olabilir ama satir
-// cdn.instagram.com olabilir. Dropdown'da "engelli" gostermek, kullaniciyi
-// "bu satira kural koymusum" sanmaya iter ve kaldirmaya calistiginda
-// silecek bir sey bulamaz. Etkin durum zaten yandaki KARAR rozetinde
-// gorunuyor -- o sunucudan geliyor ve sonek eslesmesini hesaba katiyor.
-function politikaHucresi(qname) {
-  if (!yoneticiMi()) return '';
-  const mevcut = kuralDizini.get(qname) || '';
-  const secenekler = [
-    ['', 'kural yok'],
-    ['watch', 'izle'],
-    ['block', 'engelle'],
-    ['deny', 'yönlendir'],
-    ['allow', 'izin ver'],
-  ].map(([deger, etiket]) =>
-    `<option value="${esc(deger)}"${deger === mevcut ? ' selected' : ''}>${esc(etiket)}</option>`
-  ).join('');
-
-  return `<select class="politika" data-qname="${esc(qname)}"
-                  aria-label="${esc(qname)} için politika">${secenekler}</select>`;
-}
-
-async function kuralUygula(qname, aksiyon) {
-  if (aksiyon === '') {
-    const kurallar = await getir('/api/kurallar');
-    const k = kurallar.find((x) => x.hedef === qname && x.hedef_tipi === 'domain');
-    if (k) await yolla('DELETE', `/api/kurallar/${k.id}`);
-  } else {
-    await yolla('POST', '/api/kurallar', { hedef: qname, aksiyon });
-  }
-  await kuralDizininiTazele();
-  if (!$('tab-kurallar').hidden) await yukleKurallar();
-}
+let kuralListesiOnbellek = []; // en son cekilen kurallar -- surukle-birak sirasi hesabi icin
 
 async function yukleKurallar() {
   const kurallar = await getir('/api/kurallar');
+  kuralListesiOnbellek = kurallar;
   await kuralDizininiTazele();
 
   const etiket = { watch: 'izle', block: 'engelle', deny: 'yönlendir', allow: 'izin ver' };
   const sinif = { watch: 'bypass', block: 'block', deny: 'block', allow: 'allow' };
+  const eslemeMetni = { tam: 'eşittir', alt_alan_adlari: 'benzeri', benzeri: 'tüm benzerleri' };
 
   $('kural-listesi').innerHTML = kurallar.length
-    ? kurallar.map((k) => `<tr>
+    ? kurallar.map((k) => `<tr draggable="true" class="kural-satir" data-id="${esc(k.id)}">
+        <td class="surukle-tutamac" title="Sürükleyerek sırala">⠿</td>
         <td class="qname">${esc(k.hedef)}</td>
+        <td>${esc(eslemeMetni[k.esleme] || k.esleme)}</td>
         <td><span class="etiket ${sinif[k.aksiyon] || 'pasif'}">${esc(etiket[k.aksiyon] || k.aksiyon)}</span></td>
         <td>${esc(k.olusturan || '–')}</td>
         <td>${esc(saat(k.olusturuldu, true))}</td>
         <td><button class="ghost kural-sil" data-id="${esc(k.id)}">Sil</button></td>
       </tr>`).join('')
-    : '<tr class="bos"><td colspan="5">Kural yok — hiçbir şey engellenmiyor.</td></tr>';
+    : '<tr class="bos"><td colspan="7">Kural yok — hiçbir şey engellenmiyor.</td></tr>';
+
+  // DNS adi kutusunun onerileri: kullanici yazarken zaten kural olan
+  // hedefler altta gorunsun ("fac" -> "facebook.com" gibi) -- aradigi
+  // ZATEN varsa boylece gorup tekrar ayni seyi eklemeye kalkismaz.
+  $('k-hedef-oneriler').innerHTML = kurallar
+    .map((k) => `<option value="${esc(k.hedef)}"></option>`).join('');
+}
+
+// Surukle-birak sonrasi yeni gorsel sirayi politika_kurallari.oncelik'e
+// yazar. Tam listeyi yeniden POST etmek yerine yalnizca ONCELIGI
+// DEGISEN satirlari gonderiyoruz -- surukleme genelde tabloyu ikiye
+// bolup az sayida satirin sirasini degistirir.
+async function kuralSirasiniKaydet() {
+  const satirlar = [...document.querySelectorAll('#kural-listesi tr.kural-satir')];
+  const guncellenecek = [];
+  satirlar.forEach((tr, i) => {
+    const k = kuralListesiOnbellek.find((x) => String(x.id) === tr.dataset.id);
+    if (k && k.oncelik !== i) guncellenecek.push({ ...k, oncelik: i });
+  });
+  if (!guncellenecek.length) return;
+
+  try {
+    for (const k of guncellenecek) {
+      await yolla('POST', '/api/kurallar', {
+        hedef_tipi: k.hedef_tipi, hedef: k.hedef, aksiyon: k.aksiyon,
+        kapsam_tipi: k.kapsam_tipi, kapsam: k.kapsam, esleme: k.esleme,
+        oncelik: k.oncelik,
+      });
+    }
+    hata(null);
+    await yukleKurallar();
+  } catch (err) {
+    hata(err.message);
+    await yukleKurallar(); // basarisizlikta gercek durumu yeniden goster
+  }
+}
+
+// ------------------------------------------------------------------- preset
+
+let presetDizini = [];               // en son cekilen preset listesi
+let presetPlatformSecim = new Map(); // servis_id -> aksiyon (diyalogda duzenlenen taslak)
+
+async function yuklePresetler() {
+  presetDizini = await getir('/api/kategori-presetleri');
+
+  $('preset-listesi').innerHTML = presetDizini.length
+    ? presetDizini.map((p) => `<tr>
+        <td>${esc(p.isim)}</td>
+        <td>${esc(katAd(p.taban_kategori))}</td>
+        <td class="num">${sayi(p.kullanim)}</td>
+        <td><button class="ghost preset-sil" data-id="${esc(p.id)}">Sil</button></td>
+      </tr>`).join('')
+    : '<tr class="bos"><td colspan="4">Henüz özelleştirilmiş filtre yok.</td></tr>';
+}
+
+function preskatSecenekleriDoldur() {
+  const kategoriler = Object.keys(KATEGORI_ADLARI);
+  $('preset-kategori').innerHTML = kategoriler
+    .map((k) => `<option value="${esc(k)}">${esc(katAd(k))}</option>`).join('');
+}
+
+async function presetPlatformlariCiz() {
+  const kategori = $('preset-kategori').value;
+  const veri = await getir(`/api/kategoriler?kategori=${encodeURIComponent(kategori)}`);
+  const servisler = (veri.servisler || []).filter((s) => s.kategori === kategori);
+
+  $('preset-platformlar').innerHTML = servisler.length
+    ? servisler.map((s) => `<tr>
+        <td>${esc(s.ad)}</td>
+        <td>${presetAksiyonSecici(s.id)}</td>
+      </tr>`).join('')
+    : '<tr class="bos"><td colspan="2">Bu kategoride platform yok.</td></tr>';
+}
+
+function presetAksiyonSecici(servisId) {
+  const mevcut = presetPlatformSecim.get(servisId) || '';
+  const secenekler = [
+    ['', 'varsayılan — izleniyor'],
+    ['block', 'engelle'],
+    ['deny', 'yönlendir'],
+  ].map(([deger, etiket]) =>
+    `<option value="${esc(deger)}"${deger === mevcut ? ' selected' : ''}>${esc(etiket)}</option>`
+  ).join('');
+  return `<select class="preset-aksiyon" data-servis="${esc(servisId)}">${secenekler}</select>`;
+}
+
+// --------------------------------------------------------------- filtre atama
+
+let atamaHedef = null; // {kapsam_tipi, kapsam} -- "New" secildikten sonra dolar
+
+async function atamaCihazSecenekleriniDoldur() {
+  const cihazlar = await getir(`/api/devices?range=${encodeURIComponent(pencere())}`);
+  $('atama-cihaz').innerHTML = cihazlar
+    .map((d) => `<option value="${esc(d.client_ip)}">${esc(cihazGoster(d.client_ip))}</option>`).join('');
+}
+
+async function atamaHedefiUygula(kapsamTipi, kapsam) {
+  atamaHedef = { kapsam_tipi: kapsamTipi, kapsam };
+  $('atama-kategoriler-bolum').hidden = false;
+  await atamaKategorileriCiz();
+}
+
+async function atamaKategorileriCiz() {
+  if (!atamaHedef) return;
+  const p = new URLSearchParams({ kapsam_tipi: atamaHedef.kapsam_tipi, kapsam: atamaHedef.kapsam });
+  const atamalar = await getir('/api/filtre-atama?' + p.toString());
+  const atamaMap = new Map(atamalar.map((a) => [a.kategori, a.preset_id]));
+
+  if (!presetDizini.length) presetDizini = await getir('/api/kategori-presetleri');
+
+  const kategoriler = Object.keys(KATEGORI_ADLARI);
+  $('atama-listesi').innerHTML = kategoriler.map((k) => {
+    const buKategorininPresetleri = presetDizini.filter((p) => p.taban_kategori === k);
+    const mevcut = atamaMap.get(k) || '';
+    const secenekler = ['<option value="">varsayılan (izleniyor)</option>']
+      .concat(buKategorininPresetleri.map((p) =>
+        `<option value="${esc(p.id)}"${String(p.id) === String(mevcut) ? ' selected' : ''}>${esc(p.isim)}</option>`))
+      .join('');
+    return `<tr>
+      <td>${esc(katAd(k))}</td>
+      <td><select class="politika atama-preset" data-kategori="${esc(k)}">${secenekler}</select></td>
+    </tr>`;
+  }).join('');
+}
+
+async function atamaUygula(kategori, presetId) {
+  await yolla('PUT', '/api/filtre-atama', {
+    kapsam_tipi: atamaHedef.kapsam_tipi,
+    kapsam: atamaHedef.kapsam,
+    kategori,
+    preset_id: presetId === '' ? null : Number(presetId),
+  });
+}
+
+// ------------------------------------------------------------------ cihazgrup
+
+async function yukleCihazGruplari() {
+  const cihazlar = await getir(`/api/devices?range=${encodeURIComponent(pencere())}`);
+
+  $('cihazgrup-listesi').innerHTML = cihazlar.length
+    ? cihazlar.map((d) => `<tr>
+        <td><input type="checkbox" class="cihazgrup-sec" data-ip="${esc(d.client_ip)}"></td>
+        <td>${esc(d.client_ip)}</td>
+        <td>${esc(d.client_name || '–')}</td>
+        <td>${cihazGrupSecici(d.client_ip, d.grup || '')}</td>
+      </tr>`).join('')
+    : '<tr class="bos"><td colspan="4">Bu pencerede cihaz yok.</td></tr>';
+}
+
+function cihazGrupSecici(ip, mevcut) {
+  const secenekler = [
+    ['', '—'],
+    ['misafir', 'misafir'],
+    ['admin', 'admin'],
+    ['calisan', 'çalışan'],
+  ].map(([deger, etiket]) =>
+    `<option value="${esc(deger)}"${deger === mevcut ? ' selected' : ''}>${esc(etiket)}</option>`
+  ).join('');
+  return `<select class="politika cihazgrup" data-ip="${esc(ip)}"
+                  aria-label="${esc(ip)} için grup">${secenekler}</select>`;
+}
+
+async function cihazGrubunuUygula(ip, grup) {
+  await yolla('PUT', '/api/cihaz-gruplari/' + encodeURIComponent(ip), { grup });
+  await yukleCihazGruplari();
 }
 
 // --------------------------------------------------------------- satir uret
@@ -334,9 +510,13 @@ function satirHTML(r, yeniMi) {
     ? `<span class="bayrak" data-ne="${esc(ulkeAciklamasi(r.country_code))}">${esc(r.country_flag)}</span>`
     : '';
 
-  const karar = r.decision || '–';
-  const sinif = r.rule_id === 'bypass' ? 'bypass' : (karar === 'block' ? 'block' : 'allow');
-  const etiketMetni = { allow: 'izin', block: 'engel' }[karar] || karar;
+  const karar = r.decision || 'allow';
+  // Karar rozeti: bu tek hucre "ne oldu"yu net soylemeli. Politika
+  // degistirme burada YAPILMIYOR -- kural eklemek/kaldirmak "DNS sorgu
+  // kurallari" ve "Filtre atama" sekmelerinin isi, canli akis yalniz
+  // gozlem icin (bkz. yukleKurallar'daki ayni sinif/etiket eslemesi).
+  const sinif = { watch: 'bypass', block: 'block', deny: 'block', allow: 'allow' }[karar] || 'pasif';
+  const etiketMetni = { allow: 'izin', watch: 'izle', block: 'engellendi', deny: 'yönlendirildi' }[karar] || karar;
 
   return `<tr class="${yeniMi ? 'yeni' : ''}">
     <td>${esc(saat(r.ts))}</td>
@@ -350,7 +530,6 @@ function satirHTML(r, yeniMi) {
     <td class="ulke">${ulke}</td>
     <td class="num">${(r.latency_ms ?? 0).toFixed(1)} ms</td>
     <td><span class="etiket ${sinif}">${esc(etiketMetni)}</span></td>
-    <td>${politikaHucresi(r.qname)}</td>
   </tr>`;
 }
 
@@ -681,7 +860,7 @@ async function yukleKayitlar() {
 
   $('kayitlar').innerHTML = sonuc.rows.length
     ? sonuc.rows.map((r) => satirHTML(r, false)).join('')
-    : '<tr class="bos"><td colspan="9">Bu filtreyle kayıt bulunamadı.</td></tr>';
+    : '<tr class="bos"><td colspan="10">Bu filtreyle kayıt bulunamadı.</td></tr>';
 
   const ilk = sonuc.rows.length ? sonuc.offset + 1 : 0;
   $('p-durum').textContent = `${ilk}–${sonuc.offset + sonuc.rows.length}`;
@@ -837,25 +1016,100 @@ function ipucuKur() {
 
 // ------------------------------------------------------------------- kurulum
 
+// -------------------------------------------------------------- onizleme
+
+// onizlemeIstekSirasi, YARIS DURUMUNU onler: kullanici hizli yazarken
+// birden fazla istek ES ZAMANLI ucabilir, GEC baslayan bir istek ERKEN
+// biterse (ag gecikmesi degisken) eski sonuc yeniyi EZER. Her istek
+// kendi sira numarasini tasir; yalniz EN SON baslayan istek ekrani
+// guncelleyebilir.
+let onizlemeIstekSirasi = 0;
+let onizlemeZamanlayici = null;
+
+// onizlemeGuncelle, "bu kural neleri kapatacak" kutusunu #k-hedef/
+// #k-esleme degerlerine gore doldurur. SESSIZCE HATA YUTAR -- onizleme
+// ikincil bir yardim, sunucu yavas/erisilemez oldugunda forma engel
+// olmamali (kullanici yine de "Kural ekle"ye basabilmeli).
+async function onizlemeGuncelle() {
+  const kutu = $('k-onizleme');
+  const hedef = $('k-hedef').value.trim();
+  const esleme = $('k-esleme').value;
+
+  if (!hedef) {
+    kutu.hidden = true;
+    return;
+  }
+
+  const buIstek = ++onizlemeIstekSirasi;
+  let sonuc;
+  try {
+    sonuc = await getir(`/api/kurallar/onizleme?hedef=${encodeURIComponent(hedef)}&esleme=${encodeURIComponent(esleme)}`);
+  } catch (_) {
+    return;
+  }
+  if (buIstek !== onizlemeIstekSirasi) return; // daha yeni bir istek zaten basladi
+
+  if (!sonuc.eslesenler || !sonuc.eslesenler.length) {
+    kutu.hidden = true;
+    return;
+  }
+
+  const enAz = sonuc.aday_havuzu_tasti ? 'en az ' : '';
+  const satirlar = sonuc.eslesenler.map((e) =>
+    `<li><span class="qname">${esc(e.domain)}</span><span class="num">${sayi(e.count)} sorgu</span></li>`
+  ).join('');
+  kutu.innerHTML =
+    `<p>Son 7 günde <strong>${enAz}${sayi(sonuc.farkli_alan_adi)}</strong> farklı alan adıyla ` +
+    `(<strong>${enAz}${sayi(sonuc.toplam_sorgu)}</strong> sorgu) eşleşirdi:</p>` +
+    `<ul>${satirlar}</ul>`;
+  kutu.hidden = false;
+}
+
+// Her tus vurusunda istek atmak yerine 300ms "debounce": kullanici
+// yazmayi bir an durdurunca calisir. Sunucuyu gereksiz yere yormamak
+// ve yaris durumunu azaltmak icin.
+function onizlemeGecikmeliGuncelle() {
+  clearTimeout(onizlemeZamanlayici);
+  onizlemeZamanlayici = setTimeout(onizlemeGuncelle, 300);
+}
+
+// "benzeri" secilince kutucuk placeholder'i degisir -- kullanici
+// hicbir zaman uzanti yazmamali (bkz. proje tasarimi: "benzeri" bir
+// ALAN ADI degil bir MARKA KELIMESI bekler).
+function kHedefPlaceholderGuncelle() {
+  $('k-hedef').placeholder = $('k-esleme').value === 'benzeri'
+    ? 'örn. instagram (uzantısız)'
+    : 'örn. instagram.com';
+}
+
 function sekmeKur() {
   document.querySelectorAll('.tab').forEach((dugme) => {
     dugme.addEventListener('click', () => {
       document.querySelectorAll('.tab').forEach((d) => d.classList.remove('is-active'));
       dugme.classList.add('is-active');
-      $('tab-panel').hidden        = dugme.dataset.tab !== 'panel';
-      $('tab-kayitlar').hidden     = dugme.dataset.tab !== 'kayitlar';
-      $('tab-kurallar').hidden     = dugme.dataset.tab !== 'kurallar';
-      $('tab-kategoriler').hidden  = dugme.dataset.tab !== 'kategoriler';
-      $('tab-kullanicilar').hidden = dugme.dataset.tab !== 'kullanicilar';
+      $('tab-panel').hidden          = dugme.dataset.tab !== 'panel';
+      $('tab-kayitlar').hidden       = dugme.dataset.tab !== 'kayitlar';
+      $('tab-dns-kurallari').hidden  = dugme.dataset.tab !== 'dns-kurallari';
+      $('tab-siniflandirma').hidden  = dugme.dataset.tab !== 'siniflandirma';
+      $('tab-filtreatama').hidden    = dugme.dataset.tab !== 'filtreatama';
+      $('tab-kullanicilar').hidden   = dugme.dataset.tab !== 'kullanicilar';
 
       if (dugme.dataset.tab === 'kayitlar') {
         yukleKayitlar().catch((e) => hata(e.message));
-      } else if (dugme.dataset.tab === 'kurallar') {
+      } else if (dugme.dataset.tab === 'dns-kurallari') {
+        // Kategori/servis verisi (yukleKategoriler) burada GEREKMIYOR --
+        // Grup 3.8'den beri ayri "siniflandirma" sekmesinde. kuralDizininiTazele
+        // (kuralOnbellek icin) yukleKurallar icinde zaten cagriliyor.
         yukleKurallar().catch((e) => hata(e.message));
-      } else if (dugme.dataset.tab === 'kategoriler') {
-        yukleKategoriler().catch((e) => hata(e.message));
+      } else if (dugme.dataset.tab === 'siniflandirma') {
+        Promise.all([yukleKategoriler(), yuklePresetler()]).catch((e) => hata(e.message));
+      } else if (dugme.dataset.tab === 'filtreatama') {
+        atamaCihazSecenekleriniDoldur().catch((e) => hata(e.message));
+        if (!presetDizini.length) {
+          getir('/api/kategori-presetleri').then((p) => { presetDizini = p; }).catch((e) => hata(e.message));
+        }
       } else if (dugme.dataset.tab === 'kullanicilar') {
-        Promise.all([yukleKullanicilar(), yukleGizliCihazlar(), yukleDenetim()])
+        Promise.all([yukleKullanicilar(), yukleGizliCihazlar(), yukleDenetim(), yukleCihazGruplari()])
           .catch((e) => hata(e.message));
       }
     });
@@ -870,9 +1124,52 @@ function olaylariBagla() {
     e.preventDefault();
     const hedef = $('k-hedef').value.trim();
     if (!hedef) return;
-    yolla('POST', '/api/kurallar', { hedef, aksiyon: $('k-aksiyon').value })
-      .then(() => { $('k-hedef').value = ''; return yukleKurallar(); })
+    yolla('POST', '/api/kurallar', { hedef, aksiyon: $('k-aksiyon').value, esleme: $('k-esleme').value })
+      .then(() => {
+        $('k-hedef').value = '';
+        $('k-onizleme').hidden = true;
+        return yukleKurallar();
+      })
       .catch((err) => hata(err.message));
+  });
+
+  // "Bu kural neleri kapatacak" onizlemesi: yazarken (gecikmeli) ve
+  // esleme modu degisince (aninda) guncellenir.
+  $('k-hedef').addEventListener('input', onizlemeGecikmeliGuncelle);
+  $('k-esleme').addEventListener('change', () => {
+    kHedefPlaceholderGuncelle();
+    onizlemeGuncelle();
+  });
+
+  // DNS sorgu kurali listesinde surukle-birak siralama. Native HTML5 D&D:
+  // surukleneni gorsel olarak tasiyoruz, birakinca kuralSirasiniKaydet
+  // yeni sirayi kaydediyor. Tablo yenilendiginde satirlar SIFIRDAN
+  // ciziliyor (bkz. yukleKurallar), o yuzden dogrudan baglanan
+  // dragstart/dragover dinleyicileri degil DELEGASYON kullaniyoruz.
+  let suruklenenId = null;
+  $('kural-listesi').addEventListener('dragstart', (e) => {
+    const tr = e.target.closest('.kural-satir');
+    if (!tr) return;
+    suruklenenId = tr.dataset.id;
+    tr.classList.add('surukleniyor');
+  });
+  $('kural-listesi').addEventListener('dragend', (e) => {
+    const tr = e.target.closest('.kural-satir');
+    if (tr) tr.classList.remove('surukleniyor');
+  });
+  $('kural-listesi').addEventListener('dragover', (e) => {
+    e.preventDefault();
+    const uzerindeki = e.target.closest('.kural-satir');
+    if (!uzerindeki || uzerindeki.dataset.id === suruklenenId) return;
+    const suruklenen = $('kural-listesi').querySelector(`.kural-satir[data-id="${suruklenenId}"]`);
+    if (!suruklenen) return;
+    const kutu = uzerindeki.getBoundingClientRect();
+    const oncesineKoy = e.clientY < kutu.top + kutu.height / 2;
+    uzerindeki.parentNode.insertBefore(suruklenen, oncesineKoy ? uzerindeki : uzerindeki.nextSibling);
+  });
+  $('kural-listesi').addEventListener('drop', (e) => {
+    e.preventDefault();
+    kuralSirasiniKaydet().catch((err) => hata(err.message));
   });
 
   // Kural silme ve satir ici politika dropdown'i: DELEGASYON, cunku iki
@@ -889,13 +1186,121 @@ function olaylariBagla() {
   document.addEventListener('change', (e) => {
     const sec = e.target.closest('.politika');
     if (!sec) return;
-    // Kategori/servis secicisi ile satir ici alan adi secicisi ayni
-    // sinifi paylasiyor; hangisi oldugunu data ozniteligi soyluyor.
+    // Kategori/servis/cihazgrup/atama-preset seciciler ile satir ici alan
+    // adi secicisi ayni sinifi paylasiyor; hangisi oldugunu data
+    // ozniteligi ya da ek sinif soyluyor.
     if (sec.classList.contains('kat-politika')) {
       katPolitikaUygula(sec.dataset.tip, sec.dataset.hedef, sec.value)
         .catch((err) => hata(err.message));
-    } else {
-      kuralUygula(sec.dataset.qname, sec.value).catch((err) => hata(err.message));
+    } else if (sec.classList.contains('cihazgrup')) {
+      cihazGrubunuUygula(sec.dataset.ip, sec.value).catch((err) => hata(err.message));
+    } else if (sec.classList.contains('atama-preset')) {
+      atamaUygula(sec.dataset.kategori, sec.value).catch((err) => hata(err.message));
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    const sec = e.target.closest('.preset-aksiyon');
+    if (!sec) return;
+    if (sec.value === '') presetPlatformSecim.delete(sec.dataset.servis);
+    else presetPlatformSecim.set(sec.dataset.servis, sec.value);
+  });
+
+  // ---------------------------------------------------- preset olusturucu
+  $('preset-ac').addEventListener('click', async () => {
+    $('preset-form').reset();
+    $('preset-hata').hidden = true;
+    presetPlatformSecim = new Map();
+    preskatSecenekleriDoldur();
+    await presetPlatformlariCiz().catch((e) => hata(e.message));
+    $('preset-kutu').showModal();
+  });
+
+  $('preset-vazgec').addEventListener('click', () => $('preset-kutu').close());
+  $('preset-kapat').addEventListener('click', () => $('preset-kutu').close());
+
+  $('preset-kategori').addEventListener('change', () => {
+    presetPlatformSecim = new Map();
+    presetPlatformlariCiz().catch((e) => hata(e.message));
+  });
+
+  $('preset-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const presetHata = (mesaj) => {
+      $('preset-hata').textContent = mesaj || '';
+      $('preset-hata').hidden = !mesaj;
+    };
+    const dugme = $('preset-kaydet');
+    dugme.disabled = true;
+    try {
+      const girdiler = [...presetPlatformSecim.entries()]
+        .map(([servis_id, aksiyon]) => ({ servis_id, aksiyon }));
+      await yolla('POST', '/api/kategori-presetleri', {
+        isim: $('preset-isim').value.trim(),
+        taban_kategori: $('preset-kategori').value,
+        // Listelenmeyen platformlar icin varsayilan hep "watch": zaten
+        // izleniyor, ayrica secilebilir bir secenek olmasina gerek yok
+        // (bkz. dialog-govde'deki aciklama metni).
+        varsayilan_aksiyon: 'watch',
+        girdiler,
+      });
+      $('preset-kutu').close();
+      hata(null);
+      await yuklePresetler();
+    } catch (err) {
+      presetHata(err.message);
+    } finally {
+      dugme.disabled = false;
+    }
+  });
+
+  document.addEventListener('click', async (e) => {
+    const dugme = e.target.closest('.preset-sil');
+    if (!dugme) return;
+    try {
+      await yolla('DELETE', `/api/kategori-presetleri/${dugme.dataset.id}`);
+      hata(null);
+      await yuklePresetler();
+    } catch (err) {
+      hata(err.message);
+    }
+  });
+
+  // -------------------------------------------------------- filtre atama
+  $('atama-tip').addEventListener('change', () => {
+    const cihazMi = $('atama-tip').value === 'cihaz';
+    $('atama-grup-alani').hidden = cihazMi;
+    $('atama-cihaz-alani').hidden = !cihazMi;
+    if (cihazMi) atamaCihazSecenekleriniDoldur().catch((e) => hata(e.message));
+  });
+
+  $('atama-hedef-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const kapsamTipi = $('atama-tip').value;
+    const kapsam = kapsamTipi === 'grup' ? $('atama-grup').value : $('atama-cihaz').value;
+    if (!kapsam) return;
+    atamaHedefiUygula(kapsamTipi, kapsam).catch((err) => hata(err.message));
+  });
+
+  // ------------------------------------------------------------ cihazgrup
+  $('cihazgrup-uygula').addEventListener('click', async () => {
+    const grup = $('cihazgrup-toplu').value;
+    if (!grup) return;
+    const secililer = [...document.querySelectorAll('.cihazgrup-sec:checked')]
+      .map((el) => el.dataset.ip);
+    if (secililer.length === 0) return;
+    const dugme = $('cihazgrup-uygula');
+    dugme.disabled = true;
+    try {
+      for (const ip of secililer) {
+        await yolla('PUT', '/api/cihaz-gruplari/' + encodeURIComponent(ip), { grup });
+      }
+      await yukleCihazGruplari();
+      hata(null);
+    } catch (err) {
+      hata(err.message);
+    } finally {
+      dugme.disabled = false;
     }
   });
 
@@ -904,13 +1309,39 @@ function olaylariBagla() {
     yukleKategoriler().catch((e) => hata(e.message));
   });
 
-  $('kat-form').addEventListener('submit', (e) => {
+  document.addEventListener('click', (e) => {
+    const goruntule = e.target.closest('.kat-goruntule');
+    if (goruntule) { kategoriGoruntuleAc(goruntule.dataset.kategori); return; }
+    const yeni = e.target.closest('.kat-yeni');
+    if (yeni) kategoriYeniAc(yeni.dataset.kategori);
+  });
+
+  $('kategori-yeni-ac').addEventListener('click', () => kategoriYeniAc(null));
+  $('kategori-goruntule-kapat').addEventListener('click', () => $('kategori-goruntule-kutu').close());
+  $('kategori-goruntule-vazgec').addEventListener('click', () => $('kategori-goruntule-kutu').close());
+  $('kategori-yeni-kapat').addEventListener('click', () => $('kategori-yeni-kutu').close());
+  $('kategori-yeni-vazgec').addEventListener('click', () => $('kategori-yeni-kutu').close());
+
+  $('kategori-yeni-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const domain = $('kat-domain').value.trim();
-    if (!domain) return;
-    yolla('POST', '/api/kategoriler', { domain, kategori: $('kat-form-kategori').value })
-      .then(() => { $('kat-domain').value = ''; return yukleKategoriler(); })
-      .catch((err) => hata(err.message));
+    const kategoriYeniHata = (mesaj) => {
+      $('kategori-yeni-hata').textContent = mesaj || '';
+      $('kategori-yeni-hata').hidden = !mesaj;
+    };
+    const kategori = $('kategori-yeni-kategori').value.trim();
+    const domain = $('kategori-yeni-domain').value.trim();
+    if (!kategori || !domain) return;
+
+    $('kategori-yeni-basari').hidden = true;
+    kategoriYeniHata(null);
+
+    yolla('POST', '/api/kategoriler', { domain, kategori, servis_id: alanAdindanPlatformTuret(domain) })
+      .then(() => yukleKategoriler())
+      .then(() => {
+        $('kategori-yeni-domain').value = '';
+        $('kategori-yeni-basari').hidden = false;
+      })
+      .catch((err) => kategoriYeniHata(err.message));
   });
 
   $('kat-katalog').addEventListener('click', () => {
@@ -942,7 +1373,7 @@ function olaylariBagla() {
     const secim = $('cihaz').selectedOptions[0];
     $('f-client').value = secilenCihaz() ? secim.textContent.replace(/\s*●$/, '') : '';
     sayfa = 0;
-    $('canli').innerHTML = '<tr class="bos"><td colspan="9">Cihaz değişti, yeni sorgular buraya düşecek.</td></tr>';
+    $('canli').innerHTML = '<tr class="bos"><td colspan="10">Cihaz değişti, yeni sorgular buraya düşecek.</td></tr>';
     tazele();
   });
 
@@ -1137,7 +1568,7 @@ function olaylariBagla() {
   });
 
   $('temizle').addEventListener('click', () => {
-    $('canli').innerHTML = '<tr class="bos"><td colspan="9">Temizlendi. Yeni sorgular buraya düşecek.</td></tr>';
+    $('canli').innerHTML = '<tr class="bos"><td colspan="10">Temizlendi. Yeni sorgular buraya düşecek.</td></tr>';
   });
 
   // Cihaz adi: Enter'a basinca veya alandan cikinca kaydedilir.
@@ -1181,8 +1612,9 @@ async function basla() {
 
   $('kim').textContent = `${ben.kullanici_adi} · ${ben.rol}`;
   if (yoneticiMi()) {
-    $('tab-kurallar-dugme').hidden = false;
-    $('tab-kategoriler-dugme').hidden = false;
+    $('tab-dns-kurallari-dugme').hidden = false;
+    $('tab-siniflandirma-dugme').hidden = false;
+    $('tab-filtreatama-dugme').hidden = false;
     $('tab-kullanicilar-dugme').hidden = false;
   }
 

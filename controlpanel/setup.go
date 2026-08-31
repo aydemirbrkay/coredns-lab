@@ -406,6 +406,11 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralEkle)))
 	mux.Handle("DELETE /api/kurallar/{id}",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralSil)))
+	// "onizleme" LITERAL segment: Go 1.22 ServeMux daha ozgul deseni
+	// tercih eder, "GET /api/kurallar" ile CAKISMAZ (yukaridaki
+	// "hidden" notuyla ayni desen).
+	mux.Handle("GET /api/kurallar/onizleme",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralOnizleme)))
 
 	// Kategori/servis siniflandirmasi: yonetici. Siniflandirmayi
 	// degistirmek, kategori kurallarinin kimi kapsadigini degistirir --
@@ -418,6 +423,24 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKategoriSil)))
 	mux.Handle("POST /api/katalog/indir",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKatalogIndir)))
+
+	// Dilim 4: cihaz grubu, kategori presetleri, filtre atama.
+	mux.Handle("PUT /api/cihaz-gruplari/{ip}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleCihazGrupYaz)))
+
+	mux.Handle("GET /api/kategori-presetleri",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handlePresetler)))
+	mux.Handle("POST /api/kategori-presetleri",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handlePresetOlustur)))
+	mux.Handle("PUT /api/kategori-presetleri/{id}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handlePresetGuncelle)))
+	mux.Handle("DELETE /api/kategori-presetleri/{id}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handlePresetSil)))
+
+	mux.Handle("GET /api/filtre-atama",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleFiltreAtama)))
+	mux.Handle("PUT /api/filtre-atama",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleFiltreAtamaYaz)))
 
 	mux.Handle("GET /api/devices/hidden",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleHiddenDevices)))

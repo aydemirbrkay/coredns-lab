@@ -57,8 +57,9 @@
 <nav class="tabs" role="tablist">
   <button class="tab is-active" data-tab="panel" role="tab">Panel</button>
   <button class="tab" data-tab="kayitlar" role="tab">Kayıtlar</button>
-  <button class="tab" data-tab="kurallar" role="tab" id="tab-kurallar-dugme" hidden>Kurallar</button>
-  <button class="tab" data-tab="kategoriler" role="tab" id="tab-kategoriler-dugme" hidden>Kategoriler</button>
+  <button class="tab" data-tab="dns-kurallari" role="tab" id="tab-dns-kurallari-dugme" hidden>DNS sorgu kuralları</button>
+  <button class="tab" data-tab="siniflandirma" role="tab" id="tab-siniflandirma-dugme" hidden>Kategori ve servisler</button>
+  <button class="tab" data-tab="filtreatama" role="tab" id="tab-filtreatama-dugme" hidden>Filtre atama</button>
   <button class="tab" data-tab="kullanicilar" role="tab" id="tab-kullanicilar-dugme" hidden>Kullanıcılar</button>
 </nav>
 
@@ -137,11 +138,10 @@
             <th>Ülke</th>
             <th class="num">Süre</th>
             <th>Karar</th>
-            <th>Politika</th>
           </tr>
         </thead>
         <tbody id="canli">
-          <tr class="bos"><td colspan="11">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
+          <tr class="bos"><td colspan="10">Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.</td></tr>
         </tbody>
       </table>
     </div>
@@ -230,7 +230,6 @@
           <th>Ülke</th>
           <th class="num">Süre</th>
           <th>Karar</th>
-            <th>Politika</th>
         </tr>
       </thead>
       <tbody id="kayitlar"></tbody>
@@ -245,42 +244,52 @@
 
 </main>
 
-<!-- ---------------------------------------------------- KURALLAR (yonetici) -->
-<main id="tab-kurallar" class="tabpane" hidden>
+<!-- ---------------------------------------------- DNS SORGU KURALLARI (yonetici) -->
+<main id="tab-dns-kurallari" class="tabpane" hidden>
 
   <section class="panelbox">
     <div class="panelbox-head">
-      <h2>Politika kuralları</h2>
+      <h2>DNS sorgu kuralı</h2>
       <span class="kova" data-ne="Kural yoksa hiçbir şey engellenmez. Engelleme yalnızca buraya eklediğin satırlarla olur.">varsayılan: her şey izinli</span>
     </div>
 
     <form id="kural-form" class="filtreler" autocomplete="off">
-      <label>Alan adı
-        <input id="k-hedef" type="text" placeholder="örn. instagram.com" required>
+      <label>DNS adı
+        <input id="k-hedef" type="text" placeholder="örn. instagram.com" required
+               list="k-hedef-oneriler" autocomplete="off">
+        <!-- Zaten kural olan hedefleri yazarken altta oner: aranan
+             ZATEN varsa boylece eklemeden once gorup tekrar yazmaz. -->
+        <datalist id="k-hedef-oneriler"></datalist>
+      </label>
+      <label>Eşleme
+        <select id="k-esleme">
+          <option value="benzeri">tüm benzerleri — tüm uzantılar + benzer adlar (örn. cdninstagram.com), uzantısız yazın</option>
+          <option value="tam">eşittir — yalnızca bu isim</option>
+          <option value="alt_alan_adlari" selected>benzeri — bu alan adı ve alt alan adları (www., cdn. vb.)</option>
+        </select>
       </label>
       <label>Aksiyon
         <select id="k-aksiyon">
-          <option value="watch">izle — sadece etiketle</option>
           <option value="block" selected>engelle — site yok görünsün</option>
           <option value="deny">yönlendir — uyarı sayfası</option>
-          <option value="allow">izin ver — istisna</option>
         </select>
       </label>
       <button type="submit">Kural ekle</button>
     </form>
 
-    <p class="ipucu">
-      Alt alan adları da kapsanır: <code>instagram.com</code> engellenince
-      <code>www.instagram.com</code> ve <code>cdn.instagram.com</code> da düşer.
-      Daha özgül bir kural genel olanı ezer — <code>instagram.com</code> engelliyken
-      <code>cdn.instagram.com</code> için &quot;izin ver&quot; koyabilirsin.
-    </p>
+    <!-- "Bu kural neleri kapatacak" onizlemesi: kural KAYDEDILMEDEN
+         ONCE son 7 gunun kayitlarindan tahmini etki. #k-hedef/#k-esleme
+         degistikce JS ile doldurulur, form disi -- kaydetmeden de
+         gorulebilmeli. -->
+    <div id="k-onizleme" class="onizleme" hidden></div>
 
     <div class="tablewrap">
       <table class="grid">
         <thead>
           <tr>
-            <th>Alan adı</th>
+            <th></th>
+            <th>DNS adı</th>
+            <th>Eşleme</th>
             <th>Aksiyon</th>
             <th>Ekleyen</th>
             <th>Eklendi</th>
@@ -294,19 +303,22 @@
 
 </main>
 
-<!-- -------------------------------------------------- KATEGORILER (yonetici) -->
-<main id="tab-kategoriler" class="tabpane" hidden>
+<!-- ------------------------------------- KATEGORI VE SERVISLER (yonetici) -->
+<!-- Eskiden DNS sorgu kurallari sekmesindeydi (Grup 3.8): DNS ekraninda
+     yalnizca ESITTIR/TUMU/BENZERI secenekleri kalsin diye kategori/servis
+     yonetimi AYRI bir sekmeye tasindi -- ikisi farkli kavramlar (tekil
+     kural vs. topluca siniflandirma) ve ayni ekranda kullanicinin
+     "bunlar ne" diye sasirmasina yol aciyordu. -->
+<main id="tab-siniflandirma" class="tabpane" hidden>
 
   <section class="panelbox">
     <div class="panelbox-head">
       <h2>Kategori dağılımı</h2>
-      <span class="kova" id="kat-toplam"></span>
+      <div class="head-araclar">
+        <span class="kova" id="kat-toplam"></span>
+        <button id="kategori-yeni-ac" class="ghost">New</button>
+      </div>
     </div>
-    <p class="ipucu">
-      Bir kategoriye kural koymak, o kategorideki <strong>tüm</strong> platformları
-      kapsar. Tek bir platformu ayırmak istersen aşağıdaki servis listesinden
-      ona ayrı kural koy — daha özgül olan kazanır.
-    </p>
     <div class="tablewrap">
       <table class="grid">
         <thead>
@@ -314,6 +326,7 @@
             <th>Kategori</th>
             <th class="num">Alan adı</th>
             <th>Kural</th>
+            <th></th>
           </tr>
         </thead>
         <tbody id="kat-dagilim"></tbody>
@@ -335,7 +348,6 @@
           <tr>
             <th>Platform</th>
             <th>Kategori</th>
-            <th>Kural</th>
           </tr>
         </thead>
         <tbody id="kat-servisler"></tbody>
@@ -345,25 +357,24 @@
 
   <section class="panelbox">
     <div class="panelbox-head">
+      <h2>Özelleştirilmiş kategori filtreleri</h2>
+      <button id="preset-ac" class="ghost">New</button>
+    </div>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr><th>İsim</th><th>Taban kategori</th><th class="num">Kullanım</th><th></th></tr>
+        </thead>
+        <tbody id="preset-listesi"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
       <h2>Sınıflandırma</h2>
       <button id="kat-katalog" class="ghost">Servis kataloğunu indir</button>
     </div>
-    <p class="ipucu">
-      Gömülü liste her açılışta hazır ve çevrimdışı çalışır. Katalog indirmek
-      kapsamı genişletir (AdGuard HostlistsRegistry, GPL-3.0 — veri depoya
-      girmez, çalışma anında çekilir). Elle yaptığın düzeltmeler her iki
-      kaynağı da ezer ve katalog yeniden indirilse bile korunur.
-    </p>
-
-    <form id="kat-form" class="filtreler" autocomplete="off">
-      <label>Alan adı
-        <input id="kat-domain" type="text" placeholder="örn. ornek.com" required>
-      </label>
-      <label>Kategori
-        <select id="kat-form-kategori"></select>
-      </label>
-      <button type="submit">Sınıflandır</button>
-    </form>
 
     <div class="tablewrap">
       <table class="grid">
@@ -377,6 +388,48 @@
           </tr>
         </thead>
         <tbody id="kat-girdiler"></tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<!-- ---------------------------------------------------- FILTRE ATAMA (yonetici) -->
+<main id="tab-filtreatama" class="tabpane" hidden>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
+      <h2>Filtre atama</h2>
+    </div>
+    <form id="atama-hedef-form" class="filtreler" autocomplete="off">
+      <label>Hedef türü
+        <select id="atama-tip">
+          <option value="grup">Grup</option>
+          <option value="cihaz">Cihaz</option>
+        </select>
+      </label>
+      <label id="atama-grup-alani">Grup
+        <select id="atama-grup">
+          <option value="misafir">misafir</option>
+          <option value="admin">admin</option>
+          <option value="calisan">çalışan</option>
+        </select>
+      </label>
+      <label id="atama-cihaz-alani" hidden>Cihaz
+        <select id="atama-cihaz"></select>
+      </label>
+      <button type="submit">New</button>
+    </form>
+  </section>
+
+  <section class="panelbox" id="atama-kategoriler-bolum" hidden>
+    <div class="panelbox-head">
+      <h2>Kategori filtreleri</h2>
+    </div>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead><tr><th>Kategori</th><th>Filtre</th></tr></thead>
+        <tbody id="atama-listesi"></tbody>
       </table>
     </div>
   </section>
@@ -422,6 +475,32 @@
 
   <section class="panelbox">
     <div class="panelbox-head">
+      <h2>Cihaz grupları</h2>
+      <span class="kova" data-ne="Bir gruba kural koymak, o gruptaki tüm cihazları kapsar. Tek bir cihazı ayırmak istersen Filtre atama sekmesinden ona ayrı kural koy — daha özgül olan kazanır.">misafir / admin / çalışan</span>
+    </div>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr><th></th><th>İstemci IP</th><th>Ad</th><th>Grup</th></tr>
+        </thead>
+        <tbody id="cihazgrup-listesi"></tbody>
+      </table>
+    </div>
+    <div class="filtreler">
+      <label>Seçilenleri ata
+        <select id="cihazgrup-toplu">
+          <option value="">— grup seç —</option>
+          <option value="misafir">misafir</option>
+          <option value="admin">admin</option>
+          <option value="calisan">çalışan</option>
+        </select>
+      </label>
+      <button id="cihazgrup-uygula" class="ghost">Uygula</button>
+    </div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
       <h2>Gizli cihazlar</h2>
       <button id="gizli-yenile" class="ghost">Yenile</button>
     </div>
@@ -456,6 +535,78 @@
   </section>
 
 </main>
+
+<dialog id="kategori-goruntule-kutu">
+  <div class="dialog-baslik">
+    <h2 id="kategori-goruntule-baslik">Kategori</h2>
+    <button type="button" class="dialog-kapat" id="kategori-goruntule-kapat" aria-label="Kapat">×</button>
+  </div>
+  <div class="tablewrap">
+    <table class="grid">
+      <thead><tr><th>Platform</th><th>Kategori</th></tr></thead>
+      <tbody id="kategori-goruntule-platformlar"></tbody>
+    </table>
+  </div>
+  <div class="dialog-dugmeler">
+    <button type="button" id="kategori-goruntule-vazgec" class="ghost">Kapat</button>
+  </div>
+</dialog>
+
+<dialog id="kategori-yeni-kutu">
+  <div class="dialog-baslik">
+    <h2 id="kategori-yeni-baslik">Yeni kategori</h2>
+    <button type="button" class="dialog-kapat" id="kategori-yeni-kapat" aria-label="Kapat">×</button>
+  </div>
+  <form id="kategori-yeni-form">
+    <label>Kategori adı
+      <input id="kategori-yeni-kategori" type="text" required maxlength="32"
+             placeholder="örn. e_ticaret ya da yeni bir isim">
+    </label>
+    <label>Alan adı
+      <input id="kategori-yeni-domain" type="text" required placeholder="örn. ornek.com">
+    </label>
+    <!-- Platform adi icin ayri bir kutu YOK: servis_id alan adindan
+         otomatik turetiliyor (bkz. app.js alanAdindanPlatformTuret).
+         Kullanici kategori ile platform arasindaki farki sormasin diye
+         ucuncu bir alan gostermiyoruz. -->
+    <div id="kategori-yeni-hata" class="hata" hidden></div>
+    <div id="kategori-yeni-basari" class="basari" hidden>Kayıt gerçekleştirildi.</div>
+    <div class="dialog-dugmeler">
+      <button type="button" id="kategori-yeni-vazgec" class="ghost">Vazgeç</button>
+      <button type="submit">Kaydet</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="preset-kutu">
+  <form id="preset-form">
+    <div class="dialog-baslik">
+      <h2>Yeni kategori filtresi</h2>
+      <button type="button" class="dialog-kapat" id="preset-kapat" aria-label="Kapat">×</button>
+    </div>
+    <div class="dialog-govde">
+      <label>Filtre ismi
+        <input id="preset-isim" type="text" required maxlength="64" placeholder="örn. Sınırlı E-ticaret">
+      </label>
+      <label>Taban kategori
+        <select id="preset-kategori" required></select>
+      </label>
+
+      <div class="tablewrap">
+        <table class="grid">
+          <thead><tr><th>Platform</th><th>Aksiyon</th></tr></thead>
+          <tbody id="preset-platformlar"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="preset-hata" class="hata" hidden></div>
+    <div class="dialog-dugmeler">
+      <button type="button" id="preset-vazgec" class="ghost">Vazgeç</button>
+      <button type="submit" id="preset-kaydet">Kaydet</button>
+    </div>
+  </form>
+</dialog>
 
 <div id="ipucu" class="ipucu" hidden></div>
 

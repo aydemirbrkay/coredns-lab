@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
@@ -58,6 +59,8 @@ func handleKuralEkle(w http.ResponseWriter, r *http.Request) {
 		Aksiyon    string `json:"aksiyon"`
 		KapsamTipi string `json:"kapsam_tipi"`
 		Kapsam     string `json:"kapsam"`
+		Esleme     string `json:"esleme"`
+		Oncelik    int    `json:"oncelik"`
 	}
 	// Govde kucuk; sinir koyup okuyoruz ki bozuk bir istek bellek
 	// sismesine yol acmasin (handleSetDeviceName ile ayni desen).
@@ -81,6 +84,8 @@ func handleKuralEkle(w http.ResponseWriter, r *http.Request) {
 		Aksiyon:    govde.Aksiyon,
 		KapsamTipi: govde.KapsamTipi,
 		Kapsam:     govde.Kapsam,
+		Esleme:     govde.Esleme,
+		Oncelik:    govde.Oncelik,
 		Olusturan:  u.Ad,
 	}); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -96,6 +101,34 @@ func handleKuralEkle(w http.ResponseWriter, r *http.Request) {
 	state.KurallariYenile()
 
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+// handleKuralOnizleme, bir kural KAYDEDILMEDEN ONCE onun tahmini
+// etkisini gosterir ("bu kural neleri kapatacak", bkz. proje raporu
+// Grup 3.9). SALT OKUNUR -- yazma yapmiyor, denetim kaydina GECMIYOR
+// (bir onizleme bir eylem degil, kullanicinin daha kural bile
+// olusturmadan yaptigi bir sorgu).
+//
+// hedef/esleme URL SORGU PARAMETRESI (govde degil): panel kullanicinin
+// HER TUS VURUSUNDA cagirabilmesi icin GET, boylece tarayici istekleri
+// iptal edip yeniden baslatabiliyor (fetch AbortController) ve istek
+// gorunur/loglanabilir kaliyor.
+func handleKuralOnizleme(w http.ResponseWriter, r *http.Request) {
+	store, err := readyStore()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	hedef := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("hedef")))
+	esleme := r.URL.Query().Get("esleme")
+
+	sonuc, err := store.OlasiEslesmeler(hedef, esleme)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, sonuc)
 }
 
 // handleKuralSil, kurali kaldirir.
