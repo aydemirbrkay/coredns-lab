@@ -83,6 +83,13 @@ func TestKesifOnaylaElleKaydinUzerineYazmaz(t *testing.T) {
 			t.Errorf("elle kayit ezildi: %+v", g)
 		}
 	}
+
+	// Siniflandirma yazilmasa da ADMININ ONAY KARARI gecerli olmali --
+	// oneri 'bekliyor' listesinde KALMAMALI (final inceleme, Important #2).
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 0 {
+		t.Fatalf("elle korumasi nedeniyle yazilmayan oneri hala bekliyor listesinde: %+v", oneriler)
+	}
 }
 
 func TestKesifReddetBirDahaOnerilmez(t *testing.T) {
