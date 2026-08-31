@@ -457,9 +457,33 @@ func (s *Store) kesifTopluOnaylaIc(idler []int64, kullanici, kapsamModu string) 
 		if k.Durum != "bekliyor" {
 			continue // zaten islenmis, sessizce atla (idempotent)
 		}
-		girdiler = append(girdiler, KategoriGirdisi{
-			Domain: k.Domain, Kategori: k.Kategori, ServisID: k.ServisID,
-		})
+
+		// MIMARI DUZELTME (Task 2'nin ikinci uygulama denemesinde
+		// bulundu): KategoriYaz'in ON CONFLICT kosulu
+		// ("oncelik >= kategori_domain.oncelik", kategori.go:103) AYNI
+		// oncelikteki (elle) bir kaydin UZERINE YAZILMASINA izin verir
+		// -- bu, bir adminin KENDI onceki elle duzeltmesini
+		// guncelleyebilmesi icin BILINCLI boyle (KategoriYaz'in genel
+		// sozlesmesi, degistirilmiyor). Ama kesif onayi BASKA bir elle
+		// kaydi (adminin ayrica ve bilerek yaptigi bir duzeltme) sessizce
+		// ezerse spec bolum 4.6'nin "elle kaynakli MEVCUT
+		// siniflandirmalar asla otomatik ezilmez" garantisi bozulur. Bu
+		// yuzden BURADA, KategoriYaz'a girmeden ONCE, domain'in MEVCUT
+		// kaynagi kontrol ediliyor: zaten 'elle' ise bu domain icin
+		// YAZILMIYOR (oneri yine de "onaylandi" isaretleniyor -- adminin
+		// onay karari gecerli, sadece veri zaten daha guclu bir kaynaktan
+		// geliyor).
+		var mevcutKaynak string
+		err = tx.QueryRow(`SELECT kaynak FROM kategori_domain WHERE domain = ?`, k.Domain).Scan(&mevcutKaynak)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("mevcut siniflandirma kontrol edilemedi: %w", err)
+		}
+		if mevcutKaynak != KaynakElle {
+			girdiler = append(girdiler, KategoriGirdisi{
+				Domain: k.Domain, Kategori: k.Kategori, ServisID: k.ServisID,
+			})
+		}
+
 		if _, err := tx.Exec(`UPDATE kesif_onerileri SET durum = 'onaylandi' WHERE id = ?`, id); err != nil {
 			return fmt.Errorf("oneri guncellenemedi: %w", err)
 		}
