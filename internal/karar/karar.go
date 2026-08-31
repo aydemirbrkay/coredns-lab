@@ -2,21 +2,37 @@
 //
 // SORUN: zincir sirasi querylog -> dnsfilter -> cache -> forward. Karari
 // dnsfilter veriyor (asagida) ama kayda yazan querylog (yukarida). Go
-// context'i asagi akar, YUKARI AKMAZ: dnsfilter'in olusturdugu yeni bir
-// ctx querylog'a hic ulasmaz.
+// context'i asagi aktigi icin dnsfilter'in olusturdugu yeni bir ctx
+// querylog'a hic ulasmaz.
 //
 // COZUM: querylog, NextOrFailure cagrisindan ONCE ctx'e bir ISARETCI
 // koyar. dnsfilter o isaretcinin gosterdigi yapiya yazar. querylog geri
 // dondugunde ayni yapiyi okur. Go'da "asagidaki yazsin, yukaridaki
 // okusun" icin standart yontem budur.
 //
-// NEDEN PAYLASILAN GLOBAL DEGIL: es zamanli sorgular birbirinin kararini
-// gorurdu. Tasiyici sorgu basina, ctx omurlu.
+// GRUP 7.1 DENEMESI VE NEDEN VAZGECILDI: baslangicta context.WithValue'yu
+// TAMAMEN kaldirip dnsfilter'in kendisine gecirilen dns.ResponseWriter'i
+// (w) bir Tasiyici arayuzune TUR DOGRULAMASIYLA sinamasi denendi --
+// fikir, querylog'un recorder'inin (zaten sync.Pool'dan geri kazanilan)
+// Karar'i KENDI icinde tasimasi, boylece AYRI bir ayirma gerekmemesiydi.
+// TESTLER bunun CALISMADIGINI kanitladi: coredns'in kendi
+// plugin.NextOrFailure'i HER hopta w'yi kendi pluginWriter'iyla
+// sarmaliyor (bkz. coredns/plugin/plugin.go) ve pluginWriter GOMULU BIR
+// ARAYUZ ALANI (dns.ResponseWriter) tasidigi icin Go'nun metot
+// yukseltmesi yalnizca O ARAYUZUN metotlarini tasir -- KararTasi() gibi
+// ek bir metot iki katman asagida GERCEKTEN var olsa bile pluginWriter
+// uzerinden GORUNMEZ. Yani dnsfilter'a ulasan w HER ZAMAN bir
+// *pluginWriter, hicbir zaman dogrudan recorder degil; tur dogrulamasi
+// HER SEFERINDE basarisiz olurdu. Bu coredns'in kendi mimarisinin bir
+// kisiti, degistirilemez.
 //
-// NEDEN IKI EKLENTIYI BIRLESTIRMEDIK: querylog'un tek isi kayit tutmak,
-// dnsfilter'in tek isi karar vermek. Ayri kaldiklarinda ayri test
-// edilebiliyorlar ve biri Corefile'dan cikarildiginda digeri calismaya
-// devam ediyor (dnsfilter yoksa karar bos kalir, kayit "allow" yazar).
+// ORTA YOL: context.WithValue KALDI (yalnizca budur w'nin kac katman
+// sarmalanmis oldugundan BAGIMSIZ calisan mekanizma), ama AYRI BIR
+// *Karar AYIRMA ORTADAN KALKTI -- Ekle artik cagirandan (querylog) VAR
+// OLAN bir isaretci ALIR (querylog'un ZATEN sync.Pool'dan geri
+// kazandigi recorder'in kendi Karar alaninin adresi). Boylece sorgu
+// basina alan tek ayirma context.WithValue'nun kendi kucuk dugumu --
+// eskiden buna EK olarak bir de &Karar{} ayriliyordu, o kalkti.
 package karar
 
 import "context"
@@ -49,13 +65,14 @@ type Karar struct {
 // paketle carpisabilirdi; bos struct hem benzersiz hem sifir baytlik.
 type anahtar struct{}
 
-// Ekle, ctx'e yeni bir tasiyici koyar ve isaretcisini doner.
+// Ekle, ctx'e VERILEN tasiyicinin (k) isaretcisini koyar.
 //
-// querylog, NextOrFailure'dan ONCE cagirir; donen isaretciyi zincir geri
-// dondugunde okur.
-func Ekle(ctx context.Context) (context.Context, *Karar) {
-	k := &Karar{}
-	return context.WithValue(ctx, anahtar{}, k), k
+// GRUP 7.1'DEN SONRA k CAGIRANDAN GELIYOR (eskiden bu fonksiyon kendisi
+// &Karar{} ayirirdi): querylog zaten sync.Pool'dan geri kazandigi
+// recorder'in KENDI Karar alaninin adresini (&rec.k) geciriyor -- boylece
+// context.WithValue'nun kendi dugumu DISINDA ek bir ayirma olmuyor.
+func Ekle(ctx context.Context, k *Karar) context.Context {
+	return context.WithValue(ctx, anahtar{}, k)
 }
 
 // Oku, ctx'teki tasiyiciyi doner. Yoksa nil.
