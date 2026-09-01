@@ -235,6 +235,58 @@ func TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere(t *testing.T) {
 	}
 }
 
+func TestKesifPaylasimliCDNIsaretlenir(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "netflix.com", Kategori: "video_yayin", ServisID: "netflix"},
+	}, KaynakKatalog); err != nil {
+		t.Fatalf("on kosul: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO servisler (id, ad, kategori, kaynak) VALUES ('netflix','Netflix','video_yayin','katalog')`); err != nil {
+		t.Fatalf("servis eklenemedi: %v", err)
+	}
+	// "cloudfront" kimlik etiketinde "netflix" gecmiyor, bu yuzden Gecis
+	// A ile degil ZAMANSAL korelasyonla eslesmis gibi davranan bir test
+	// kurulumu yerine, dogrudan upsert cagirip isaretlemeyi test ediyoruz
+	// -- OpenObserve'e hic sorgu gitmiyor, bu yuzden bir seed() cagrisina
+	// gerek YOK (Task 3/4'teki checkpoint-penceresi meselesi burada
+	// gecerli degil).
+	if _, err := s.kesifAdayUpsert("d111.cloudfront.net", "netflix", "video_yayin", "zamansal_korelasyon", 5, time.Now().UTC().Format(tsLayout)); err != nil {
+		t.Fatalf("kesifAdayUpsert: %v", err)
+	}
+	if err := s.kesifPaylasimliCDNGuncelle(); err != nil {
+		t.Fatalf("kesifPaylasimliCDNGuncelle: %v", err)
+	}
+
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 1 || !oneriler[0].PaylasimliCDN {
+		t.Fatalf("cloudfront.net altindaki oneri isaretlenmedi: %+v", oneriler)
+	}
+}
+
+func TestKesifEskiOnerileriTemizle(t *testing.T) {
+	s := newTestStore(t)
+	id := kesifAdaySatiriEkle(t, s, "eski-aday.net", "instagram", "sosyal_medya")
+
+	// son_gorulme'yi 31 gun onceye cek
+	eski := time.Now().Add(-31 * 24 * time.Hour).UTC().Format(tsLayout)
+	if _, err := s.db.Exec(`UPDATE kesif_onerileri SET son_gorulme = ? WHERE id = ?`, eski, id); err != nil {
+		t.Fatalf("son_gorulme guncellenemedi: %v", err)
+	}
+
+	silinen, err := s.KesifEskiOnerileriTemizle(30)
+	if err != nil {
+		t.Fatalf("KesifEskiOnerileriTemizle: %v", err)
+	}
+	if silinen != 1 {
+		t.Fatalf("silinen = %d, 1 bekleniyordu", silinen)
+	}
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 0 {
+		t.Fatalf("eski oneri hala duruyor: %+v", oneriler)
+	}
+}
+
 func TestKesifSemaYuklenir(t *testing.T) {
 	s := newTestStore(t)
 

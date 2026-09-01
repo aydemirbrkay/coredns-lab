@@ -394,6 +394,10 @@ func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
 		}
 	}
 
+	if err := s.kesifPaylasimliCDNGuncelle(); err != nil {
+		return yeniAday, fmt.Errorf("paylasimli cdn guncellemesi: %w", err)
+	}
+
 	if err := s.kesifCheckpointYaz("son_tarama_a", simdi); err != nil {
 		return yeniAday, fmt.Errorf("checkpoint yazilamadi: %w", err)
 	}
@@ -689,6 +693,10 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 		}
 	}
 
+	if err := s.kesifPaylasimliCDNGuncelle(); err != nil {
+		return yeniAday, fmt.Errorf("paylasimli cdn guncellemesi: %w", err)
+	}
+
 	if err := s.kesifCheckpointYaz("son_tarama_b", simdi); err != nil {
 		return yeniAday, fmt.Errorf("checkpoint yazilamadi: %w", err)
 	}
@@ -700,4 +708,58 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 func zamanDamgasiCoz(v any) time.Time {
 	mikro := int64(sayi(v))
 	return time.UnixMicro(mikro).UTC()
+}
+
+// kesifPaylasimliCDNKokleri, bilinen cok-kiracili (multi-tenant) CDN
+// saglayicilarinin kok alanlari -- kucuk, elle tutulan bir liste (bkz.
+// spec 4.5). Buyumesi beklenmiyor, ayri bir katalog indirme mekanizmasi
+// GEREKMIYOR.
+var kesifPaylasimliCDNKokleri = []string{
+	"cloudfront.net", "fastly.net", "edgesuite.net", "akamaized.net", "cloudflare.net",
+}
+
+func kesifPaylasimliCDNMi(domain string) bool {
+	for _, kok := range kesifPaylasimliCDNKokleri {
+		if domain == kok || strings.HasSuffix(domain, "."+kok) {
+			return true
+		}
+	}
+	return false
+}
+
+// kesifPaylasimliCDNGuncelle, TUM bekleyen onerileri tarayip paylasimli
+// CDN kok listesiyle eslesenleri isaretler. Gecis A/B'nin her ikisi de
+// bunu son adim olarak cagirir -- ayri bir OpenObserve sorgusu
+// GEREKTIRMIYOR, sadece kesif_onerileri uzerinde yerel bir guncelleme.
+func (s *Store) kesifPaylasimliCDNGuncelle() error {
+	oneriler, err := s.KesifOnerileri()
+	if err != nil {
+		return err
+	}
+	for _, o := range oneriler {
+		if !kesifPaylasimliCDNMi(o.Domain) {
+			continue
+		}
+		if _, err := s.db.Exec(`UPDATE kesif_onerileri SET paylasimli_cdn = 1 WHERE id = ?`, o.ID); err != nil {
+			return fmt.Errorf("paylasimli cdn isaretlenemedi: %w", err)
+		}
+	}
+	return nil
+}
+
+// KesifEskiOnerileriTemizle, esikGun'den uzun suredir son_gorulme'si
+// guncellenmemis "bekliyor" durumundaki onerileri siler -- incelenmemis,
+// artik tekrarlanmayan adaylarin tabloyu sissirmesini onler (bkz. spec
+// 4.6 "Temizlik").
+func (s *Store) KesifEskiOnerileriTemizle(esikGun int) (silinen int, err error) {
+	if s == nil || s.db == nil {
+		return 0, ErrVeritabaniYok
+	}
+	sinir := time.Now().Add(-time.Duration(esikGun) * 24 * time.Hour).UTC().Format(tsLayout)
+	res, err := s.db.Exec(`DELETE FROM kesif_onerileri WHERE durum = 'bekliyor' AND son_gorulme < ?`, sinir)
+	if err != nil {
+		return 0, fmt.Errorf("eski oneriler silinemedi: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
