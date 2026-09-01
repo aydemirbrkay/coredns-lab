@@ -137,6 +137,39 @@ func TestKategorilerSayfalar(t *testing.T) {
 	}
 }
 
+// Asiri buyuk bir "limit" degeri (ornegin math.MaxInt64), "baslangic + limit"
+// hesabinda int TASMASINA ve negatif bir "bitis" degeriyle slice panigine
+// yol acmamali -- kirpma girdilerToplam'a gore, tasma olusmadan yapilmali.
+func TestKategorilerAsiriBuyukLimitPanikYapmaz(t *testing.T) {
+	kategorileriTemizle(t)
+	t.Cleanup(func() { kategorileriTemizle(t) })
+
+	_ = state.Store().KategoriYaz([]storage.KategoriGirdisi{
+		{Domain: "a.com", Kategori: "oyun"},
+		{Domain: "b.com", Kategori: "oyun"},
+	}, storage.KaynakGomulu)
+
+	rec := katIstek(t, http.MethodGet,
+		"/api/kategoriler?kategori=oyun&limit=9223372036854775807&offset=1", "", handleKategoriler)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("kod = %d: %s", rec.Code, rec.Body)
+	}
+
+	var govde struct {
+		Girdiler       []storage.KategoriGirdisi `json:"girdiler"`
+		GirdilerToplam int                       `json:"girdiler_toplam"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &govde); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if govde.GirdilerToplam != 2 {
+		t.Errorf("girdiler_toplam = %d, 2 olmaliydi", govde.GirdilerToplam)
+	}
+	if len(govde.Girdiler) != 1 || govde.Girdiler[0].Domain != "b.com" {
+		t.Errorf("offset sonrasi kalan tek satir donmedi: %+v", govde.Girdiler)
+	}
+}
+
 func TestKategoriYazElleKaynakla(t *testing.T) {
 	kategorileriTemizle(t)
 	t.Cleanup(func() { kategorileriTemizle(t) })

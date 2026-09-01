@@ -26,6 +26,14 @@ let katGirdilerYol = '/api/kategoriler';  // son yukleKategoriler suzgeci (limit
 let katGirdilerOffset = 0;                // su ana kadar cekilen satir sayisi
 let katGirdilerToplam = 0;                // suzgece uyan TOPLAM satir sayisi
 let katGirdilerYukleniyor = false;
+// katGirdilerNesil: her yukleKategoriler cagrisinda (filtre degisimi, yeni
+// kayit, katalog indirme...) artan bir sayac. kategorilerDahaFazlaGirdiYukle
+// baslarken bunu YAKALAR; fetch surerken kullanici filtreyi degistirip
+// yukleKategoriler tabloyu SIFIRLARSA, sayac ilerlemis olur ve eski (baska
+// bir kategoriye ait) yanit geldiginde nesil uyusmazligindan ATILIR --
+// aksi halde yanlis kategorinin satirlari yanlis tabloya eklenir ve
+// offset/toplam durumu bozulurdu.
+let katGirdilerNesil = 0;
 
 // --------------------------------------------------------------- yardimcilar
 
@@ -225,6 +233,9 @@ function katGirdiSatiri(g) {
 }
 
 async function yukleKategoriler() {
+  // Yeni nesil: bu cagri tabloyu SIFIRLIYOR, ayni anda ucan eski bir
+  // "daha fazla yukle" fetch'i artik gecersiz (bkz. katGirdilerNesil yorumu).
+  katGirdilerNesil++;
   const secili = $('kat-secim').value;
   katGirdilerYol = secili
     ? `/api/kategoriler?kategori=${encodeURIComponent(secili)}`
@@ -287,10 +298,18 @@ async function yukleKategoriler() {
 async function kategorilerDahaFazlaGirdiYukle() {
   if (katGirdilerYukleniyor || katGirdilerOffset >= katGirdilerToplam) return;
   katGirdilerYukleniyor = true;
+  const nesil = katGirdilerNesil;   // bu istegin ait oldugu tablo/filtre
+  const yol = katGirdilerYol;       // ayni sekilde: istek anindaki filtre
+  const offset = katGirdilerOffset;
   try {
-    const ayrac = katGirdilerYol.includes('?') ? '&' : '?';
-    const veri = await getir(
-      `${katGirdilerYol}${ayrac}limit=${KAT_GIRDILER_SAYFA}&offset=${katGirdilerOffset}`);
+    const ayrac = yol.includes('?') ? '&' : '?';
+    const veri = await getir(`${yol}${ayrac}limit=${KAT_GIRDILER_SAYFA}&offset=${offset}`);
+    // Fetch surerken kullanici filtreyi degistirdiyse (yukleKategoriler
+    // tabloyu sifirlayip nesli ilerletti) bu yanit ARTIK BASKA BIR
+    // KATEGORIYE ait: eklersek yanlis satirlar goruntulenir VE
+    // offset/toplam durumu o an ekranda olan filtreyle UYUMSUZ hale gelir
+    // (bir sonraki sayfa yanlis yerden istenir, gercek satirlar atlanir).
+    if (nesil !== katGirdilerNesil) return;
     const girdiler = veri.girdiler || [];
     if (girdiler.length) {
       $('kat-girdiler').insertAdjacentHTML('beforeend', girdiler.map(katGirdiSatiri).join(''));

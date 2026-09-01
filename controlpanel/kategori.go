@@ -82,10 +82,16 @@ func handleKategoriler(w http.ResponseWriter, r *http.Request) {
 	if baslangic > girdilerToplam {
 		baslangic = girdilerToplam
 	}
-	bitis := baslangic + limit
-	if bitis > girdilerToplam {
-		bitis = girdilerToplam
+	// "limit" client'tan geliyor ve asiri buyuk olabilir (ornegin
+	// math.MaxInt64) -- once girdilerToplam'a KIRPILMADAN "baslangic + limit"
+	// toplamini almak int TASMASINA (ve dolayisiyla negatif bir "bitis"
+	// degeriyle slice panige) yol acabilirdi. Bunun yerine kalan satir
+	// sayisiyla sinirliyoruz, boylece toplam asla girdilerToplam'i gecmiyor.
+	kalan := girdilerToplam - baslangic
+	if limit > kalan {
+		limit = kalan
 	}
+	bitis := baslangic + limit
 	sayfa := eslesen[baslangic:bitis]
 
 	if servisler == nil {
