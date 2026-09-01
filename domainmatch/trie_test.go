@@ -161,6 +161,36 @@ func TestSayiEklenenBenzersizAdSayisiniDoner(t *testing.T) {
 	}
 }
 
+// DugumSayisi, Sayi()'den farkli sayar: paylasilan sonekler dugum
+// sayisini alan adi sayisindan DUSUK tutar. "a.com" ve "b.com" "com"
+// dugumunu paylasir (kok->com->a, kok->com->b): kok + com + a + b = 4
+// dugum, 2 alan adi. "c.b.com" ekleyince "b" dugumu HEM yaprak (b.com
+// icin) HEM ic dugum (c.b.com'un ebeveyni) olur -- yeni dugum sadece "c".
+func TestDugumSayisiPaylasilanSonekleriTekSayar(t *testing.T) {
+	tr := Yeni[int]()
+	if tr.DugumSayisi() != 1 {
+		t.Errorf("bos agac: DugumSayisi() = %d, kok icin 1 beklenirdi", tr.DugumSayisi())
+	}
+
+	tr.Ekle("a.com", 1)
+	tr.Ekle("b.com", 2)
+	if got := tr.DugumSayisi(); got != 4 {
+		t.Errorf("DugumSayisi() = %d, 4 beklenirdi (kok, com, a, b)", got)
+	}
+
+	tr.Ekle("c.b.com", 3)
+	if got := tr.DugumSayisi(); got != 5 {
+		t.Errorf("DugumSayisi() = %d, 5 beklenirdi (+ c)", got)
+	}
+}
+
+func TestDugumSayisiNilAlicidaSifir(t *testing.T) {
+	var tr *Trie[int]
+	if tr.DugumSayisi() != 0 {
+		t.Errorf("nil trie: DugumSayisi() = %d, 0 beklenirdi", tr.DugumSayisi())
+	}
+}
+
 func BenchmarkBul(b *testing.B) {
 	tr := Yeni[int]()
 	for i := 0; i < 5000; i++ {

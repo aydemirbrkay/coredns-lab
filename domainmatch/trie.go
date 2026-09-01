@@ -153,6 +153,30 @@ func (t *Trie[T]) Sayi() int {
 	return t.sayac
 }
 
+// DugumSayisi, agactaki TOPLAM dugum sayisi (kok dahil). Sayi()'den farkli:
+// Sayi() yalnizca eklenen alan adi sayisini (yapraklari) sayar, bu ise
+// ETIKET PAYLASIMINDAN dogan ara dugumleri de sayar -- ornegin
+// "a.ornek.com" ve "b.ornek.com" 2 alan adi ama 3 dugumdur (com, ornek,
+// ve iki ayri yaprak). Trie'nin gercek bellek/dallanma boyutunu (bir
+// "kac dala cikti" sorusunu) yalnizca alan adi sayisi degil dugum sayisi
+// yanitlar -- iki katalog ayni sayida alan adiyla cok farkli dugum
+// sayisina sahip olabilir (paylasilan sonekler ne kadar cazsa dugum o
+// kadar az).
+func (t *Trie[T]) DugumSayisi() int {
+	if t == nil {
+		return 0
+	}
+	return dugumSayisi(&t.kok)
+}
+
+func dugumSayisi[T any](d *dugum[T]) int {
+	n := 1
+	for _, c := range d.cocuklar {
+		n += dugumSayisi(c)
+	}
+	return n
+}
+
 // etiketlere, alan adini normallestirip etiketlerine ayirir.
 //
 // Normallestirme: bosluk kirpma, kucuk harfe cevirme, sondaki FQDN
