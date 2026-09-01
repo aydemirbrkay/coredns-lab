@@ -442,6 +442,21 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 	mux.Handle("PUT /api/filtre-atama",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleFiltreAtamaYaz)))
 
+	// Kesif onerileri: DNS gecmisinden bilinen servislerin eksik alan
+	// adlarini bulup admin onayina sunar. Yoneticiye ozel -- otomatik
+	// bulunan adaylari onaylamak/reddetmek dogrudan siniflandirmayi
+	// (dolayisiyla engellemeyi) etkiler.
+	mux.Handle("GET /api/kesif/oneriler",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifOnerileri)))
+	mux.Handle("POST /api/kesif/tara",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifTara)))
+	mux.Handle("POST /api/kesif/{id}/onayla",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifOnayla)))
+	mux.Handle("POST /api/kesif/toplu-onayla",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifTopluOnayla)))
+	mux.Handle("POST /api/kesif/{id}/reddet",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifReddet)))
+
 	mux.Handle("GET /api/devices/hidden",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleHiddenDevices)))
 	mux.Handle("DELETE /api/devices/{ip}/hidden",
