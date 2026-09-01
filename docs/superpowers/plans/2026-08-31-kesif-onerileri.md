@@ -1807,15 +1807,15 @@ route'larının hemen yanına) ekle — mevcut route'lar nasıl
 
 ```go
 	mux.Handle("GET /api/kesif/oneriler",
-		auth.YoneticiGerekir(http.HandlerFunc(handleKesifOnerileri)))
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifOnerileri)))
 	mux.Handle("POST /api/kesif/tara",
-		auth.YoneticiGerekir(http.HandlerFunc(handleKesifTara)))
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifTara)))
 	mux.Handle("POST /api/kesif/{id}/onayla",
-		auth.YoneticiGerekir(http.HandlerFunc(handleKesifOnayla)))
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifOnayla)))
 	mux.Handle("POST /api/kesif/toplu-onayla",
-		auth.YoneticiGerekir(http.HandlerFunc(handleKesifTopluOnayla)))
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifTopluOnayla)))
 	mux.Handle("POST /api/kesif/{id}/reddet",
-		auth.YoneticiGerekir(http.HandlerFunc(handleKesifReddet)))
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKesifReddet)))
 ```
 
 (`auth.YoneticiGerekir`'in tam adı/imzası mevcut komşu satırlardan
