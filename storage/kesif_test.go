@@ -235,6 +235,32 @@ func TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere(t *testing.T) {
 	}
 }
 
+// TestKesifPaylasimliCDNMiSinirDurumlari, kesifPaylasimliCDNMi'nin nokta
+// ("."+kok) siniri kontrolunu dogru uyguladigini dogrular -- naif bir
+// strings.HasSuffix(domain, kok) (bastaki "." OLMADAN) "notcloudfront.net"
+// gibi benzer gorunen ama ALAKASIZ bir domaini de eslesmis sayardi. Bu
+// test SADECE saf fonksiyonu (kesifPaylasimliCDNMi) hedefliyor -- DB/agla
+// ilgisi yok, newTestStore GEREKMIYOR.
+func TestKesifPaylasimliCDNMiSinirDurumlari(t *testing.T) {
+	vakalar := []struct {
+		domain   string
+		beklenen bool
+	}{
+		{"cloudfront.net", true},                   // kok alan adinin tam kendisi
+		{"d111.cloudfront.net", true},              // gercek alt alan adi
+		{"notcloudfront.net", false},               // benzer gorunen dizgi ama nokta siniri YOK -- naif suffix tuzagi
+		{"evilcloudfront.net.attacker.com", false}, // "cloudfront.net" iceriyor ama tamamen FARKLI bir kayitli alan adi
+		{"example.com", false},                     // hic alakasiz -- temel saglik kontrolu
+	}
+	for _, v := range vakalar {
+		t.Run(v.domain, func(t *testing.T) {
+			if got := kesifPaylasimliCDNMi(v.domain); got != v.beklenen {
+				t.Errorf("kesifPaylasimliCDNMi(%q) = %v, %v bekleniyordu", v.domain, got, v.beklenen)
+			}
+		})
+	}
+}
+
 func TestKesifPaylasimliCDNIsaretlenir(t *testing.T) {
 	s, _ := newTestStoreObserve(t)
 	if err := s.KategoriYaz([]KategoriGirdisi{
