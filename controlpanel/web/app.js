@@ -478,6 +478,40 @@ function presetAksiyonSecici(servisId) {
   return `<select class="preset-aksiyon" data-servis="${esc(servisId)}">${secenekler}</select>`;
 }
 
+// ------------------------------------------------------------------ kesif
+
+async function kesifOnerileriCiz() {
+  const oneriler = await getir('/api/kesif/oneriler');
+  $('kesif-toplam').textContent = oneriler.length ? `${oneriler.length} bekliyor` : '';
+
+  $('kesif-listesi').innerHTML = oneriler.length
+    ? oneriler.map((o) => `<tr>
+        <td><input type="checkbox" class="kesif-sec" data-id="${esc(o.id)}"></td>
+        <td>${o.paylasimli_cdn ? '⚠ ' : ''}${esc(o.domain)}</td>
+        <td>${esc(o.servis_id)}</td>
+        <td>${esc(o.yontem === 'zamansal_korelasyon' ? 'zamansal korelasyon' : 'isim eşleşmesi')}</td>
+        <td class="num">${sayi(o.gorulme)}</td>
+        <td>
+          <button class="ghost kesif-onayla" data-id="${esc(o.id)}" data-cdn="${o.paylasimli_cdn ? '1' : '0'}">Onayla</button>
+          <button class="ghost kesif-reddet" data-id="${esc(o.id)}">Reddet</button>
+        </td>
+      </tr>`).join('')
+    : '<tr class="bos"><td colspan="6">Bekleyen öneri yok.</td></tr>';
+}
+
+async function kesifOnayla(id, cdnMi) {
+  if (cdnMi && !confirm('Bu alan adı paylaşımlı bir CDN/kök alan adı altında. Onaylamaya devam edilsin mi?')) {
+    return;
+  }
+  await yolla('POST', `/api/kesif/${id}/onayla`, { kapsam_modu: 'fqdn' });
+  await kesifOnerileriCiz();
+}
+
+async function kesifReddet(id) {
+  await yolla('POST', `/api/kesif/${id}/reddet`, {});
+  await kesifOnerileriCiz();
+}
+
 // --------------------------------------------------------------- filtre atama
 
 let atamaHedef = null; // {kapsam_tipi, kapsam} -- "New" secildikten sonra dolar
@@ -1187,7 +1221,7 @@ function sekmeKur() {
         // (kuralOnbellek icin) yukleKurallar icinde zaten cagriliyor.
         yukleKurallar().catch((e) => hata(e.message));
       } else if (dugme.dataset.tab === 'siniflandirma') {
-        Promise.all([yukleKategoriler(), yuklePresetler()]).catch((e) => hata(e.message));
+        Promise.all([yukleKategoriler(), yuklePresetler(), kesifOnerileriCiz()]).catch((e) => hata(e.message));
       } else if (dugme.dataset.tab === 'filtreatama') {
         atamaCihazSecenekleriniDoldur().catch((e) => hata(e.message));
         if (!presetDizini.length) {
@@ -1422,6 +1456,57 @@ function olaylariBagla() {
     const preset = presetDizini.find((p) => String(p.id) === dugme.dataset.id);
     if (!preset) return;
     presetDialogAc(preset).catch((err) => hata(err.message));
+  });
+
+  // ---------------------------------------------------------------- kesif
+  $('kesif-tara').addEventListener('click', async () => {
+    const dugme = $('kesif-tara');
+    dugme.disabled = true;
+    try {
+      await yolla('POST', '/api/kesif/tara', {});
+      hata(null);
+      await kesifOnerileriCiz();
+    } catch (err) {
+      hata(err.message);
+    } finally {
+      dugme.disabled = false;
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    const onayla = e.target.closest('.kesif-onayla');
+    if (onayla) {
+      kesifOnayla(onayla.dataset.id, onayla.dataset.cdn === '1').catch((err) => hata(err.message));
+      return;
+    }
+    const reddet = e.target.closest('.kesif-reddet');
+    if (reddet) {
+      kesifReddet(reddet.dataset.id).catch((err) => hata(err.message));
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    if (!e.target.classList.contains('kesif-sec')) return;
+    const secili = document.querySelectorAll('.kesif-sec:checked').length;
+    $('kesif-toplu-onayla').disabled = secili === 0;
+  });
+
+  $('kesif-toplu-onayla').addEventListener('click', async () => {
+    const idler = [...document.querySelectorAll('.kesif-sec:checked')].map((el) => Number(el.dataset.id));
+    if (idler.length === 0) return;
+    const dugme = $('kesif-toplu-onayla');
+    dugme.disabled = true;
+    try {
+      await yolla('POST', '/api/kesif/toplu-onayla', { idler, kapsam_modu: 'fqdn' });
+      hata(null);
+      await kesifOnerileriCiz();
+    } catch (err) {
+      hata(err.message);
+      // Basarisizlikta checkbox'lar hala isaretli -- dugme etkin kalsin ki
+      // kullanici tekrar denesin. kesifOnerileriCiz basariyla calisirsa
+      // tabloyu zaten sifirlar (butun kutular isaretsiz doner).
+      dugme.disabled = document.querySelectorAll('.kesif-sec:checked').length === 0;
+    }
   });
 
   // ------------------------------------------------------------ cihazgrup

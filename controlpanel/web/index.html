@@ -372,6 +372,32 @@
 
   <section class="panelbox">
     <div class="panelbox-head">
+      <h2>Keşif önerileri</h2>
+      <div class="head-araclar">
+        <span class="kova" id="kesif-toplam"></span>
+        <button id="kesif-toplu-onayla" class="ghost" disabled>Toplu onayla</button>
+        <button id="kesif-tara" class="ghost">Şimdi tara</button>
+      </div>
+    </div>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th></th>
+            <th>Alan adı</th>
+            <th>Servis</th>
+            <th>Yöntem</th>
+            <th class="num">Görülme</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="kesif-listesi"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panelbox">
+    <div class="panelbox-head">
       <h2>Sınıflandırma</h2>
       <button id="kat-katalog" class="ghost">Servis kataloğunu indir</button>
     </div>
