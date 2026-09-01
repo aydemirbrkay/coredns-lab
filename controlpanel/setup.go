@@ -160,8 +160,10 @@ func kesifZamanlayiciBaslat(store *storage.Store) (durdur func()) {
 		for {
 			select {
 			case <-tikTak.C:
-				if _, err := store.KesifTaraIsimEslesmesi(); err != nil {
+				if _, havuzTasti, err := store.KesifTaraIsimEslesmesi(); err != nil {
 					log.Warningf("kesif gecis A basarisiz: %v", err)
+				} else if havuzTasti {
+					log.Warningf("kesif gecis A aday havuzu tasti -- bazi adaylar bu taramada atlanmis olabilir")
 				}
 			case <-durdurCh:
 				return
@@ -178,8 +180,10 @@ func kesifZamanlayiciBaslat(store *storage.Store) (durdur func()) {
 			}
 			select {
 			case <-time.After(time.Until(hedef)):
-				if _, err := store.KesifTaraZamanselKorelasyon(); err != nil {
+				if _, havuzTasti, err := store.KesifTaraZamanselKorelasyon(); err != nil {
 					log.Warningf("kesif gecis B basarisiz: %v", err)
+				} else if havuzTasti {
+					log.Warningf("kesif gecis B aday havuzu tasti -- bazi adaylar bu taramada atlanmis olabilir")
 				}
 				if _, err := store.KesifEskiOnerileriTemizle(30); err != nil {
 					log.Warningf("kesif eski oneri temizligi basarisiz: %v", err)

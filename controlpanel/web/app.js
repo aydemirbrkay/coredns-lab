@@ -491,17 +491,21 @@ async function kesifOnerileriCiz() {
   $('kesif-toplam').textContent = oneriler.length ? `${oneriler.length} bekliyor` : '';
 
   $('kesif-listesi').innerHTML = oneriler.length
-    ? oneriler.map((o) => `<tr>
+    ? oneriler.map((o) => {
+        const kayit = servisDizini.get(o.servis_id);
+        const servisAdi = kayit ? kayit.ad : (o.servis_id || '–');
+        return `<tr>
         <td><input type="checkbox" class="kesif-sec" data-id="${esc(o.id)}"></td>
         <td>${o.paylasimli_cdn ? '⚠ ' : ''}${esc(o.domain)}</td>
-        <td>${esc(o.servis_id)}</td>
+        <td>${esc(servisAdi)}</td>
         <td>${esc(o.yontem === 'zamansal_korelasyon' ? 'zamansal korelasyon' : 'isim eşleşmesi')}</td>
         <td class="num">${sayi(o.gorulme)}</td>
         <td>
           <button class="ghost kesif-onayla" data-id="${esc(o.id)}" data-cdn="${o.paylasimli_cdn ? '1' : '0'}">Onayla</button>
           <button class="ghost kesif-reddet" data-id="${esc(o.id)}">Reddet</button>
         </td>
-      </tr>`).join('')
+      </tr>`;
+      }).join('')
     : '<tr class="bos"><td colspan="6">Bekleyen öneri yok.</td></tr>';
 }
 
@@ -516,11 +520,13 @@ async function kesifOnayla(id, cdnMi) {
   }
   await yolla('POST', `/api/kesif/${id}/onayla`, { kapsam_modu: 'fqdn' });
   await kesifOnerileriCiz();
+  await yukleKategoriler();
 }
 
 async function kesifReddet(id) {
   await yolla('POST', `/api/kesif/${id}/reddet`, {});
   await kesifOnerileriCiz();
+  await yukleKategoriler();
 }
 
 // --------------------------------------------------------------- filtre atama
@@ -1517,6 +1523,7 @@ function olaylariBagla() {
       await yolla('POST', '/api/kesif/toplu-onayla', { idler, kapsam_modu: 'fqdn' });
       hata(null);
       await kesifOnerileriCiz();
+      await yukleKategoriler();
     } catch (err) {
       hata(err.message);
       // Basarisizlikta checkbox'lar hala isaretli -- dugme etkin kalsin ki

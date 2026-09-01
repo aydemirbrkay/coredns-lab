@@ -40,7 +40,7 @@ func handleKesifTara(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	yeni, err := store.KesifTaraIsimEslesmesi()
+	yeni, havuzTasti, err := store.KesifTaraIsimEslesmesi()
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -49,7 +49,7 @@ func handleKesifTara(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.KullaniciCtx(r.Context())
 	denetle(u.Ad, "kesif_tara", fmt.Sprintf("yeni=%d", yeni), istemciIP(r))
 
-	writeJSON(w, map[string]any{"ok": true, "yeni": yeni})
+	writeJSON(w, map[string]any{"ok": true, "yeni": yeni, "havuz_tasti": havuzTasti})
 }
 
 type kesifOnayGovde struct {

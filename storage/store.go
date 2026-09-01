@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -244,6 +245,26 @@ type Store struct {
 	// bir dortlu gorsun -- ayri atomikler kullanilsaydi yarim guncellenmis
 	// bir kombinasyon (yeni o2, eski stream) gorulebilirdi.
 	baglanti atomic.Pointer[o2Baglanti]
+
+	// kesifTaramaKilit, Gecis A (KesifTaraIsimEslesmesi) ile Gecis B
+	// (KesifTaraZamanselKorelasyon) taramalarinin ASLA birbiriyle (ya da
+	// kendisiyle) es zamanli calismamasini garantiler.
+	//
+	// NEDEN GEREKLI (final inceleme, Important bulgu): kesifAdayUpsert
+	// UPDATE -> COUNT(*) -> INSERT seklinde UC AYRI kilitlenmemis SQL
+	// ifadesi calistirir (UNIQUE(domain, servis_id) uzerinde). Bir
+	// adminin manuel "Simdi tara" POST'u saatlik zamanlayici tikiyle (ya
+	// da Corefile-reload devir teslimi penceresinde eski/yeni instance'in
+	// zamanlayici goroutine'leriyle) CAKISIRSA, iki tarama AYNI ANDA ayni
+	// yeni (domain, servis_id) cifti icin "satir yok" gorup ikisi de
+	// INSERT denemesi yapabilir -- kaybeden UNIQUE ihlaliyle patlar ve o
+	// cagrinin TUMU (checkpoint yazimi dahil) hatayla sonuclanir.
+	//
+	// TryLock (blocking Lock DEGIL) kullaniliyor: iki tarama es zamanli
+	// TETIKLENDIGINDE ikincisinin sessizce beklemesi/kuyruklanmasi
+	// DEGIL, admin'e net bir "tarama zaten calisiyor" hatasi donmesi
+	// dogru davranis -- yariş durumunu SESSIZCE BIRLESTIRMEYE calismiyoruz.
+	kesifTaramaKilit sync.Mutex
 }
 
 // o2Baglanti, OpenObserve baglantisinin degismez anlik goruntusu.

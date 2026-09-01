@@ -312,19 +312,26 @@ func kesifTokenEtiketSiniriKabul(etiket, token string) bool {
 // YENI sorgulanmis domainleri OpenObserve'den tek bir toplu sorguyla
 // ceker, kimlik etiketi eslesen ama kategori_domain'de olmayanlari aday
 // olarak isaretler. yeniAday, bu cagride EKLENEN (guncellenen degil)
-// satir sayisidir.
-func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
+// satir sayisidir. havuzTasti, OpenObserve'den cekilen aday qname
+// sayisi kesifAdayUstSinir'i DOLDURDUYSA true -- boyle bir durumda bu
+// taramada bazi adaylarin ATLANMIS olabilecegi anlamina gelir (bkz.
+// onizleme.go'daki AdayHavuzuTasti ile ayni gerekce).
+func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, havuzTasti bool, err error) {
 	if s == nil || s.db == nil {
-		return 0, ErrVeritabaniYok
+		return 0, false, ErrVeritabaniYok
 	}
 	b := s.bag()
 	if b.o2 == nil {
-		return 0, ErrObserveYok
+		return 0, false, ErrObserveYok
 	}
+	if !s.kesifTaramaKilit.TryLock() {
+		return 0, false, errors.New("kesif taramasi zaten calisiyor")
+	}
+	defer s.kesifTaramaKilit.Unlock()
 
 	servisler, err := s.Servisler()
 	if err != nil {
-		return 0, fmt.Errorf("servisler okunamadi: %w", err)
+		return 0, false, fmt.Errorf("servisler okunamadi: %w", err)
 	}
 	kategoriBySID := map[string]string{}
 	otomat := domainmatch.YeniOtomat[string]()
@@ -340,7 +347,7 @@ func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
 	bilinen := map[string]bool{}
 	girdiler, _, err := s.KategoriGirdileri(0, 0)
 	if err != nil {
-		return 0, fmt.Errorf("kategori girdileri okunamadi: %w", err)
+		return 0, false, fmt.Errorf("kategori girdileri okunamadi: %w", err)
 	}
 	for _, g := range girdiler {
 		bilinen[g.Domain] = true
@@ -348,12 +355,12 @@ func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
 
 	gizli, err := s.GizlenenCihazlar()
 	if err != nil {
-		return 0, fmt.Errorf("gizleme listesi okunamadi: %w", err)
+		return 0, false, fmt.Errorf("gizleme listesi okunamadi: %w", err)
 	}
 
 	baslangic, err := s.kesifCheckpointOku("son_tarama_a")
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	simdi := time.Now()
 	if baslangic.IsZero() {
@@ -362,8 +369,9 @@ func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
 
 	sonuc, err := b.o2.Ara(kesifDistinctQnameSorgusu(gizli), baslangic, simdi, kesifAdayUstSinir, 0)
 	if err != nil {
-		return 0, fmt.Errorf("kesif aday sorgusu: %w", err)
+		return 0, false, fmt.Errorf("kesif aday sorgusu: %w", err)
 	}
+	havuzTasti = len(sonuc.Hits) >= kesifAdayUstSinir
 
 	simdiStr := simdi.UTC().Format(tsLayout)
 	for _, h := range sonuc.Hits {
@@ -387,7 +395,7 @@ func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
 		gorulme := int(sayi(h["adet"]))
 		eklendiMi, err := s.kesifAdayUpsert(qname, servisID, kategoriBySID[servisID], "isim_eslesmesi", gorulme, simdiStr)
 		if err != nil {
-			return yeniAday, err
+			return yeniAday, havuzTasti, err
 		}
 		if eklendiMi {
 			yeniAday++
@@ -395,13 +403,13 @@ func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
 	}
 
 	if err := s.kesifPaylasimliCDNGuncelle(); err != nil {
-		return yeniAday, fmt.Errorf("paylasimli cdn guncellemesi: %w", err)
+		return yeniAday, havuzTasti, fmt.Errorf("paylasimli cdn guncellemesi: %w", err)
 	}
 
 	if err := s.kesifCheckpointYaz("son_tarama_a", simdi); err != nil {
-		return yeniAday, fmt.Errorf("checkpoint yazilamadi: %w", err)
+		return yeniAday, havuzTasti, fmt.Errorf("checkpoint yazilamadi: %w", err)
 	}
-	return yeniAday, nil
+	return yeniAday, havuzTasti, nil
 }
 
 // kesifAdayUstSinir, OpenObserve'den cekilen aday qname sayisinin ust
@@ -508,20 +516,27 @@ type kesifAdayIstatistik struct {
 // domainleri aday isaretler, K farkli oturum + ozgullux esigini gecen
 // adaylari onerir. SADECE gece calistirilmasi tasarlanan agir bir
 // islem (bkz. spec 4.3) -- HAM olay hacmiyle olcekleniyor.
-func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
+//
+// havuzTasti, OpenObserve'den cekilen ham olay sayisi kesifAdayUstSinir'i
+// DOLDURDUYSA true -- bkz. KesifTaraIsimEslesmesi yorumu, ayni gerekce.
+func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, havuzTasti bool, err error) {
 	if s == nil || s.db == nil {
-		return 0, ErrVeritabaniYok
+		return 0, false, ErrVeritabaniYok
 	}
 	b := s.bag()
 	if b.o2 == nil {
-		return 0, ErrObserveYok
+		return 0, false, ErrObserveYok
 	}
+	if !s.kesifTaramaKilit.TryLock() {
+		return 0, false, errors.New("kesif taramasi zaten calisiyor")
+	}
+	defer s.kesifTaramaKilit.Unlock()
 
 	bilinenServis := map[string]string{} // domain -> servis_id
 	kategoriBySID := map[string]string{}
 	girdiler, _, err := s.KategoriGirdileri(0, 0)
 	if err != nil {
-		return 0, fmt.Errorf("kategori girdileri okunamadi: %w", err)
+		return 0, false, fmt.Errorf("kategori girdileri okunamadi: %w", err)
 	}
 	for _, g := range girdiler {
 		if g.ServisID != "" {
@@ -530,7 +545,7 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 	}
 	servisler, err := s.Servisler()
 	if err != nil {
-		return 0, fmt.Errorf("servisler okunamadi: %w", err)
+		return 0, false, fmt.Errorf("servisler okunamadi: %w", err)
 	}
 	for _, sv := range servisler {
 		kategoriBySID[sv.ID] = sv.Kategori
@@ -538,12 +553,12 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 
 	gizli, err := s.GizlenenCihazlar()
 	if err != nil {
-		return 0, fmt.Errorf("gizleme listesi okunamadi: %w", err)
+		return 0, false, fmt.Errorf("gizleme listesi okunamadi: %w", err)
 	}
 
 	baslangic, err := s.kesifCheckpointOku("son_tarama_b")
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	simdi := time.Now()
 	if baslangic.IsZero() {
@@ -552,8 +567,9 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 
 	sonuc, err := b.o2.Ara(kesifHamOlaySorgusu(gizli), baslangic, simdi, kesifAdayUstSinir, 0)
 	if err != nil {
-		return 0, fmt.Errorf("kesif ham olay sorgusu: %w", err)
+		return 0, false, fmt.Errorf("kesif ham olay sorgusu: %w", err)
 	}
+	havuzTasti = len(sonuc.Hits) >= kesifAdayUstSinir
 
 	var olaylar []kesifHamOlay
 	for _, h := range sonuc.Hits {
@@ -685,7 +701,7 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 			}
 			eklendiMi, err := s.kesifAdayUpsert(domain, servisID, ist.kategori, "zamansal_korelasyon", ist.sVarkenGorulme, simdiStr)
 			if err != nil {
-				return yeniAday, err
+				return yeniAday, havuzTasti, err
 			}
 			if eklendiMi {
 				yeniAday++
@@ -694,13 +710,13 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 	}
 
 	if err := s.kesifPaylasimliCDNGuncelle(); err != nil {
-		return yeniAday, fmt.Errorf("paylasimli cdn guncellemesi: %w", err)
+		return yeniAday, havuzTasti, fmt.Errorf("paylasimli cdn guncellemesi: %w", err)
 	}
 
 	if err := s.kesifCheckpointYaz("son_tarama_b", simdi); err != nil {
-		return yeniAday, fmt.Errorf("checkpoint yazilamadi: %w", err)
+		return yeniAday, havuzTasti, fmt.Errorf("checkpoint yazilamadi: %w", err)
 	}
-	return yeniAday, nil
+	return yeniAday, havuzTasti, nil
 }
 
 // zamanDamgasiCoz, OpenObserve'nin "_timestamp" alanini (mikrosaniye

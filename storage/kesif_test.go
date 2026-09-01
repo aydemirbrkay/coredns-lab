@@ -1,6 +1,9 @@
 package storage
 
 import (
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -163,7 +166,7 @@ func TestKesifTaraIsimEslesmesiYeniDomainBulur(t *testing.T) {
 		ev("digital-meta.com", 4), // "meta" etiketin BASINDA degil ama '-' ile ayrilmis -- KABUL
 		ev("metadatax.com", 2))    // "meta" etiketin ICINDE, sinirsiz -- RET
 
-	yeni, err := s.KesifTaraIsimEslesmesi()
+	yeni, _, err := s.KesifTaraIsimEslesmesi()
 	if err != nil {
 		t.Fatalf("KesifTaraIsimEslesmesi: %v", err)
 	}
@@ -190,7 +193,7 @@ func TestKesifTaraIsimEslesmesiCheckpointIlerler(t *testing.T) {
 	}
 	seed(t, s, time.Now().Add(-time.Hour), ev("netflix-cdn2.net", 3))
 
-	yeni1, err := s.KesifTaraIsimEslesmesi()
+	yeni1, _, err := s.KesifTaraIsimEslesmesi()
 	if err != nil || yeni1 != 1 {
 		t.Fatalf("ilk tarama: yeni=%d err=%v", yeni1, err)
 	}
@@ -198,7 +201,7 @@ func TestKesifTaraIsimEslesmesiCheckpointIlerler(t *testing.T) {
 	// checkpoint ilerledigi icin AYNI kayitlar ikinci taramada TEKRAR
 	// islenmemeli (yeni domain bulunmamali, ama var olan oneri de
 	// silinmemeli).
-	yeni2, err := s.KesifTaraIsimEslesmesi()
+	yeni2, _, err := s.KesifTaraIsimEslesmesi()
 	if err != nil {
 		t.Fatalf("ikinci tarama: %v", err)
 	}
@@ -226,7 +229,7 @@ func TestKesifTaraIsimEslesmesiIlkCalistirmaKisaPencere(t *testing.T) {
 	// GIRMELI.
 	seed(t, s, time.Now().Add(-10*time.Second), ev("spotify-cdn3.net", 2))
 
-	yeni, err := s.KesifTaraIsimEslesmesi()
+	yeni, _, err := s.KesifTaraIsimEslesmesi()
 	if err != nil {
 		t.Fatalf("KesifTaraIsimEslesmesi: %v", err)
 	}
@@ -356,7 +359,7 @@ func TestKesifZamanselKorelasyonEsikGecenAdayiOnerir(t *testing.T) {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
-	yeni, err := s.KesifTaraZamanselKorelasyon()
+	yeni, _, err := s.KesifTaraZamanselKorelasyon()
 	if err != nil {
 		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
 	}
@@ -394,7 +397,7 @@ func TestKesifZamanselKorelasyonEsikAltiAdayiOnermez(t *testing.T) {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
-	yeni, err := s.KesifTaraZamanselKorelasyon()
+	yeni, _, err := s.KesifTaraZamanselKorelasyon()
 	if err != nil {
 		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
 	}
@@ -438,7 +441,7 @@ func TestKesifZamanselKorelasyonArkaPlanGurultusunuEler(t *testing.T) {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
-	if _, err := s.KesifTaraZamanselKorelasyon(); err != nil {
+	if _, _, err := s.KesifTaraZamanselKorelasyon(); err != nil {
 		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
 	}
 	oneriler, _ := s.KesifOnerileri()
@@ -495,7 +498,7 @@ func TestKesifZamanselKorelasyonFarkliCihazlarinOturumlariKarismaz(t *testing.T)
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
-	yeni, err := s.KesifTaraZamanselKorelasyon()
+	yeni, _, err := s.KesifTaraZamanselKorelasyon()
 	if err != nil {
 		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
 	}
@@ -508,5 +511,87 @@ func TestKesifZamanselKorelasyonFarkliCihazlarinOturumlariKarismaz(t *testing.T)
 	oneriler, _ := s.KesifOnerileri()
 	if len(oneriler) != 1 || oneriler[0].Domain != "shared-cdn.net" {
 		t.Fatalf("oneriler = %+v", oneriler)
+	}
+}
+
+// TestKesifTaraIsimEslesmesiEszamanliIkinciTaramayiReddeder, Finding 1
+// (final inceleme, Important): kesifAdayUpsert'in UPDATE -> COUNT(*) ->
+// INSERT desenindeki TOCTOU yarisini kesifTaramaKilit'in nasil kapattigini
+// dogrular. Iki goroutine AYNI ANDA KesifTaraIsimEslesmesi'ni cagirir --
+// TAM OLARAK biri basarili olmali, digeri SQL UNIQUE ihlaliyle DEGIL, net
+// bir "tarama zaten calisiyor" hatasiyla donmeli (bkz. store.go'daki
+// kesifTaramaKilit yorumu).
+func TestKesifTaraIsimEslesmesiEszamanliIkinciTaramayiReddeder(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+
+	// Taramanin (kilit TUTULURKEN) yeterince uzun surmesini saglamak icin
+	// -- gercek bir OpenObserve HTTP turu + yuzlerce satirlik islem,
+	// ikinci goroutine'in TryLock cagrisinin (fonksiyonun EN BASINDA,
+	// diger tum is YAPILMADAN once) ilk goroutine hala kilidi tutarken
+	// calismasini GUVENILIR kilar.
+	var kayitlar []tohumKayit
+	for i := 0; i < 300; i++ {
+		kayitlar = append(kayitlar, ev(fmt.Sprintf("dolgu-%d.example.com", i), 1))
+	}
+	seed(t, s, time.Now().Add(-time.Hour), kayitlar...)
+
+	basla := make(chan struct{})
+	var wg sync.WaitGroup
+	hatalar := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-basla
+			_, _, err := s.KesifTaraIsimEslesmesi()
+			hatalar[idx] = err
+		}(i)
+	}
+	close(basla)
+	wg.Wait()
+
+	var basarili, reddedilen int
+	for _, err := range hatalar {
+		switch {
+		case err == nil:
+			basarili++
+		case strings.Contains(err.Error(), "zaten calisiyor"):
+			reddedilen++
+		default:
+			t.Errorf("beklenmeyen hata (SQL constraint ihlali olabilir): %v", err)
+		}
+	}
+	if basarili != 1 || reddedilen != 1 {
+		t.Fatalf("basarili=%d reddedilen=%d, tam olarak 1'er bekleniyordu (hatalar: %v)", basarili, reddedilen, hatalar)
+	}
+}
+
+// TestKesifTaraIsimEslesmesiAdayHavuzuTastiIsaretlenir, Finding 2 (final
+// inceleme, Important): OpenObserve'den donen aday qname sayisi
+// kesifAdayUstSinir'i (5000) DOLDURDUGUNDA havuzTasti'nin true dondugunu
+// dogrular -- onizleme.go'daki AdayHavuzuTasti ile AYNI gerekce (bkz. spec
+// 4.2 adim 3, 8. bolum test plani -- Task 3/4'te sessizce dusurulmustu).
+func TestKesifTaraIsimEslesmesiAdayHavuzuTastiIsaretlenir(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_a", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+
+	// kesifAdayUstSinir (5000) SINIRINI ASAN bir aday havuzu tohumla --
+	// hicbiri bilinen bir servis kimlik etiketiyle eslesmiyor (aday
+	// URETILMESI gerekmiyor, sadece havuzTasti bayraginin OpenObserve'den
+	// donen HAM hit sayisina gore hesaplandigini dogruluyoruz).
+	var kayitlar []tohumKayit
+	for i := 0; i <= kesifAdayUstSinir; i++ {
+		kayitlar = append(kayitlar, ev(fmt.Sprintf("dolgu-%d.example.com", i), 1))
+	}
+	seed(t, s, time.Now().Add(-time.Hour), kayitlar...)
+
+	_, havuzTasti, err := s.KesifTaraIsimEslesmesi()
+	if err != nil {
+		t.Fatalf("KesifTaraIsimEslesmesi: %v", err)
+	}
+	if !havuzTasti {
+		t.Error("havuzTasti = false, aday sayisi ust siniri astigi icin true bekleniyordu")
 	}
 }
