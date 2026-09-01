@@ -16,7 +16,7 @@ func TestKategoriEkleVeAra(t *testing.T) {
 		t.Fatalf("KategoriYaz: %v", err)
 	}
 
-	girdiler, err := s.KategoriGirdileri()
+	girdiler, _, err := s.KategoriGirdileri(0, 0)
 	if err != nil {
 		t.Fatalf("KategoriGirdileri: %v", err)
 	}
@@ -25,6 +25,68 @@ func TestKategoriEkleVeAra(t *testing.T) {
 	}
 	if girdiler[0].Kategori != "sosyal_medya" || girdiler[0].ServisID != "instagram" {
 		t.Errorf("girdi yanlis: %+v", girdiler[0])
+	}
+}
+
+// KategoriGirdileri SAYFALAMA: limit>0 verildiginde yalnizca o sayfa
+// donmeli, "toplam" ise SAYFADAN BAGIMSIZ tum satir sayisini vermeli --
+// panel "Sınıflandırma" tablosu sonsuz kaydirma icin bu ayrimi kullaniyor
+// (bkz. controlpanel/kategori.go).
+func TestKategoriGirdileriSayfalar(t *testing.T) {
+	s := newTestStore(t)
+
+	girdiler := make([]KategoriGirdisi, 0, 5)
+	for i := 0; i < 5; i++ {
+		girdiler = append(girdiler, KategoriGirdisi{
+			Domain:   string(rune('a'+i)) + ".com",
+			Kategori: "oyun",
+		})
+	}
+	if err := s.KategoriYaz(girdiler, KaynakGomulu); err != nil {
+		t.Fatalf("KategoriYaz: %v", err)
+	}
+
+	sayfa1, toplam, err := s.KategoriGirdileri(2, 0)
+	if err != nil {
+		t.Fatalf("KategoriGirdileri (sayfa 1): %v", err)
+	}
+	if toplam != 5 {
+		t.Fatalf("toplam = %d, 5 olmaliydi", toplam)
+	}
+	if len(sayfa1) != 2 {
+		t.Fatalf("sayfa1 %d girdi dondu, 2 olmaliydi", len(sayfa1))
+	}
+	if sayfa1[0].Domain != "a.com" || sayfa1[1].Domain != "b.com" {
+		t.Errorf("sayfa1 sirasi yanlis: %+v", sayfa1)
+	}
+
+	sayfa2, toplam2, err := s.KategoriGirdileri(2, 2)
+	if err != nil {
+		t.Fatalf("KategoriGirdileri (sayfa 2): %v", err)
+	}
+	if toplam2 != 5 {
+		t.Fatalf("toplam2 = %d, 5 olmaliydi", toplam2)
+	}
+	if len(sayfa2) != 2 || sayfa2[0].Domain != "c.com" || sayfa2[1].Domain != "d.com" {
+		t.Errorf("sayfa2 yanlis: %+v", sayfa2)
+	}
+
+	// Son sayfa, kalan tek satiri donmeli (2 istense de).
+	sayfa3, _, err := s.KategoriGirdileri(2, 4)
+	if err != nil {
+		t.Fatalf("KategoriGirdileri (sayfa 3): %v", err)
+	}
+	if len(sayfa3) != 1 || sayfa3[0].Domain != "e.com" {
+		t.Errorf("son sayfa yanlis: %+v", sayfa3)
+	}
+
+	// limit<=0 sinirsiz: eski davranis, tum girdileri doner.
+	tumu, toplam3, err := s.KategoriGirdileri(0, 0)
+	if err != nil {
+		t.Fatalf("KategoriGirdileri (sinirsiz): %v", err)
+	}
+	if len(tumu) != 5 || toplam3 != 5 {
+		t.Fatalf("sinirsiz cagri %d girdi/%d toplam dondu, 5/5 olmaliydi", len(tumu), toplam3)
 	}
 }
 
@@ -49,7 +111,7 @@ func TestKategoriYazDusukOncelikYuksegiEzmez(t *testing.T) {
 		t.Fatalf("katalog yazimi: %v", err)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	if len(girdiler) != 1 {
 		t.Fatalf("%d girdi, 1 olmaliydi", len(girdiler))
 	}
@@ -74,7 +136,7 @@ func TestKategoriYazYuksekOncelikDusuguEzer(t *testing.T) {
 		t.Fatalf("elle yazim: %v", err)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	if girdiler[0].Kategori != "egitim" {
 		t.Errorf("kategori = %q, elle duzeltme kazanmaliydi", girdiler[0].Kategori)
 	}
@@ -91,7 +153,7 @@ func TestKategoriYazAyniKaynakKendiniGunceller(t *testing.T) {
 	_ = s.KategoriYaz([]KategoriGirdisi{{Domain: "a.com", Kategori: "oyun"}}, KaynakKatalog)
 	_ = s.KategoriYaz([]KategoriGirdisi{{Domain: "a.com", Kategori: "video_yayin"}}, KaynakKatalog)
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	if girdiler[0].Kategori != "video_yayin" {
 		t.Errorf("kategori = %q, ayni kaynak kendini guncelleyebilmeliydi", girdiler[0].Kategori)
 	}
@@ -109,7 +171,7 @@ func TestKategoriYazDomainiNormallestirir(t *testing.T) {
 		t.Fatalf("KategoriYaz: %v", err)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	if len(girdiler) != 1 || girdiler[0].Domain != "instagram.com" {
 		t.Errorf("normallestirilmemis: %+v", girdiler)
 	}
@@ -130,7 +192,7 @@ func TestKategoriYazGecersizGirdiyiAtlar(t *testing.T) {
 		t.Fatalf("KategoriYaz: %v", err)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	if len(girdiler) != 1 || girdiler[0].Domain != "gecerli.com" {
 		t.Errorf("gecersiz girdiler atlanmadi: %+v", girdiler)
 	}
@@ -177,7 +239,7 @@ func TestKategoriSil(t *testing.T) {
 	if err := s.KategoriSil("a.com"); err != nil {
 		t.Fatalf("KategoriSil: %v", err)
 	}
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	if len(girdiler) != 0 {
 		t.Errorf("silinmedi: %+v", girdiler)
 	}
@@ -216,7 +278,7 @@ func TestKategoriYazPublicSuffixDegeriKabulEderKuralEkleReddeder(t *testing.T) {
 	}, KaynakGomulu); err != nil {
 		t.Fatalf("KategoriYaz: %v", err)
 	}
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	if len(girdiler) != 1 || girdiler[0].Domain != "edu.tr" {
 		t.Errorf("siniflandirma reddedildi/degisti: %+v", girdiler)
 	}
@@ -267,7 +329,7 @@ func TestKategoriGecersizleriTemizleBozukKayitlariSiler(t *testing.T) {
 		t.Errorf("silinen = %d, 4 olmaliydi", silinen)
 	}
 
-	kalan, _ := s.KategoriGirdileri()
+	kalan, _, _ := s.KategoriGirdileri(0, 0)
 	if len(kalan) != 2 {
 		t.Fatalf("%d girdi kaldi, 2 olmaliydi: %+v", len(kalan), kalan)
 	}
@@ -297,7 +359,7 @@ func TestKategoriGecersizleriTemizleIkinciCagridaSifirDoner(t *testing.T) {
 		t.Errorf("ikinci cagri %d sildi, 0 olmaliydi", ikinci)
 	}
 
-	kalan, _ := s.KategoriGirdileri()
+	kalan, _, _ := s.KategoriGirdileri(0, 0)
 	if len(kalan) != 1 || kalan[0].Domain != "gecerli.com" {
 		t.Errorf("gecerli veri bozuldu: %+v", kalan)
 	}

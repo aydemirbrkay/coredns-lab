@@ -270,6 +270,11 @@ body {
 .grid .num { text-align: right; }
 .grid .bos td { color: var(--muted); text-align: center; padding: 22px; white-space: normal; }
 
+/* Sonsuz kaydirma sentinel'i: gorunmez ama 0 yukseklikte degil -- bazi
+   tarayicilar 0 yukseklikli elemanlari IntersectionObserver'a hic
+   bildirmiyor. */
+#kat-girdiler-sentinel { height: 1px; }
+
 /* DNS sorgu kurali listesindeki surukle-birak siralama. */
 .surukle-tutamac { cursor: grab; color: var(--muted); text-align: center; width: 1.5em; }
 .kural-satir.surukleniyor { opacity: 0.4; }

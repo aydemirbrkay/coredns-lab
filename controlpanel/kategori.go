@@ -5,12 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
+
+// kategorilerVarsayilanSayfa, ?limit= verilmediginde panele donulen sayfa
+// boyutu: kategori basina binlerce girdi birikebiliyor (katalog + kesif
+// onaylari), tumunu tek seferde cizmek DOM'u kilitler.
+const kategorilerVarsayilanSayfa = 100
 
 // Kategori/servis siniflandirmasinin panel uclari.
 //
@@ -20,10 +26,17 @@ import (
 
 // handleKategoriler, siniflandirmayi ve servis listesini doner.
 //
-// Girdi sayisi binlerce olabilir (katalog indirildiyse ~1500). Tamamini
-// gondermek yerine OZET + istege bagli filtre veriyoruz: panel once
-// kategori dagilimini gosteriyor, kullanici bir kategoriye tiklayinca
-// yalnizca onun girdileri isteniyor.
+// Girdi sayisi binlerce olabilir (katalog indirildiyse ~1500, kesif
+// onerileri onaylandikca da buyuyor). Tamamini gondermek yerine OZET +
+// istege bagli filtre veriyoruz: panel once kategori dagilimini gosteriyor,
+// kullanici bir kategoriye tiklayinca yalnizca onun girdileri isteniyor --
+// o girdiler de kendi icinde `limit`/`offset` ile SAYFALANIYOR (panel
+// sonsuz kaydirmayla sayfa sayfa cekiyor, bkz. controlpanel/web/app.js).
+//
+// "toplam" alani DEGISMEDI: hala TUM siniflandirilmis alan adi sayisi
+// (ust bilgi cubugunda gosteriliyor). Suzgeçlenmis/sayfalanmis kumenin
+// toplami ayri bir alanda, "girdiler_toplam", donuyor -- ikisini
+// karistirmak ust bilgi cubugunu yanlis gosterirdi.
 func handleKategoriler(w http.ResponseWriter, r *http.Request) {
 	store, err := readyStore()
 	if err != nil {
@@ -31,7 +44,7 @@ func handleKategoriler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	girdiler, err := store.KategoriGirdileri()
+	girdiler, toplam, err := store.KategoriGirdileri(0, 0)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -47,25 +60,45 @@ func handleKategoriler(w http.ResponseWriter, r *http.Request) {
 
 	sayimlar := map[string]int{}
 	kaynakSayimlari := map[string]int{}
-	secilen := []storage.KategoriGirdisi{}
+	eslesen := []storage.KategoriGirdisi{}
 	for _, g := range girdiler {
 		sayimlar[g.Kategori]++
 		kaynakSayimlari[g.Kaynak]++
 		if suzgec != "" && g.Kategori == suzgec {
-			secilen = append(secilen, g)
+			eslesen = append(eslesen, g)
 		}
 	}
+
+	limit := kategorilerVarsayilanSayfa
+	if v, hata := strconv.Atoi(r.URL.Query().Get("limit")); hata == nil && v > 0 {
+		limit = v
+	}
+	offset := 0
+	if v, hata := strconv.Atoi(r.URL.Query().Get("offset")); hata == nil && v > 0 {
+		offset = v
+	}
+	girdilerToplam := len(eslesen)
+	baslangic := offset
+	if baslangic > girdilerToplam {
+		baslangic = girdilerToplam
+	}
+	bitis := baslangic + limit
+	if bitis > girdilerToplam {
+		bitis = girdilerToplam
+	}
+	sayfa := eslesen[baslangic:bitis]
 
 	if servisler == nil {
 		servisler = []storage.Servis{}
 	}
 	writeJSON(w, map[string]any{
-		"kategoriler":   sayimlar,
-		"kaynaklar":     kaynakSayimlari,
-		"toplam":        len(girdiler),
-		"servisler":     servisler,
-		"girdiler":      secilen,
-		"katalog_hazir": kaynakSayimlari[storage.KaynakKatalog] > 0,
+		"kategoriler":     sayimlar,
+		"kaynaklar":       kaynakSayimlari,
+		"toplam":          toplam,
+		"servisler":       servisler,
+		"girdiler":        sayfa,
+		"girdiler_toplam": girdilerToplam,
+		"katalog_hazir":   kaynakSayimlari[storage.KaynakKatalog] > 0,
 	})
 }
 

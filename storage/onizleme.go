@@ -80,7 +80,7 @@ func (s *Store) OlasiEslesmeler(hedef, esleme string) (OlasiEslesmelerSonucu, er
 	// kullanir. Onizleme TUTARLI kalmasi icin ayni kisayolu uyguluyor.
 	var bilinenServisAlanlari []string
 	if esleme == "benzeri" {
-		girdiler, err := s.KategoriGirdileri()
+		girdiler, _, err := s.KategoriGirdileri(0, 0)
 		if err != nil {
 			return OlasiEslesmelerSonucu{}, fmt.Errorf("siniflandirmalar okunamadi: %w", err)
 		}

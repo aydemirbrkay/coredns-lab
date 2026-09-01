@@ -40,7 +40,7 @@ func TestKesifOnaylaKategoriDomainYazarVeDurumGuncellenir(t *testing.T) {
 		t.Fatalf("KesifOnayla: %v", err)
 	}
 
-	girdiler, err := s.KategoriGirdileri()
+	girdiler, _, err := s.KategoriGirdileri(0, 0)
 	if err != nil {
 		t.Fatalf("KategoriGirdileri: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestKesifOnaylaElleKaydinUzerineYazmaz(t *testing.T) {
 		t.Fatalf("KesifOnayla: %v", err)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	for _, g := range girdiler {
 		if g.Domain == "igcdn2.net" && g.ServisID != "baska-servis" {
 			t.Errorf("elle kayit ezildi: %+v", g)
@@ -114,7 +114,7 @@ func TestKesifTopluOnaylaBirdenFazlaOneriyiTekSeferdeYazar(t *testing.T) {
 		t.Fatalf("KesifTopluOnayla: %v", err)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	bulunan := map[string]bool{}
 	for _, g := range girdiler {
 		bulunan[g.Domain] = true

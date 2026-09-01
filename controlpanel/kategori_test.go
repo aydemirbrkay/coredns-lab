@@ -28,7 +28,7 @@ func kategorileriTemizle(t *testing.T) {
 	if store == nil {
 		t.Skip("store hazir degil")
 	}
-	girdiler, _ := store.KategoriGirdileri()
+	girdiler, _, _ := store.KategoriGirdileri(0, 0)
 	for _, g := range girdiler {
 		_ = store.KategoriSil(g.Domain)
 	}
@@ -92,6 +92,51 @@ func TestKategorilerSuzgecleGirdiDoner(t *testing.T) {
 	}
 }
 
+// Sonsuz kaydirma: kategori icindeki girdiler `limit`/`offset` ile
+// sayfalanmali, "girdiler_toplam" o kategorideki TUM eslesen sayisini
+// (sayfadan bagimsiz) vermeli -- panel bunu "daha fazla sayfa var mi"
+// kontrolu icin kullaniyor (bkz. controlpanel/web/app.js).
+func TestKategorilerSayfalar(t *testing.T) {
+	kategorileriTemizle(t)
+	t.Cleanup(func() { kategorileriTemizle(t) })
+
+	girdiler := make([]storage.KategoriGirdisi, 0, 5)
+	for i := 0; i < 5; i++ {
+		girdiler = append(girdiler, storage.KategoriGirdisi{
+			Domain:   string(rune('a'+i)) + ".com",
+			Kategori: "oyun",
+		})
+	}
+	_ = state.Store().KategoriYaz(girdiler, storage.KaynakGomulu)
+
+	rec := katIstek(t, http.MethodGet,
+		"/api/kategoriler?kategori=oyun&limit=2&offset=0", "", handleKategoriler)
+
+	var govde struct {
+		Girdiler       []storage.KategoriGirdisi `json:"girdiler"`
+		GirdilerToplam int                       `json:"girdiler_toplam"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &govde); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if govde.GirdilerToplam != 5 {
+		t.Errorf("girdiler_toplam = %d, 5 olmaliydi", govde.GirdilerToplam)
+	}
+	if len(govde.Girdiler) != 2 || govde.Girdiler[0].Domain != "a.com" || govde.Girdiler[1].Domain != "b.com" {
+		t.Errorf("ilk sayfa yanlis: %+v", govde.Girdiler)
+	}
+
+	rec2 := katIstek(t, http.MethodGet,
+		"/api/kategoriler?kategori=oyun&limit=2&offset=2", "", handleKategoriler)
+	var govde2 struct {
+		Girdiler []storage.KategoriGirdisi `json:"girdiler"`
+	}
+	_ = json.Unmarshal(rec2.Body.Bytes(), &govde2)
+	if len(govde2.Girdiler) != 2 || govde2.Girdiler[0].Domain != "c.com" || govde2.Girdiler[1].Domain != "d.com" {
+		t.Errorf("ikinci sayfa yanlis: %+v", govde2.Girdiler)
+	}
+}
+
 func TestKategoriYazElleKaynakla(t *testing.T) {
 	kategorileriTemizle(t)
 	t.Cleanup(func() { kategorileriTemizle(t) })
@@ -102,7 +147,7 @@ func TestKategoriYazElleKaynakla(t *testing.T) {
 		t.Fatalf("kod = %d: %s", rec.Code, rec.Body)
 	}
 
-	girdiler, _ := state.Store().KategoriGirdileri()
+	girdiler, _, _ := state.Store().KategoriGirdileri(0, 0)
 	if len(girdiler) != 1 {
 		t.Fatalf("%d girdi", len(girdiler))
 	}
@@ -137,7 +182,7 @@ func TestKategoriSilUcu(t *testing.T) {
 		t.Fatalf("kod = %d: %s", rec.Code, rec.Body)
 	}
 
-	girdiler, _ := state.Store().KategoriGirdileri()
+	girdiler, _, _ := state.Store().KategoriGirdileri(0, 0)
 	if len(girdiler) != 0 {
 		t.Errorf("silinmedi: %+v", girdiler)
 	}

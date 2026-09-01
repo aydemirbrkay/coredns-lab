@@ -148,7 +148,7 @@ func TestHandleKesifOnaylaKategoriYazarVeListedenDuser(t *testing.T) {
 	}
 
 	store := state.Store()
-	girdiler, err := store.KategoriGirdileri()
+	girdiler, _, err := store.KategoriGirdileri(0, 0)
 	if err != nil {
 		t.Fatalf("KategoriGirdileri: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestHandleKesifTopluOnaylaTekSeferYenilerKurallari(t *testing.T) {
 	}
 
 	store := state.Store()
-	girdiler, _ := store.KategoriGirdileri()
+	girdiler, _, _ := store.KategoriGirdileri(0, 0)
 	bulunan := map[string]bool{}
 	for _, g := range girdiler {
 		bulunan[g.Domain] = true

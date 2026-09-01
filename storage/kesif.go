@@ -338,7 +338,7 @@ func (s *Store) KesifTaraIsimEslesmesi() (yeniAday int, err error) {
 	otomat.Kur()
 
 	bilinen := map[string]bool{}
-	girdiler, err := s.KategoriGirdileri()
+	girdiler, _, err := s.KategoriGirdileri(0, 0)
 	if err != nil {
 		return 0, fmt.Errorf("kategori girdileri okunamadi: %w", err)
 	}
@@ -519,7 +519,7 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 
 	bilinenServis := map[string]string{} // domain -> servis_id
 	kategoriBySID := map[string]string{}
-	girdiler, err := s.KategoriGirdileri()
+	girdiler, _, err := s.KategoriGirdileri(0, 0)
 	if err != nil {
 		return 0, fmt.Errorf("kategori girdileri okunamadi: %w", err)
 	}

@@ -13,6 +13,7 @@
 package storage
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -131,17 +132,29 @@ func (s *Store) KategoriYaz(girdiler []KategoriGirdisi, kaynak string) error {
 	return nil
 }
 
-// KategoriGirdileri, tum siniflandirmalari doner.
-func (s *Store) KategoriGirdileri() ([]KategoriGirdisi, error) {
+// KategoriGirdileri, siniflandirmalari (ve toplam satir sayisini) doner.
+//
+// limit <= 0 ise sinirsiz: tum girdiler donulur (eski davranis, panel
+// disindaki cagiranlar -- tohumlama, kesif tarayicilari, dnsfilter -- icin
+// geriye uyumluluk).
+func (s *Store) KategoriGirdileri(limit, offset int) (girdiler []KategoriGirdisi, toplam int, err error) {
 	if s == nil || s.db == nil {
-		return nil, ErrVeritabaniYok
+		return nil, 0, ErrVeritabaniYok
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM kategori_domain`).Scan(&toplam); err != nil {
+		return nil, 0, fmt.Errorf("kategori girdi sayisi okunamadi: %w", err)
 	}
 
-	satirlar, err := s.db.Query(`
-		SELECT domain, kategori, servis_id, kaynak, eklendi
-		FROM kategori_domain ORDER BY domain`)
+	q := `SELECT domain, kategori, servis_id, kaynak, eklendi FROM kategori_domain ORDER BY domain`
+	var satirlar *sql.Rows
+	if limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		satirlar, err = s.db.Query(q, limit, offset)
+	} else {
+		satirlar, err = s.db.Query(q)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("kategoriler okunamadi: %w", err)
+		return nil, 0, fmt.Errorf("kategoriler okunamadi: %w", err)
 	}
 	defer satirlar.Close()
 
@@ -149,11 +162,11 @@ func (s *Store) KategoriGirdileri() ([]KategoriGirdisi, error) {
 	for satirlar.Next() {
 		var g KategoriGirdisi
 		if err := satirlar.Scan(&g.Domain, &g.Kategori, &g.ServisID, &g.Kaynak, &g.Eklendi); err != nil {
-			return nil, fmt.Errorf("kategori cozulemedi: %w", err)
+			return nil, 0, fmt.Errorf("kategori cozulemedi: %w", err)
 		}
 		out = append(out, g)
 	}
-	return out, satirlar.Err()
+	return out, toplam, satirlar.Err()
 }
 
 // KategoriSil, bir alan adinin siniflandirmasini kaldirir.

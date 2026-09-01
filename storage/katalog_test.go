@@ -153,7 +153,7 @@ func TestKatalogBosCevapMevcutVeriyiSilmez(t *testing.T) {
 		t.Error("bos katalog reddedilmeliydi")
 	}
 
-	mevcut, _ := s.KategoriGirdileri()
+	mevcut, _, _ := s.KategoriGirdileri(0, 0)
 	if len(mevcut) != 1 {
 		t.Errorf("mevcut siniflandirma silindi: %+v", mevcut)
 	}
@@ -178,7 +178,7 @@ func TestKatalogIceAktar(t *testing.T) {
 		t.Errorf("%d girdi yazildi, %d bekleniyordu", n, len(girdiler))
 	}
 
-	mevcut, _ := s.KategoriGirdileri()
+	mevcut, _, _ := s.KategoriGirdileri(0, 0)
 	if len(mevcut) != len(girdiler) {
 		t.Errorf("%d girdi var, %d olmaliydi", len(mevcut), len(girdiler))
 	}
@@ -244,7 +244,7 @@ func TestKatalogIceAktarIstisnaVeKozmetikKurallariAtlar(t *testing.T) {
 		t.Fatalf("KatalogIceAktar: %v", err)
 	}
 
-	mevcut, _ := s.KategoriGirdileri()
+	mevcut, _, _ := s.KategoriGirdileri(0, 0)
 	if len(mevcut) != 1 || mevcut[0].Domain != "gercekservis.com" {
 		t.Errorf("siniflandirma = %+v, yalniz \"gercekservis.com\" olmaliydi", mevcut)
 	}
@@ -282,7 +282,7 @@ func TestKatalogIceAktarTildeVePortluHedefleriDogruIsler(t *testing.T) {
 		t.Fatalf("KatalogIceAktar: %v", err)
 	}
 
-	mevcut, _ := s.KategoriGirdileri()
+	mevcut, _, _ := s.KategoriGirdileri(0, 0)
 	alanlar := map[string]bool{}
 	for _, g := range mevcut {
 		alanlar[g.Domain] = true

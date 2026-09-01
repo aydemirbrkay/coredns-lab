@@ -13,7 +13,7 @@ func TestKategorileriTohumla(t *testing.T) {
 		t.Errorf("%d alan adi tohumlandi, curated liste daha genis olmali", n)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	bul := func(d string) KategoriGirdisi {
 		for _, g := range girdiler {
 			if g.Domain == d {
@@ -69,7 +69,7 @@ func TestKategorileriTohumlaIdempotent(t *testing.T) {
 		t.Fatalf("ikinci tohumlama: %v", err)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	if len(girdiler) != n1 {
 		t.Errorf("%d girdi var, %d olmaliydi -- tohumlama kopya uretti", len(girdiler), n1)
 	}
@@ -91,7 +91,7 @@ func TestTohumlamaElleDuzeltmeyiEzmez(t *testing.T) {
 		t.Fatalf("tohumlama: %v", err)
 	}
 
-	girdiler, _ := s.KategoriGirdileri()
+	girdiler, _, _ := s.KategoriGirdileri(0, 0)
 	for _, g := range girdiler {
 		if g.Domain == "instagram.com" {
 			if g.Kategori != "egitim" {

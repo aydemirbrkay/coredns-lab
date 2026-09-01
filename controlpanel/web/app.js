@@ -18,6 +18,15 @@ let cihazDizini = [];                     // {ip, name} -- isimden IP cozmek ici
 let ben = null;                           // giris yapmis kullanici
 let kuralDizini = new Map();              // alan adi -> aksiyon (TAM eslesme)
 
+// Sınıflandırma tablosu (kat-girdiler) sonsuz kaydirma durumu: kategori
+// basina binlerce satir birikebiliyor (katalog + kesif onaylari), tumunu
+// tek seferde cizmek yerine sayfa sayfa cekiyoruz.
+const KAT_GIRDILER_SAYFA = 100;
+let katGirdilerYol = '/api/kategoriler';  // son yukleKategoriler suzgeci (limit/offset'siz)
+let katGirdilerOffset = 0;                // su ana kadar cekilen satir sayisi
+let katGirdilerToplam = 0;                // suzgece uyan TOPLAM satir sayisi
+let katGirdilerYukleniyor = false;
+
 // --------------------------------------------------------------- yardimcilar
 
 const $ = (id) => document.getElementById(id);
@@ -200,12 +209,28 @@ async function katPolitikaUygula(tip, hedef, aksiyon) {
   await yukleKategoriler();
 }
 
+// katGirdiSatiri, tek bir siniflandirma satirinin HTML'ini uretir --
+// hem ilk sayfada hem sonsuz kaydirmayla eklenen sayfalarda kullanilir.
+function katGirdiSatiri(g) {
+  const kayit = servisDizini.get(g.servis_id);
+  const platform = kayit ? kayit.ad : (g.servis_id || '–');
+  const sinif = g.kaynak === 'elle' ? 'allow' : 'pasif';
+  return `<tr>
+    <td class="qname">${esc(g.domain)}</td>
+    <td>${esc(katAd(g.kategori))}</td>
+    <td>${esc(platform)}</td>
+    <td><span class="etiket ${sinif}">${esc(g.kaynak)}</span></td>
+    <td><button class="ghost kat-sil" data-domain="${esc(g.domain)}">Kaldır</button></td>
+  </tr>`;
+}
+
 async function yukleKategoriler() {
   const secili = $('kat-secim').value;
-  const yol = secili
+  katGirdilerYol = secili
     ? `/api/kategoriler?kategori=${encodeURIComponent(secili)}`
     : '/api/kategoriler';
-  const veri = await getir(yol);
+  const ayrac = katGirdilerYol.includes('?') ? '&' : '?';
+  const veri = await getir(`${katGirdilerYol}${ayrac}limit=${KAT_GIRDILER_SAYFA}&offset=0`);
   await kuralDizininiTazele();
 
   servisDizini = new Map((veri.servisler || []).map((s) => [s.id, s]));
@@ -244,22 +269,37 @@ async function yukleKategoriler() {
     : '<tr class="bos"><td colspan="2">Bu kategoride platform yok.</td></tr>';
 
   // Girdiler YALNIZCA secili kategori icin geliyor: katalog indirildiginde
-  // binlerce satir olabilir ve hepsini her istekte cizmek paneli kilitlerdi.
+  // ya da kesif onerileri onaylandikca binlerce satir olabilir. Ilk sayfayi
+  // (KAT_GIRDILER_SAYFA satir) ciziyoruz, gerisi asagi kaydirinca
+  // kategorilerDahaFazlaGirdiYukle ile EKLENIYOR (bkz. asagidaki
+  // IntersectionObserver kurulumu).
   const girdiler = veri.girdiler || [];
   $('kat-girdiler').innerHTML = girdiler.length
-    ? girdiler.map((g) => {
-        const kayit = servisDizini.get(g.servis_id);
-        const platform = kayit ? kayit.ad : (g.servis_id || '–');
-        const sinif = g.kaynak === 'elle' ? 'allow' : 'pasif';
-        return `<tr>
-        <td class="qname">${esc(g.domain)}</td>
-        <td>${esc(katAd(g.kategori))}</td>
-        <td>${esc(platform)}</td>
-        <td><span class="etiket ${sinif}">${esc(g.kaynak)}</span></td>
-        <td><button class="ghost kat-sil" data-domain="${esc(g.domain)}">Kaldır</button></td>
-      </tr>`;
-      }).join('')
+    ? girdiler.map(katGirdiSatiri).join('')
     : '<tr class="bos"><td colspan="5">Bu kategoride alan adı yok.</td></tr>';
+  katGirdilerOffset = girdiler.length;
+  katGirdilerToplam = veri.girdiler_toplam || 0;
+}
+
+// kategorilerDahaFazlaGirdiYukle, sonsuz kaydirma sentinel'i gorunur
+// oldugunda bir sonraki sayfayi cekip mevcut satirlarin ALTINA ekler --
+// yukleKategoriler'in aksine tabloyu SIFIRLAMAZ.
+async function kategorilerDahaFazlaGirdiYukle() {
+  if (katGirdilerYukleniyor || katGirdilerOffset >= katGirdilerToplam) return;
+  katGirdilerYukleniyor = true;
+  try {
+    const ayrac = katGirdilerYol.includes('?') ? '&' : '?';
+    const veri = await getir(
+      `${katGirdilerYol}${ayrac}limit=${KAT_GIRDILER_SAYFA}&offset=${katGirdilerOffset}`);
+    const girdiler = veri.girdiler || [];
+    if (girdiler.length) {
+      $('kat-girdiler').insertAdjacentHTML('beforeend', girdiler.map(katGirdiSatiri).join(''));
+    }
+    katGirdilerOffset += girdiler.length;
+    katGirdilerToplam = veri.girdiler_toplam || 0;
+  } finally {
+    katGirdilerYukleniyor = false;
+  }
 }
 
 // Kategori goruntule diyalogu: SALT OKUNUR, yalniz o kategorinin
@@ -1391,6 +1431,15 @@ function olaylariBagla() {
   $('kat-secim').addEventListener('change', () => {
     yukleKategoriler().catch((e) => hata(e.message));
   });
+
+  // Sınıflandırma tablosunun ALTINDAKI sentinel gorunur olunca bir sonraki
+  // sayfayi cek: tablewrap'in disinda, statik bir eleman oldugu icin
+  // yukleKategoriler'in tbody'yi sifirlamasi bu gozlemi bozmuyor.
+  new IntersectionObserver((girisler) => {
+    if (girisler.some((g) => g.isIntersecting)) {
+      kategorilerDahaFazlaGirdiYukle().catch((e) => hata(e.message));
+    }
+  }).observe($('kat-girdiler-sentinel'));
 
   document.addEventListener('click', (e) => {
     const goruntule = e.target.closest('.kat-goruntule');

@@ -167,7 +167,7 @@ func kurallariYukle(f *DNSFilter) {
 		log.Errorf("kurallar okunamadi, mevcut kume kullanilmaya devam ediyor: %v", err)
 		return
 	}
-	girdiler, err := store.KategoriGirdileri()
+	girdiler, _, err := store.KategoriGirdileri(0, 0)
 	if err != nil {
 		log.Errorf("siniflandirmalar okunamadi, mevcut kume kullanilmaya devam ediyor: %v", err)
 		return
