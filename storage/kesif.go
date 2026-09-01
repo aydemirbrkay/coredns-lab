@@ -483,15 +483,18 @@ func kesifHamOlaySorgusu(gizli []string) string {
 	return q + " ORDER BY client_ip, _timestamp"
 }
 
-// kesifAdayIstatistik, tek bir (domain, servis_id) cifti icin biriken
-// oturum/gorulme sayaclari.
+// kesifAdayIstatistik, tek bir (domain, servis_id) cifti icin TUM
+// CIHAZLARIN TOPLAMI olan oturum/gorulme sayaclari -- K esigi ve
+// ozgulluk orani cihazlar ARASI birlesik kanitla hesaplaniyor.
+// sonOturumAnkoru BURADA YOK (final inceleme, Critical bulgu): oturum
+// sayimi SADECE bir cihazin KENDI zaman cizelgesinde anlamli, asagidaki
+// sonOturumAnkorlari haritasina tasindi.
 type kesifAdayIstatistik struct {
-	servisID        string
-	kategori        string
-	sonOturumAnkoru time.Time // son sayilan oturumun servis-anchor zamani
-	oturumSayisi    int
-	sVarkenGorulme  int // S'nin +-pencere araliginda gorulme sayisi
-	toplamGorulme   int // bu domainin HAM VERIDE, S olsun olmasin, TOPLAM gorulme sayisi
+	servisID       string
+	kategori       string
+	oturumSayisi   int
+	sVarkenGorulme int // S'nin +-pencere araliginda gorulme sayisi (TUM cihazlar)
+	toplamGorulme  int // bu domainin HAM VERIDE, S olsun olmasin, TOPLAM gorulme sayisi
 }
 
 // KesifTaraZamanselKorelasyon (Gecis B): checkpoint'ten simdiye kadarki
@@ -568,9 +571,29 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 	})
 
 	// istatistikler[domain][servisID] -- ayni domain birden fazla
-	// servisle korelasyona girebilir (bkz. spec 4.1, UNIQUE(domain,servis_id)).
+	// servisle korelasyona girebilir (bkz. spec 4.1, UNIQUE(domain,servis_id)),
+	// TUM CIHAZLARIN TOPLAMI (K esigi ve ozgulluk orani cihazlar arasi
+	// birlesik kanitla hesaplaniyor).
 	istatistikler := map[string]map[string]*kesifAdayIstatistik{}
-	adayEkle := func(domain, servisID, kategori string, an time.Time) {
+
+	// sonOturumAnkorlari, HER CIHAZIN KENDI "son oturum ankoru"
+	// bilgisini AYRI tutuyor -- anahtar clientIP, deger ise
+	// "domain\x00servisID" -> son ankor zamani.
+	//
+	// MIMARI DUZELTME (final inceleme, Critical bulgu): bu harita
+	// OLMADAN (sonOturumAnkoru dogrudan kesifAdayIstatistik icinde,
+	// TEK bir paylasilan alan olarak tutulsaydi), farkli cihazlarin
+	// olaylari client_ip alfabetik sirasinda ISLENIRKEN bir onceki
+	// cihazin son ankoru bir SONRAKI cihazin ilk ankoruyla
+	// karsilastirilirdi -- iki alakasiz cihazin etkinligi yanlislikla
+	// "ayni oturum" sayilabilir ya da rastgele sekilde sayilamazdi.
+	// Oturum sayimi SADECE bir cihazin KENDI zaman cizelgesinde
+	// anlamli (bkz. spec 4.3 adim 2) -- bu yuzden bu sayim AYRI, cihaz
+	// bazli bir harita ile yapiliyor, sadece NIHAI toplam
+	// (oturumSayisi/sVarkenGorulme) cihazlar arasi birlesiyor.
+	sonOturumAnkorlari := map[string]map[string]time.Time{}
+
+	adayEkle := func(clientIP, domain, servisID, kategori string, an time.Time) {
 		if istatistikler[domain] == nil {
 			istatistikler[domain] = map[string]*kesifAdayIstatistik{}
 		}
@@ -580,10 +603,16 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 			istatistikler[domain][servisID] = ist
 		}
 		ist.sVarkenGorulme++
-		if ist.sonOturumAnkoru.IsZero() || an.Sub(ist.sonOturumAnkoru) > kesifOturumBosluk {
-			ist.oturumSayisi++
-			ist.sonOturumAnkoru = an
+
+		if sonOturumAnkorlari[clientIP] == nil {
+			sonOturumAnkorlari[clientIP] = map[string]time.Time{}
 		}
+		anahtar := domain + "\x00" + servisID
+		son, varMi := sonOturumAnkorlari[clientIP][anahtar]
+		if !varMi || an.Sub(son) > kesifOturumBosluk {
+			ist.oturumSayisi++
+		}
+		sonOturumAnkorlari[clientIP][anahtar] = an
 	}
 	toplamGorulme := map[string]int{} // domain -> HER baglamda toplam gorulme
 
@@ -596,6 +625,7 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 			continue
 		}
 		grup := olaylar[baslar:i]
+		clientIP := grup[0].clientIP
 		for _, o := range grup {
 			toplamGorulme[o.qname]++
 		}
@@ -609,14 +639,14 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 				if _, biliniyorMu := bilinenServis[aday.qname]; biliniyorMu {
 					continue
 				}
-				adayEkle(aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
+				adayEkle(clientIP, aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
 			}
 			for k := j + 1; k < len(grup) && grup[k].ts.Sub(anchor.ts) <= kesifPencere; k++ {
 				aday := grup[k]
 				if _, biliniyorMu := bilinenServis[aday.qname]; biliniyorMu {
 					continue
 				}
-				adayEkle(aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
+				adayEkle(clientIP, aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
 			}
 		}
 		baslar = i

@@ -370,3 +370,65 @@ func TestKesifZamanselKorelasyonArkaPlanGurultusunuEler(t *testing.T) {
 		}
 	}
 }
+
+// TestKesifZamanselKorelasyonFarkliCihazlarinOturumlariKarismaz, final
+// incelemede bulunan Critical hatayi hedefler: oturum sayimi
+// (sonOturumAnkoru) FARKLI cihazlar arasinda PAYLASILMAMALI. client_ip
+// alfabetik sirada "10.0.0.1" < "10.0.0.9" oldugu icin A once islenir;
+// B'nin ILK oturumu A'nin SON ankorundan sadece 10 saniye sonra --
+// paylasilan-ankor (hatali) kodda bu, "A oturumunun devami" sayilip
+// YENI oturum olarak SAYILMAZDI.
+func TestKesifZamanselKorelasyonFarkliCihazlarinOturumlariKarismaz(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_b", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "facebook.com", Kategori: "sosyal_medya", ServisID: "facebook"},
+	}, KaynakKatalog); err != nil {
+		t.Fatalf("on kosul: %v", err)
+	}
+
+	var events []Event
+	taban := time.Now().Add(-2 * time.Hour)
+
+	// Cihaz A ("10.0.0.1"): 2 oturum, 5 dakika arayla.
+	for oturum := 0; oturum < 2; oturum++ {
+		an := taban.Add(time.Duration(oturum) * 5 * time.Minute)
+		events = append(events,
+			Event{TS: an, ClientIP: "10.0.0.1", QName: "facebook.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+			Event{TS: an.Add(2 * time.Second), ClientIP: "10.0.0.1", QName: "shared-cdn.net", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+		)
+	}
+	cihazASonAnkoru := taban.Add(1 * 5 * time.Minute)
+
+	// Cihaz B ("10.0.0.9"): 3 oturum, 5 dakika arayla, ILK oturumu
+	// Cihaz A'nin SON ankorundan sadece 10 SANIYE sonra.
+	cihazBIlkAnkor := cihazASonAnkoru.Add(10 * time.Second)
+	for oturum := 0; oturum < 3; oturum++ {
+		an := cihazBIlkAnkor.Add(time.Duration(oturum) * 5 * time.Minute)
+		events = append(events,
+			Event{TS: an, ClientIP: "10.0.0.9", QName: "facebook.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+			Event{TS: an.Add(2 * time.Second), ClientIP: "10.0.0.9", QName: "shared-cdn.net", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+		)
+	}
+
+	if _, err := s.WriteBatch(events); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	yeni, err := s.KesifTaraZamanselKorelasyon()
+	if err != nil {
+		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
+	}
+	// Dogru davranis: Cihaz A 2 + Cihaz B 3 = 5 farkli oturum (K=5 esigini
+	// TAM karsiliyor) -- HER cihazin kendi ilk gorulmesi kosulsuz yeni
+	// oturum sayilmali, digerinin son ankoruna BAKILMAKSIZIN.
+	if yeni != 1 {
+		t.Fatalf("yeni aday = %d, 1 bekleniyordu (farkli cihazlarin oturumlari yanlislikla birlestiriliyor olabilir)", yeni)
+	}
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 1 || oneriler[0].Domain != "shared-cdn.net" {
+		t.Fatalf("oneriler = %+v", oneriler)
+	}
+}
