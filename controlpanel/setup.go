@@ -26,6 +26,7 @@ import (
 
 	"github.com/aydemirbrkay/coredns-lab/auth"
 	"github.com/aydemirbrkay/coredns-lab/internal/state"
+	"github.com/aydemirbrkay/coredns-lab/storage"
 )
 
 var log = clog.NewWithPlugin("controlpanel")
@@ -140,6 +141,56 @@ func panelDurdur(ctx context.Context) error {
 	err := panelSunucu.Shutdown(ctx)
 	panelDinleyici, panelSunucu, panelAdres = nil, nil, ""
 	return err
+}
+
+// kesifZamanlayiciBaslat, Gecis A'yi saatlik, Gecis B'yi (ve eski oneri
+// temizligini) her gece 03:00'te calistiran iki ayri goroutine baslatir.
+// DNS yoluna hic dokunmuyor -- bu tamamen controlpanel surecinin arka
+// plan isi (bkz. spec 4.2/4.3 "Tetikleme").
+//
+// Cagiran, store'un nil OLMADIGINDAN emin olmali (bkz. setup() icindeki
+// state.Store() nil kontrolu): burada ayrica kontrol edilmiyor, cunku
+// zamanlayici zaten yalnizca store hazirken baslatiliyor.
+func kesifZamanlayiciBaslat(store *storage.Store) (durdur func()) {
+	durdurCh := make(chan struct{})
+
+	go func() {
+		tikTak := time.NewTicker(time.Hour)
+		defer tikTak.Stop()
+		for {
+			select {
+			case <-tikTak.C:
+				if _, err := store.KesifTaraIsimEslesmesi(); err != nil {
+					log.Warningf("kesif gecis A basarisiz: %v", err)
+				}
+			case <-durdurCh:
+				return
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			simdi := time.Now()
+			hedef := time.Date(simdi.Year(), simdi.Month(), simdi.Day(), 3, 0, 0, 0, simdi.Location())
+			if !hedef.After(simdi) {
+				hedef = hedef.Add(24 * time.Hour)
+			}
+			select {
+			case <-time.After(time.Until(hedef)):
+				if _, err := store.KesifTaraZamanselKorelasyon(); err != nil {
+					log.Warningf("kesif gecis B basarisiz: %v", err)
+				}
+				if _, err := store.KesifEskiOnerileriTemizle(30); err != nil {
+					log.Warningf("kesif eski oneri temizligi basarisiz: %v", err)
+				}
+			case <-durdurCh:
+				return
+			}
+		}
+	}()
+
+	return func() { close(durdurCh) }
 }
 
 // loopbackAdres, dinleme adresinin yalnizca bu makineden erisilebilir
@@ -286,9 +337,32 @@ func setup(c *caddy.Controller) error {
 		return panelBaslat(cfg.addr)
 	})
 
+	// Kesif zamanlayicisi: Gecis A (isim eslesmesi) saatlik, Gecis B
+	// (zamansal korelasyon) ve eski oneri temizligi her gece 03:00'te
+	// calisir. store nil olabilir (state.Init hic basarili olmadiysa); bu
+	// durumda zamanlayici hic baslatilmiyor.
+	//
+	// RELOAD davranisi asagidaki OnShutdown ile birlikte querylog'daki
+	// geoip/temizlik/tahliye donguleriyle AYNI desen (bkz.
+	// querylog/setup.go): her setup() cagrisi kendi kesifDurdur'unu
+	// yaratir, asagidaki OnShutdown SADECE bu instance'inkini durdurur --
+	// yeni instance'in OnStartup'i (caddy'nin kendi sirasiyla) zaten
+	// eskisi durmadan ONCE calisir (bkz. yukaridaki "Panel dinleyicisi"
+	// notu), yani goroutine'ler kesintisiz devreder.
+	var kesifDurdur func()
+	c.OnStartup(func() error {
+		if store := state.Store(); store != nil {
+			kesifDurdur = kesifZamanlayiciBaslat(store)
+		}
+		return nil
+	})
+
 	// RELOAD'da dinleyici kapatilmiyor, yalnizca eski auth baglantisi
 	// kapaniyor. OnStartup zaten yeni handler'i takti.
 	c.OnShutdown(func() error {
+		if kesifDurdur != nil {
+			kesifDurdur()
+		}
 		dSink.Close()
 		authStore.Close()
 		return nil
