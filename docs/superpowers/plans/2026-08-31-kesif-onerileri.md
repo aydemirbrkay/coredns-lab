@@ -1103,6 +1103,68 @@ func TestKesifZamanselKorelasyonArkaPlanGurultusunuEler(t *testing.T) {
 		}
 	}
 }
+
+// TestKesifZamanselKorelasyonFarkliCihazlarinOturumlariKarismaz, final
+// incelemede bulunan Critical hatayi hedefler: oturum sayimi
+// (sonOturumAnkoru) FARKLI cihazlar arasinda PAYLASILMAMALI. client_ip
+// alfabetik sirada "10.0.0.1" < "10.0.0.9" oldugu icin A once islenir;
+// B'nin ILK oturumu A'nin SON ankorundan sadece 10 saniye sonra --
+// paylasilan-ankor (hatali) kodda bu, "A oturumunun devami" sayilip
+// YENI oturum olarak SAYILMAZDI.
+func TestKesifZamanselKorelasyonFarkliCihazlarinOturumlariKarismaz(t *testing.T) {
+	s, _ := newTestStoreObserve(t)
+	if err := s.kesifCheckpointYaz("son_tarama_b", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatalf("checkpoint on kosulu: %v", err)
+	}
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "facebook.com", Kategori: "sosyal_medya", ServisID: "facebook"},
+	}, KaynakKatalog); err != nil {
+		t.Fatalf("on kosul: %v", err)
+	}
+
+	var events []Event
+	taban := time.Now().Add(-2 * time.Hour)
+
+	// Cihaz A ("10.0.0.1"): 2 oturum, 5 dakika arayla.
+	for oturum := 0; oturum < 2; oturum++ {
+		an := taban.Add(time.Duration(oturum) * 5 * time.Minute)
+		events = append(events,
+			Event{TS: an, ClientIP: "10.0.0.1", QName: "facebook.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+			Event{TS: an.Add(2 * time.Second), ClientIP: "10.0.0.1", QName: "shared-cdn.net", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+		)
+	}
+	cihazASonAnkoru := taban.Add(1 * 5 * time.Minute)
+
+	// Cihaz B ("10.0.0.9"): 3 oturum, 5 dakika arayla, ILK oturumu
+	// Cihaz A'nin SON ankorundan sadece 10 SANIYE sonra.
+	cihazBIlkAnkor := cihazASonAnkoru.Add(10 * time.Second)
+	for oturum := 0; oturum < 3; oturum++ {
+		an := cihazBIlkAnkor.Add(time.Duration(oturum) * 5 * time.Minute)
+		events = append(events,
+			Event{TS: an, ClientIP: "10.0.0.9", QName: "facebook.com", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+			Event{TS: an.Add(2 * time.Second), ClientIP: "10.0.0.9", QName: "shared-cdn.net", QType: "A", Rcode: "NOERROR", Decision: "allow"},
+		)
+	}
+
+	if _, err := s.WriteBatch(events); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+
+	yeni, err := s.KesifTaraZamanselKorelasyon()
+	if err != nil {
+		t.Fatalf("KesifTaraZamanselKorelasyon: %v", err)
+	}
+	// Dogru davranis: Cihaz A 2 + Cihaz B 3 = 5 farkli oturum (K=5 esigini
+	// TAM karsiliyor) -- HER cihazin kendi ilk gorulmesi kosulsuz yeni
+	// oturum sayilmali, digerinin son ankoruna BAKILMAKSIZIN.
+	if yeni != 1 {
+		t.Fatalf("yeni aday = %d, 1 bekleniyordu (farkli cihazlarin oturumlari yanlislikla birlestiriliyor olabilir)", yeni)
+	}
+	oneriler, _ := s.KesifOnerileri()
+	if len(oneriler) != 1 || oneriler[0].Domain != "shared-cdn.net" {
+		t.Fatalf("oneriler = %+v", oneriler)
+	}
+}
 ```
 
 - [ ] **Step 2: Testleri çalıştırıp başarısız olduklarını doğrula**
@@ -1148,15 +1210,18 @@ func kesifHamOlaySorgusu(gizli []string) string {
 	return q + " ORDER BY client_ip, _timestamp"
 }
 
-// kesifAdayIstatistik, tek bir (domain, servis_id) cifti icin biriken
-// oturum/gorulme sayaclari.
+// kesifAdayIstatistik, tek bir (domain, servis_id) cifti icin TUM
+// CIHAZLARIN TOPLAMI olan oturum/gorulme sayaclari -- K esigi ve
+// ozgulluk orani cihazlar ARASI birlesik kanitla hesaplaniyor.
+// sonOturumAnkoru BURADA YOK (final inceleme, Critical bulgu): oturum
+// sayimi SADECE bir cihazin KENDI zaman cizelgesinde anlamli, asagidaki
+// sonOturumAnkorlari haritasina tasindi.
 type kesifAdayIstatistik struct {
-	servisID          string
-	kategori          string
-	sonOturumAnkoru   time.Time // son sayilan oturumun servis-anchor zamani
-	oturumSayisi      int
-	sVarkenGorulme     int // S'nin +-pencere araliginda gorulme sayisi
-	toplamGorulme      int // bu domainin HAM VERIDE, S olsun olmasin, TOPLAM gorulme sayisi
+	servisID       string
+	kategori       string
+	oturumSayisi   int
+	sVarkenGorulme int // S'nin +-pencere araliginda gorulme sayisi (TUM cihazlar)
+	toplamGorulme  int // bu domainin HAM VERIDE, S olsun olmasin, TOPLAM gorulme sayisi
 }
 
 // KesifTaraZamanselKorelasyon (Gecis B): checkpoint'ten simdiye kadarki
@@ -1233,9 +1298,29 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 	})
 
 	// istatistikler[domain][servisID] -- ayni domain birden fazla
-	// servisle korelasyona girebilir (bkz. spec 4.1, UNIQUE(domain,servis_id)).
+	// servisle korelasyona girebilir (bkz. spec 4.1, UNIQUE(domain,servis_id)),
+	// TUM CIHAZLARIN TOPLAMI (K esigi ve ozgulluk orani cihazlar arasi
+	// birlesik kanitla hesaplaniyor).
 	istatistikler := map[string]map[string]*kesifAdayIstatistik{}
-	adayEkle := func(domain, servisID, kategori string, an time.Time) {
+
+	// sonOturumAnkorlari, HER CIHAZIN KENDI "son oturum ankoru"
+	// bilgisini AYRI tutuyor -- anahtar clientIP, deger ise
+	// "domain\x00servisID" -> son ankor zamani.
+	//
+	// MIMARI DUZELTME (final inceleme, Critical bulgu): bu harita
+	// OLMADAN (sonOturumAnkoru dogrudan kesifAdayIstatistik icinde,
+	// TEK bir paylasilan alan olarak tutulsaydi), farkli cihazlarin
+	// olaylari client_ip alfabetik sirasinda ISLENIRKEN bir onceki
+	// cihazin son ankoru bir SONRAKI cihazin ilk ankoruyla
+	// karsilastirilirdi -- iki alakasiz cihazin etkinligi yanlislikla
+	// "ayni oturum" sayilabilir ya da rastgele sekilde sayilamazdi.
+	// Oturum sayimi SADECE bir cihazin KENDI zaman cizelgesinde
+	// anlamli (bkz. spec 4.3 adim 2) -- bu yuzden bu sayim AYRI, cihaz
+	// bazli bir harita ile yapiliyor, sadece NIHAI toplam
+	// (oturumSayisi/sVarkenGorulme) cihazlar arasi birlesiyor.
+	sonOturumAnkorlari := map[string]map[string]time.Time{}
+
+	adayEkle := func(clientIP, domain, servisID, kategori string, an time.Time) {
 		if istatistikler[domain] == nil {
 			istatistikler[domain] = map[string]*kesifAdayIstatistik{}
 		}
@@ -1245,10 +1330,16 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 			istatistikler[domain][servisID] = ist
 		}
 		ist.sVarkenGorulme++
-		if ist.sonOturumAnkoru.IsZero() || an.Sub(ist.sonOturumAnkoru) > kesifOturumBosluk {
-			ist.oturumSayisi++
-			ist.sonOturumAnkoru = an
+
+		if sonOturumAnkorlari[clientIP] == nil {
+			sonOturumAnkorlari[clientIP] = map[string]time.Time{}
 		}
+		anahtar := domain + "\x00" + servisID
+		son, varMi := sonOturumAnkorlari[clientIP][anahtar]
+		if !varMi || an.Sub(son) > kesifOturumBosluk {
+			ist.oturumSayisi++
+		}
+		sonOturumAnkorlari[clientIP][anahtar] = an
 	}
 	toplamGorulme := map[string]int{} // domain -> HER baglamda toplam gorulme
 
@@ -1261,6 +1352,7 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 			continue
 		}
 		grup := olaylar[baslar:i]
+		clientIP := grup[0].clientIP
 		for _, o := range grup {
 			toplamGorulme[o.qname]++
 		}
@@ -1274,14 +1366,14 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 				if _, biliniyorMu := bilinenServis[aday.qname]; biliniyorMu {
 					continue
 				}
-				adayEkle(aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
+				adayEkle(clientIP, aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
 			}
 			for k := j + 1; k < len(grup) && grup[k].ts.Sub(anchor.ts) <= kesifPencere; k++ {
 				aday := grup[k]
 				if _, biliniyorMu := bilinenServis[aday.qname]; biliniyorMu {
 					continue
 				}
-				adayEkle(aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
+				adayEkle(clientIP, aday.qname, servisID, kategoriBySID[servisID], anchor.ts)
 			}
 		}
 		baslar = i
@@ -1298,7 +1390,14 @@ func (s *Store) KesifTaraZamanselKorelasyon() (yeniAday int, err error) {
 				continue
 			}
 			ozgulOran := float64(ist.sVarkenGorulme) / float64(ist.toplamGorulme)
-			if ozgulOran < kesifOzgulOraniEsigi {
+			// NOT (Task 4 kendi-inceleme duzeltmesi, uygulamada ZATEN
+			// yapildi): brief'in orijinal kosulu "< kesifOzgulOraniEsigi"
+			// idi (SIKI kucuktur). Spec (4.3 adim 5) acikca "S ile
+			// birlikte OLDUGU KADAR (ya da daha sik) S'siz de
+			// goruluyorsa ele" diyor -- yani TAM ORTADA (0.5) kalan bir
+			// aday da elenmeli. Bu yuzden "<=" kullaniliyor: aday
+			// KESINLIKLE S'siz gorulmeden DAHA SIK gorulmeli (oran > 0.5).
+			if ozgulOran <= kesifOzgulOraniEsigi {
 				continue // genel arka plan gurultusu (bkz. spec 4.3 adim 5)
 			}
 			eklendiMi, err := s.kesifAdayUpsert(domain, servisID, ist.kategori, "zamansal_korelasyon", ist.sVarkenGorulme, simdiStr)
