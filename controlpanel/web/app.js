@@ -480,8 +480,15 @@ function presetAksiyonSecici(servisId) {
 
 // ------------------------------------------------------------------ kesif
 
+// En son cekilen oneri listesi: toplu onaylama, secili id'lerin
+// paylasimli_cdn bayragini kontrol etmek icin buna bakar (tek tek onaylama
+// gibi ayni uyariyi gostermesi icin -- bkz. kesif-toplu-onayla olay
+// dinleyicisi asagida).
+let kesifOnerileriDizini = [];
+
 async function kesifOnerileriCiz() {
   const oneriler = await getir('/api/kesif/oneriler');
+  kesifOnerileriDizini = oneriler;
   $('kesif-toplam').textContent = oneriler.length ? `${oneriler.length} bekliyor` : '';
 
   $('kesif-listesi').innerHTML = oneriler.length
@@ -499,8 +506,13 @@ async function kesifOnerileriCiz() {
     : '<tr class="bos"><td colspan="6">Bekleyen öneri yok.</td></tr>';
 }
 
+// Tek satir ve toplu onaylama AYNI uyariyi gostermeli -- paylasimli_cdn
+// bayragi opsiyonel bir suslemedeki degil, kasitli bir guvenlik kapisi
+// (bkz. kesifOnayla ve kesif-toplu-onayla olay dinleyicisi).
+const KESIF_CDN_UYARISI = 'Bu alan adı paylaşımlı bir CDN/kök alan adı altında. Onaylamaya devam edilsin mi?';
+
 async function kesifOnayla(id, cdnMi) {
-  if (cdnMi && !confirm('Bu alan adı paylaşımlı bir CDN/kök alan adı altında. Onaylamaya devam edilsin mi?')) {
+  if (cdnMi && !confirm(KESIF_CDN_UYARISI)) {
     return;
   }
   await yolla('POST', `/api/kesif/${id}/onayla`, { kapsam_modu: 'fqdn' });
@@ -1494,6 +1506,12 @@ function olaylariBagla() {
   $('kesif-toplu-onayla').addEventListener('click', async () => {
     const idler = [...document.querySelectorAll('.kesif-sec:checked')].map((el) => Number(el.dataset.id));
     if (idler.length === 0) return;
+    // Secililerden herhangi biri paylasimli_cdn isaretliyse, tek satirdaki
+    // Onayla ile AYNI uyariyi goster -- toplu onaylama bu kapiyi atlayamaz.
+    const cdnliVar = kesifOnerileriDizini.some((o) => idler.includes(o.id) && o.paylasimli_cdn);
+    if (cdnliVar && !confirm(KESIF_CDN_UYARISI)) {
+      return;
+    }
     const dugme = $('kesif-toplu-onayla');
     dugme.disabled = true;
     try {
