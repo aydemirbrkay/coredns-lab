@@ -2,6 +2,13 @@
 -- sorgu kayitlari (dns_queries) ve o tabloya bakan v_sorgular gorunumu
 -- burada YOK -- ikisi de OpenObserve'in "dns_queries" stream'inde. SQLite
 -- artik yalnizca DURUM tutuyor: cihaz adlari, gizleme listesi, SNI olaylari.
+--
+-- OpenObserve erisilemez oldugu surelerde (Docker/WSL2 kapali, uzun
+-- kesintiler) kayitlar SESSIZCE KAYBOLMAZ: storage/kuyruk.go diske
+-- kuyruklar, servis donunce gonderir. Bu kuyrugun eskiden (KRITIK bulgu,
+-- bkz. docs/denetim-2026-09-02.md K1) 4 saatlik sessiz bir tazelik siniri
+-- vardi; 720 saate (30 gun, OpenObserve'un kendi ingest penceresiyle
+-- eslesecek sekilde, bkz. tools/openobserve-baslat.ps1) genisletildi.
 
 -- Cihaz adlari. "bu adres kimindi?" sorusunu cozer.
 --
@@ -88,10 +95,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_kural_hedef
 -- olan birim bu.
 --
 -- kategori_domain: alan adi -> kategori + servis. Tek satir = tek alan adi;
--- ONCELIK sutunu hangi kaynagin kazandigini belirler:
---   0 gomulu  -- binary'ye gomulu curated liste
---   1 katalog -- panelden indirilen servis katalogu (AdGuard, GPL-3.0)
---   2 elle    -- kullanicinin panelden yaptigi duzeltme
+-- ONCELIK sutunu hangi kaynagin kazandigini belirler (guncel siralama
+-- icin bkz. storage/kategori.go:kaynakOncelikleri -- 0 gomulu, sonra
+-- katalog kaynaklari (metarules < hagezi < v2fly < adguard), en ustte
+-- elle). CHECK kisiti calisma zamaninda kaynakKisitiniGenislet ile
+-- genisletiliyor (bkz. store.go) -- burada hala ESKI/dar hali duruyor,
+-- eslemeKisitiniGenislet'teki AYNI kasitli desen (schema.sql "genesis"
+-- halini tutuyor, goc Go tarafinda).
 --
 -- Neden tek satir + oncelik (her kaynak icin ayri satir DEGIL): okuma yolu
 -- her sorguda calisiyor ve "hangi kaynak kazandi" hesabini orada yapmak
@@ -121,6 +131,22 @@ CREATE INDEX IF NOT EXISTS idx_kategori_domain_kategori
     ON kategori_domain(kategori);
 CREATE INDEX IF NOT EXISTS idx_kategori_domain_servis
     ON kategori_domain(servis_id);
+
+-- Katalog kaynaklarinin (AdGuard/v2fly/HaGeZi/meta-rules-dat) HTTP
+-- ETag/Last-Modified onbellegi -- kosullu indirme (If-None-Match) icin.
+-- kaynak_adresi indirilen HTTP adresi, DNS'te filtrelenen bir alan adi
+-- DEGIL (bkz. storage/katalog.go paket yorumu) -- salt fetch-onbellek
+-- muhasebesi, dnsfilter'in domain-esleme motoruna hic girmiyor. Birincil
+-- anahtar KAYNAK ADI degil ADRES: HaGeZi tek dosya degil, en az 5 ayri
+-- adres barindiriyor (doh.txt, native.samsung.txt...), her biri kendi
+-- ETag'ini bagimsiz tasimali.
+CREATE TABLE IF NOT EXISTS katalog_meta (
+    kaynak_adresi TEXT PRIMARY KEY,
+    kaynak        TEXT NOT NULL,
+    etag          TEXT NOT NULL DEFAULT '',
+    son_degisim   TEXT NOT NULL DEFAULT '',
+    son_kontrol   DATETIME NOT NULL
+);
 
 -- Dilim 4: cihaz gruplari, kategori presetleri, preset atamalari.
 --
@@ -192,3 +218,31 @@ CREATE TABLE IF NOT EXISTS kesif_durum (
     son_tarama_a  DATETIME,
     son_tarama_b  DATETIME
 );
+
+-- M6 zamanlama: adlandirilmis, yeniden kullanilabilir zaman planlari.
+-- tur='tekil': coklu gun secimi + TEK saat araligi (zaman_plani_araliklari).
+-- tur='birlesik': birden fazla tekil planin birlesimi (zaman_plani_uyeleri,
+-- OR semantigi). "grup" DEGIL "birlesik" -- kapsam_tipi='grup' (cihaz
+-- gruplari) ile ayni kelimeyi paylasip karismasin diye (bkz.
+-- docs/superpowers/specs/2026-09-04-zaman-planlari-design.md).
+CREATE TABLE IF NOT EXISTS zaman_planlari (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    isim TEXT NOT NULL,
+    tur  TEXT NOT NULL CHECK(tur IN ('tekil','birlesik'))
+);
+
+CREATE TABLE IF NOT EXISTS zaman_plani_araliklari (
+    plan_id   INTEGER NOT NULL REFERENCES zaman_planlari(id),
+    gunler    TEXT NOT NULL,
+    baslangic TEXT NOT NULL,
+    bitis     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_zaman_plani_araliklari_plan
+    ON zaman_plani_araliklari(plan_id);
+
+CREATE TABLE IF NOT EXISTS zaman_plani_uyeleri (
+    birlesik_id INTEGER NOT NULL REFERENCES zaman_planlari(id),
+    uye_id      INTEGER NOT NULL REFERENCES zaman_planlari(id)
+);
+CREATE INDEX IF NOT EXISTS idx_zaman_plani_uyeleri_birlesik
+    ON zaman_plani_uyeleri(birlesik_id);
