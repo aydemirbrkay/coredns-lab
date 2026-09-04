@@ -29,8 +29,9 @@ type Preset struct {
 
 // PresetGirdi, preset icindeki tek bir platform istisnasi.
 type PresetGirdi struct {
-	ServisID string `json:"servis_id"`
-	Aksiyon  string `json:"aksiyon"`
+	ServisID     string `json:"servis_id"`
+	Aksiyon      string `json:"aksiyon"`
+	ZamanPlaniID *int64 `json:"zaman_plani_id,omitempty"`
 }
 
 // ErrPresetYok, var olmayan bir preset id'siyle islem yapilmaya
@@ -109,7 +110,7 @@ func (s *Store) Presetler() ([]Preset, error) {
 
 func (s *Store) presetGirdileri(presetID int64) ([]PresetGirdi, error) {
 	satirlar, err := s.db.Query(
-		"SELECT servis_id, aksiyon FROM kategori_preset_girdileri WHERE preset_id = ?", presetID)
+		"SELECT servis_id, aksiyon, zaman_plani_id FROM kategori_preset_girdileri WHERE preset_id = ?", presetID)
 	if err != nil {
 		return nil, fmt.Errorf("preset girdileri okunamadi: %w", err)
 	}
@@ -118,7 +119,7 @@ func (s *Store) presetGirdileri(presetID int64) ([]PresetGirdi, error) {
 	var out []PresetGirdi
 	for satirlar.Next() {
 		var g PresetGirdi
-		if err := satirlar.Scan(&g.ServisID, &g.Aksiyon); err != nil {
+		if err := satirlar.Scan(&g.ServisID, &g.Aksiyon, &g.ZamanPlaniID); err != nil {
 			return nil, fmt.Errorf("preset girdisi cozulemedi: %w", err)
 		}
 		out = append(out, g)
@@ -386,10 +387,11 @@ func (s *Store) PresetSil(id int64) error {
 // PresetAtama, bir kapsamin (cihaz/grup) bir kategori icin hangi
 // preset'i kullandigini belirtir.
 type PresetAtama struct {
-	KapsamTipi string `json:"kapsam_tipi"`
-	Kapsam     string `json:"kapsam"`
-	Kategori   string `json:"kategori"`
-	PresetID   int64  `json:"preset_id"`
+	KapsamTipi   string `json:"kapsam_tipi"`
+	Kapsam       string `json:"kapsam"`
+	Kategori     string `json:"kategori"`
+	PresetID     int64  `json:"preset_id"`
+	ZamanPlaniID *int64 `json:"zaman_plani_id,omitempty"`
 }
 
 var gecerliAtamaKapsamTipleri = map[string]bool{"cihaz": true, "grup": true}
@@ -401,7 +403,7 @@ func (s *Store) PresetAtamalari(kapsamTipi, kapsam string) ([]PresetAtama, error
 		return nil, ErrVeritabaniYok
 	}
 
-	q := "SELECT kapsam_tipi, kapsam, kategori, preset_id FROM preset_atamalari"
+	q := "SELECT kapsam_tipi, kapsam, kategori, preset_id, zaman_plani_id FROM preset_atamalari"
 	var args []any
 	if kapsamTipi != "" || kapsam != "" {
 		q += " WHERE kapsam_tipi = ? AND kapsam = ?"
@@ -417,7 +419,7 @@ func (s *Store) PresetAtamalari(kapsamTipi, kapsam string) ([]PresetAtama, error
 	var out []PresetAtama
 	for satirlar.Next() {
 		var a PresetAtama
-		if err := satirlar.Scan(&a.KapsamTipi, &a.Kapsam, &a.Kategori, &a.PresetID); err != nil {
+		if err := satirlar.Scan(&a.KapsamTipi, &a.Kapsam, &a.Kategori, &a.PresetID, &a.ZamanPlaniID); err != nil {
 			return nil, fmt.Errorf("atama cozulemedi: %w", err)
 		}
 		out = append(out, a)

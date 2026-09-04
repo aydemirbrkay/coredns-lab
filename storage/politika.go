@@ -7,6 +7,7 @@
 package storage
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,8 @@ import (
 
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
+
+	"github.com/aydemirbrkay/coredns-lab/domainmatch"
 )
 
 // AzamiHedefUzunlugu, bir kural hedefinin ust siniri.
@@ -72,6 +75,15 @@ type Kural struct {
 	// tam o ismi hedeflemek isterse "tam" secer.
 	Esleme string `json:"esleme"`
 
+	// ZamanPlaniID, bu kuralin YALNIZCA belirli gun/saatlerde aktif
+	// olmasini saglayan zaman plani -- nil ise kural her zaman aktif
+	// (mevcut davranis, degismedi). Yalniz materyalizasyon (bkz.
+	// storage/preset.go materyalizeEt) tarafindan yazilir; "DNS sorgu
+	// kurallari" ekranindan eklenen dogrudan kurallar (KuralEkle) bu
+	// alani hic set etmez (bkz.
+	// docs/superpowers/specs/2026-09-04-zaman-planlari-design.md, Kapsam).
+	ZamanPlaniID *int64 `json:"zaman_plani_id,omitempty"`
+
 	Olusturuldu time.Time `json:"olusturuldu"`
 	Olusturan   string    `json:"olusturan"`
 }
@@ -95,7 +107,7 @@ func (s *Store) Kurallar() ([]Kural, error) {
 
 	satirlar, err := s.db.Query(`
 		SELECT id, hedef_tipi, hedef, aksiyon, kapsam_tipi, kapsam,
-		       oncelik, olusturuldu, olusturan, esleme
+		       oncelik, olusturuldu, olusturan, esleme, zaman_plani_id
 		FROM politika_kurallari
 		ORDER BY oncelik ASC, id DESC`)
 	if err != nil {
@@ -107,7 +119,8 @@ func (s *Store) Kurallar() ([]Kural, error) {
 	for satirlar.Next() {
 		var k Kural
 		if err := satirlar.Scan(&k.ID, &k.HedefTipi, &k.Hedef, &k.Aksiyon,
-			&k.KapsamTipi, &k.Kapsam, &k.Oncelik, &k.Olusturuldu, &k.Olusturan, &k.Esleme); err != nil {
+			&k.KapsamTipi, &k.Kapsam, &k.Oncelik, &k.Olusturuldu, &k.Olusturan, &k.Esleme,
+			&k.ZamanPlaniID); err != nil {
 			return nil, fmt.Errorf("kural cozulemedi: %w", err)
 		}
 		out = append(out, k)
@@ -127,6 +140,15 @@ func (s *Store) KuralEkle(k Kural) (int64, error) {
 	k, err := kuraliDogrula(k)
 	if err != nil {
 		return 0, err
+	}
+	if k.Esleme == "benzeri" {
+		if etkisiz, err := s.benzeriTokenEtkisizMi(k.Hedef); err != nil {
+			return 0, err
+		} else if etkisiz {
+			return 0, fmt.Errorf(
+				"marka kelimesi %q cok kisa (asgari %d karakter) ve bilinen bir servise ait degil: "+
+					"kaydedilse bile hicbir seyi eslestirmez", k.Hedef, domainmatch.AsgariMarkaTokenUzunlugu)
+		}
 	}
 
 	// ON CONFLICT, semadaki idx_kural_hedef benzersiz indeksine dayaniyor.
@@ -157,8 +179,131 @@ func (s *Store) KuralEkle(k Kural) (int64, error) {
 	return id, nil
 }
 
+// ErrKuralCakismasi, bir kural BASKA bir kuralin hedefine tasinmaya
+// calisildiginda doner (bkz. KuralGuncelle).
+var ErrKuralCakismasi = errors.New("bu hedef icin zaten baska bir kural var")
+
+// KuralGuncelle, VAR OLAN bir kurali id'sine gore yerinde gunceller.
+//
+// Neden KuralEkle yetmiyor: onun ustune-yazmasi (hedef_tipi, hedef,
+// kapsam_tipi, kapsam) ANAHTARINA bakiyor. Yani bir kuralin hedefini
+// "facebook"tan "twitter"a cevirmek istedigimizde KuralEkle eskisini
+// oldugu yerde birakip YENI bir satir acardi; panel de once yazip sonra
+// eskisini silmek zorunda kalirdi -- arada bir hata olursa iki kural ya
+// da hic kural kalirdi. Id ile guncelleme bu ikilemi tumden kaldiriyor:
+// satirin kimligi (id) ve SIRASI (oncelik) korunur, yalnizca alanlari
+// degisir.
+//
+// Hedef baska bir kuralin hedefiyle cakisirsa ErrKuralCakismasi doner --
+// benzersiz indeks zaten engellerdi ama "UNIQUE constraint failed" bir
+// son kullaniciya hicbir sey anlatmaz.
+func (s *Store) KuralGuncelle(id int64, k Kural) error {
+	if s == nil || s.db == nil {
+		return ErrVeritabaniYok
+	}
+
+	// Oncelik ve OLUSTURULMA ZAMANI formda YOK; cagiran taraf bunlari
+	// gondermek zorunda kalmasin diye mevcut satirdan okuyoruz. Ayrica
+	// kuralin var olup olmadigini da burada ogreniyoruz.
+	//
+	// olusturuldu'yu tasimak SART: tasinmazsa kuraliDogrula sifir zamani
+	// gorup time.Now() atiyordu ve aylar once yazilmis bir kuralin yalniz
+	// aksiyonunu degistirmek paneldeki "Eklendi" tarihini BUGUNE
+	// atlatiyordu -- sessiz bir gecmis kaybi. Kurali en son kimin
+	// degistirdigi zaten olusturan alanindan ve denetim kaydindan okunuyor.
+	var mevcutOncelik int
+	var mevcutOlusturuldu time.Time
+	err := s.db.QueryRow(
+		`SELECT oncelik, olusturuldu FROM politika_kurallari WHERE id = ?`, id).
+		Scan(&mevcutOncelik, &mevcutOlusturuldu)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: id=%d", ErrKuralYok, id)
+	}
+	if err != nil {
+		return fmt.Errorf("kural okunamadi: %w", err)
+	}
+	k.Oncelik = mevcutOncelik
+	k.Olusturuldu = mevcutOlusturuldu
+
+	// Dogrulama/normallestirme KuralEkle ile AYNI yoldan geciyor: iki
+	// uctan giren kurallarin ayni kurallara tabi olmasi sart.
+	k, err = kuraliDogrula(k)
+	if err != nil {
+		return err
+	}
+	if k.Esleme == "benzeri" {
+		if etkisiz, err := s.benzeriTokenEtkisizMi(k.Hedef); err != nil {
+			return err
+		} else if etkisiz {
+			return fmt.Errorf(
+				"marka kelimesi %q cok kisa (asgari %d karakter) ve bilinen bir servise ait degil: "+
+					"kaydedilse bile hicbir seyi eslestirmez", k.Hedef, domainmatch.AsgariMarkaTokenUzunlugu)
+		}
+	}
+
+	sonuc, err := s.db.Exec(`
+		UPDATE politika_kurallari SET
+			hedef_tipi  = ?,
+			hedef       = ?,
+			aksiyon     = ?,
+			kapsam_tipi = ?,
+			kapsam      = ?,
+			esleme      = ?,
+			olusturuldu = ?,
+			olusturan   = ?
+		WHERE id = ?`,
+		k.HedefTipi, k.Hedef, k.Aksiyon, k.KapsamTipi, k.Kapsam,
+		k.Esleme, k.Olusturuldu, k.Olusturan, id)
+	if err != nil {
+		// idx_kural_hedef benzersiz indeksi: hedef baska bir satirinkiyle
+		// ayni olmus demektir.
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return fmt.Errorf("%w: %s", ErrKuralCakismasi, k.Hedef)
+		}
+		return fmt.Errorf("kural guncellenemedi: %w", err)
+	}
+	n, err := sonuc.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("kural guncellenemedi: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: id=%d", ErrKuralYok, id)
+	}
+
+	kuralSurumu.Add(1)
+	return nil
+}
+
 // KuralSil, kurali siler. Kural yoksa HATA doner: panel "silindi" deyip
 // kural durmaya devam etmemeli.
+// Kural, TEK bir kurali id'sine gore doner. Bulunamazsa ErrKuralYok.
+//
+// NEDEN GEREKLI: KuralSil yalniz id aliyor -- silme ONCESINDE kuralin
+// NE oldugunu (hedef, aksiyon) bilmenin tek yolu bu. Panelin denetim
+// kaydi "kural id=7 silindi" yerine "id=7 instagram.com -> block silindi"
+// yazabilsin diye (bkz. controlpanel/kural.go handleKuralSil) -- aksi
+// halde silinen bir kuralin ICERIGI hicbir yerde kalmaz, ne panelde ne
+// denetim izinde, ve yanlislikla silinen bir engel GERI KURULAMAZ.
+func (s *Store) Kural(id int64) (Kural, error) {
+	if s == nil || s.db == nil {
+		return Kural{}, ErrVeritabaniYok
+	}
+	var k Kural
+	err := s.db.QueryRow(`
+		SELECT id, hedef_tipi, hedef, aksiyon, kapsam_tipi, kapsam,
+		       oncelik, olusturuldu, olusturan, esleme
+		FROM politika_kurallari WHERE id = ?`, id).
+		Scan(&k.ID, &k.HedefTipi, &k.Hedef, &k.Aksiyon,
+			&k.KapsamTipi, &k.Kapsam, &k.Oncelik, &k.Olusturuldu, &k.Olusturan, &k.Esleme)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Kural{}, fmt.Errorf("%w: id=%d", ErrKuralYok, id)
+	}
+	if err != nil {
+		return Kural{}, fmt.Errorf("kural okunamadi: %w", err)
+	}
+	return k, nil
+}
+
 func (s *Store) KuralSil(id int64) error {
 	if s == nil || s.db == nil {
 		return ErrVeritabaniYok
@@ -369,6 +514,37 @@ func markaTokenNormallestir(ham string) (string, error) {
 	return h, nil
 }
 
+// benzeriTokenEtkisizMi, bir "benzeri" hedefinin KAYDEDILSE BILE fiilen
+// hicbir seyi eslestirmeyecegini soyler.
+//
+// NEDEN GEREKLI (kanit tabanli denetimde bulundu, bkz.
+// TestDenetimKisaMarkaTokeniSessizceEtkisizMi): domainmatch.AsgariMarkaTokenUzunlugu'ndan
+// kisa token'lar ALT DIZE otomatina hic EKLENMEZ (dnsfilter kurallariYukle,
+// yanlis-pozitif riski -- bkz. domainmatch.AsgariMarkaTokenUzunlugu yorumu).
+// Token BILINEN bir servis kimligiyle (kategori_domain.servis_id) BIREBIR
+// ayniysa yine de calisir: servisin KENDI katalog alan adlari AYRI bir
+// trie'ye (exact-match, alt dize riski YOK) eklenir. Yalnizca HER IKI yol
+// da KAPALIYSA (kisa VE bilinmeyen) kural PANELDE aktif gorunup HICBIR
+// SEYI engellemez -- boyle bir hedef burada reddedilir; "x" gibi KISA AMA
+// KATALOGLU bir marka (orn. eski Twitter) reddedilmez.
+func (s *Store) benzeriTokenEtkisizMi(hedef string) (bool, error) {
+	if len(hedef) >= domainmatch.AsgariMarkaTokenUzunlugu {
+		return false, nil
+	}
+	if s == nil || s.db == nil {
+		return false, ErrVeritabaniYok
+	}
+	var varMi int
+	err := s.db.QueryRow(`SELECT 1 FROM kategori_domain WHERE servis_id = ? LIMIT 1`, hedef).Scan(&varMi)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("servis katalogu okunamadi: %w", err)
+	}
+	return false, nil
+}
+
 // genelSonekMi, hedefin TAMAMININ bir public suffix (internet ust duzey
 // uzantisi ya da "com.tr", "co.uk" gibi kayitlanamaz bir alt uzanti)
 // olup olmadigini soyler. Boyle bir hedef domainmatch trie'sinde TEK
@@ -412,17 +588,38 @@ func hedefiNormallestir(hedef, tip string) (string, error) {
 
 	h = hostCikar(h)
 	h = strings.ToLower(h)
-	h = strings.TrimSuffix(h, ".")
+	// TrimRight (TEK TrimSuffix DEGIL): "ornek.com.." gibi coklu sondaki
+	// nokta TAMAMEN atilmali -- aksi halde asagidaki IDNA adimi bir
+	// artik noktayla bozuk bir etiket gorup HATA verirdi (bkz.
+	// domainmatch/normalize.go'daki AYNI gerekce).
+	h = strings.TrimRight(h, ".")
 	// Yalnizca noktalardan olusan girdi ("...") bos sayilir.
 	if strings.Trim(h, ".") == "" {
 		return "", nil
 	}
 
-	ascii, err := idna.Lookup.ToASCII(h)
-	if err != nil {
-		return "", fmt.Errorf("gecersiz alan adi %q: %w", hedef, err)
+	// IDNA (RFC 5891 LDH kurali) alt cizgi ile BASLAYAN etiketleri
+	// REDDEDER ("idna: disallowed rune U+005F", ampirik olarak dogrulandi)
+	// -- ama "_dns.resolver.arpa" (DDR kesfi, bkz. Corefile), "_acme-
+	// challenge.ornek.com" (sertifika dogrulama) gibi adlar GERCEK, yaygin
+	// DNS adlaridir; onceden bu fonksiyon uzerinden panelden HIC
+	// yazilamiyorlardi. Etiket etiket isliyoruz: "_" ile baslayan etiket
+	// IDNA'dan MUAF (zaten kucuk harf, oldugu gibi kalir -- ASCII disi
+	// karakter tasimasi beklenmez), digerlerine standart IDNA uygulanir.
+	// Public suffix ve etiket-uzunlugu kontrolleri (asagida, kuraliDogrula'da)
+	// AYNEN kaliyor -- yalniz IDNA adimi gevsetildi.
+	etiketler := strings.Split(h, ".")
+	for i, etiket := range etiketler {
+		if strings.HasPrefix(etiket, "_") {
+			continue
+		}
+		ascii, err := idna.Lookup.ToASCII(etiket)
+		if err != nil {
+			return "", fmt.Errorf("gecersiz alan adi %q: %w", hedef, err)
+		}
+		etiketler[i] = ascii
 	}
-	h = ascii
+	h = strings.Join(etiketler, ".")
 
 	if !etiketleriGecerliMi(h) {
 		return "", fmt.Errorf("gecersiz alan adi %q: bos ya da asiri uzun etiket", hedef)
@@ -467,7 +664,7 @@ func depoAlanAdiGecersizMi(d string) bool {
 		return r
 	}, h)
 	h = strings.ToLower(h)
-	h = strings.TrimSuffix(h, ".")
+	h = strings.TrimRight(h, ".") // bkz. hedefiNormallestir'deki AYNI gerekce
 
 	return hostCikar(h) != h
 }

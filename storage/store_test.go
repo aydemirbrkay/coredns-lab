@@ -175,6 +175,188 @@ func TestOpenEslemeKisitiniGenisletmeIkinciCagridaGuvenli(t *testing.T) {
 	}
 }
 
+// zaman_plani_id sutunlari: politika_kurallari, preset_atamalari,
+// kategori_preset_girdileri -- eski (sutunsuz) bir veritabaninda Open()
+// otomatik eklemeli, veri kaybetmemeli.
+func TestOpenZamanPlaniIdSutunlariniEskiVeritabanindaEkler(t *testing.T) {
+	yol := filepath.Join(t.TempDir(), "eski-zaman-plani.db")
+
+	ham, err := sql.Open("sqlite", yol)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := ham.Exec(`
+		CREATE TABLE politika_kurallari (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			hedef_tipi TEXT NOT NULL DEFAULT 'domain',
+			hedef TEXT NOT NULL,
+			aksiyon TEXT NOT NULL,
+			kapsam_tipi TEXT NOT NULL DEFAULT 'global',
+			kapsam TEXT NOT NULL DEFAULT '',
+			oncelik INTEGER NOT NULL DEFAULT 0,
+			olusturuldu DATETIME NOT NULL,
+			olusturan TEXT NOT NULL DEFAULT '',
+			esleme TEXT NOT NULL DEFAULT 'alt_alan_adlari'
+		)`); err != nil {
+		t.Fatalf("eski politika_kurallari olusturulamadi: %v", err)
+	}
+	if _, err := ham.Exec(`
+		INSERT INTO politika_kurallari (id, hedef, aksiyon, olusturuldu)
+		VALUES (1, 'eski.com', 'block', '2026-01-01 00:00:00.000')`); err != nil {
+		t.Fatalf("eski satir eklenemedi: %v", err)
+	}
+	if err := ham.Close(); err != nil {
+		t.Fatalf("ham baglanti kapatilamadi: %v", err)
+	}
+
+	s, err := Open(yol)
+	if err != nil {
+		t.Fatalf("Open (goc): %v", err)
+	}
+	defer s.Close()
+
+	kurallar, err := s.Kurallar()
+	if err != nil {
+		t.Fatalf("Kurallar: %v", err)
+	}
+	if len(kurallar) != 1 || kurallar[0].Hedef != "eski.com" {
+		t.Fatalf("eski veri korunmadi: %+v", kurallar)
+	}
+	if kurallar[0].ZamanPlaniID != nil {
+		t.Errorf("eski satirin ZamanPlaniID'si nil olmaliydi: %+v", kurallar[0].ZamanPlaniID)
+	}
+
+	// Goc sonrasi yeni sutun gercekten YAZILABILIR olmali.
+	planID, err := s.ZamanPlaniOlustur(ZamanPlani{
+		Isim: "test", Tur: TurTekil,
+		Araliklar: []ZamanAraligi{{Gunler: []string{"pzt"}, Baslangic: "12:00", Bitis: "13:00"}},
+	})
+	if err != nil {
+		t.Fatalf("ZamanPlaniOlustur: %v", err)
+	}
+	if _, err := s.db.Exec(
+		`UPDATE politika_kurallari SET zaman_plani_id = ? WHERE id = 1`, planID); err != nil {
+		t.Fatalf("zaman_plani_id yazilamadi (sutun eklenmemis olabilir): %v", err)
+	}
+}
+
+func TestOpenZamanPlaniIdSutunuIkinciCagridaGuvenli(t *testing.T) {
+	yol := filepath.Join(t.TempDir(), "zaman-plani-iki-kez.db")
+
+	s1, err := Open(yol)
+	if err != nil {
+		t.Fatalf("ilk Open: %v", err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("s1.Close: %v", err)
+	}
+
+	s2, err := Open(yol)
+	if err != nil {
+		t.Fatalf("ikinci Open (goc idempotent olmali): %v", err)
+	}
+	defer s2.Close()
+}
+
+// kategori_domain.kaynak CHECK kisiti genisletmesi: 'katalog' tek
+// degerin yerini kaynak-bazli degerler (katalog_adguard/katalog_v2fly/
+// katalog_hagezi/katalog_metarules) aliyor, ESKI 'katalog' degeri de
+// GECERLI kaliyor (var olan satirlar donusturulmuyor -- bkz.
+// storage/kategori.go paket yorumu, "goc stratejisi").
+func TestOpenKaynakKisitiniEskiVeritabanindaGenisletir(t *testing.T) {
+	yol := filepath.Join(t.TempDir(), "eski-kaynak.db")
+
+	ham, err := sql.Open("sqlite", yol)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := ham.Exec(`
+		CREATE TABLE kategori_domain (
+			domain    TEXT PRIMARY KEY,
+			kategori  TEXT NOT NULL,
+			servis_id TEXT NOT NULL DEFAULT '',
+			kaynak    TEXT NOT NULL
+			          CHECK(kaynak IN ('gomulu','katalog','elle')),
+			oncelik   INTEGER NOT NULL,
+			eklendi   DATETIME NOT NULL
+		)`); err != nil {
+		t.Fatalf("eski tablo olusturulamadi: %v", err)
+	}
+	if _, err := ham.Exec(`CREATE INDEX idx_kategori_domain_kategori ON kategori_domain(kategori)`); err != nil {
+		t.Fatalf("eski indeks (kategori) olusturulamadi: %v", err)
+	}
+	if _, err := ham.Exec(`CREATE INDEX idx_kategori_domain_servis ON kategori_domain(servis_id)`); err != nil {
+		t.Fatalf("eski indeks (servis) olusturulamadi: %v", err)
+	}
+	if _, err := ham.Exec(`
+		INSERT INTO kategori_domain (domain, kategori, servis_id, kaynak, oncelik, eklendi)
+		VALUES ('eski-katalog.com', 'sosyal_medya', 'ornek', 'katalog', 1, '2026-01-01 00:00:00.000')`); err != nil {
+		t.Fatalf("eski satir eklenemedi: %v", err)
+	}
+	if err := ham.Close(); err != nil {
+		t.Fatalf("ham baglanti kapatilamadi: %v", err)
+	}
+
+	// Paketin KENDI Open()'i ile ac -- goc otomatik calismali.
+	s, err := Open(yol)
+	if err != nil {
+		t.Fatalf("Open (goc): %v", err)
+	}
+	defer s.Close()
+
+	girdiler, _, err := s.KategoriGirdileri(0, 0)
+	if err != nil {
+		t.Fatalf("KategoriGirdileri: %v", err)
+	}
+	if len(girdiler) != 1 || girdiler[0].Domain != "eski-katalog.com" || girdiler[0].Kaynak != "katalog" {
+		t.Errorf("eski 'katalog' satiri donusturulmemis/korunmamis: %+v", girdiler)
+	}
+
+	// Goc sonrasi YENI kaynak-bazli degerler artik kabul edilmeli.
+	if err := s.KategoriYaz([]KategoriGirdisi{
+		{Domain: "yeni-adguard.com", Kategori: "oyun", ServisID: "ornek2"},
+	}, KaynakKatalogAdGuard); err != nil {
+		t.Errorf("goc sonrasi %q hala reddediliyor: %v", KaynakKatalogAdGuard, err)
+	}
+	for _, k := range []string{KaynakKatalogV2fly, KaynakKatalogHaGeZi, KaynakKatalogMetaRules} {
+		if err := s.KategoriYaz([]KategoriGirdisi{
+			{Domain: "yeni-" + k + ".com", Kategori: "oyun", ServisID: "ornek3"},
+		}, k); err != nil {
+			t.Errorf("goc sonrasi %q hala reddediliyor: %v", k, err)
+		}
+	}
+}
+
+// Goc IDEMPOTENT olmali: zaten genis kisitla kurulmus bir veritabanini
+// IKINCI kez acmak hataya ya da veri kaybina yol acmamali.
+func TestOpenKaynakKisitiniGenisletmeIkinciCagridaGuvenli(t *testing.T) {
+	yol := filepath.Join(t.TempDir(), "kaynak-iki-kez.db")
+
+	s1, err := Open(yol)
+	if err != nil {
+		t.Fatalf("ilk Open: %v", err)
+	}
+	if err := s1.KategoriYaz([]KategoriGirdisi{
+		{Domain: "ornek.com", Kategori: "oyun", ServisID: "ornek"},
+	}, KaynakKatalogHaGeZi); err != nil {
+		t.Fatalf("KategoriYaz: %v", err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("s1.Close: %v", err)
+	}
+
+	s2, err := Open(yol)
+	if err != nil {
+		t.Fatalf("ikinci Open (goc idempotent olmali): %v", err)
+	}
+	defer s2.Close()
+
+	girdiler, _, _ := s2.KategoriGirdileri(0, 0)
+	if len(girdiler) != 1 || girdiler[0].Domain != "ornek.com" {
+		t.Errorf("ikinci acilista veri bozuldu: %+v", girdiler)
+	}
+}
+
 func TestWriteBatchRoundTrip(t *testing.T) {
 	s, _ := newTestStoreObserve(t)
 	now := time.Now().Truncate(time.Millisecond)
@@ -280,7 +462,7 @@ func TestStatsAndDevices(t *testing.T) {
 	events := []Event{
 		{TS: now.Add(-30 * time.Minute), ClientIP: "192.168.1.50", QName: "a.com", Decision: "allow"},
 		{TS: now.Add(-20 * time.Minute), ClientIP: "192.168.1.50", QName: "b.com", Decision: "block"},
-		{TS: now.Add(-10 * time.Minute), ClientIP: "192.168.1.50", QName: "dns.google", Decision: "block", RuleID: "bypass"},
+		{TS: now.Add(-10 * time.Minute), ClientIP: "192.168.1.50", QName: "dns.google", Decision: "allow", Category: "sifreli_dns"},
 		{TS: now.Add(-5 * time.Minute), ClientIP: "192.168.1.10", QName: "c.com", Decision: "allow"},
 		// Pencerenin disinda kalmali.
 		{TS: now.Add(-48 * time.Hour), ClientIP: "192.168.1.99", QName: "eski.com", Decision: "allow"},
@@ -296,9 +478,12 @@ func TestStatsAndDevices(t *testing.T) {
 	if st.Total != 4 {
 		t.Errorf("Total = %d, 4 bekleniyordu", st.Total)
 	}
-	if st.Blocked != 2 {
-		t.Errorf("Blocked = %d, 2 bekleniyordu", st.Blocked)
+	if st.Blocked != 1 {
+		t.Errorf("Blocked = %d, 1 bekleniyordu", st.Blocked)
 	}
+	// dns.google (category=sifreli_dns) kural OLMADAN (decision=allow)
+	// bile Bypass'a sayilmali -- asil amac tam bu: henuz engellenmemis
+	// ama IZLENEBILEN bir sifreli-DNS denemesini gormek.
 	if st.Bypass != 1 {
 		t.Errorf("Bypass = %d, 1 bekleniyordu", st.Bypass)
 	}

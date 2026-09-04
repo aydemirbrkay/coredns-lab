@@ -6,6 +6,16 @@
 //   - DURUM (cihaz adlari, gizleme listesi, SNI olaylari): SQLite'ta kaliyor.
 //     Kucuk hacimli, uzun omurlu, iliskisel veri.
 //
+// OpenObserve erisilemez oldugunda kayitlar KAYBOLMAZ: disk kuyruguna
+// yazilir (storage/kuyruk.go) ve servis dondugunde arka planda gonderilir.
+// Bu kuyrugun eskiden (KRITIK bulgu, bkz. docs/denetim-2026-09-02.md K1)
+// 4 saatlik sessiz bir tazelik siniri vardi -- proje 7/24 kesintisiz
+// calismali ilkesini ihlal ediyordu, cunku gelistirme ortaminda OpenObserve
+// (Docker/WSL2) gunlerce kapali kalabiliyor. Sinir hem burada (kuyruk.go
+// openObserveTazeSinir) hem OpenObserve'un kendi ingest penceresinde
+// (tools/openobserve-baslat.ps1 ZO_INGEST_ALLOWED_UPTO) 720 saate (30 gun)
+// genisletildi.
+//
 // Store bu ikisini TEK bir cephe arkasinda birlestiriyor: WriteBatch/Query/
 // Stats/Devices/EskiKayitlariSil OpenObserve'e gidiyor, SetDeviceName/
 // CihaziGizle/GizlemeyiKaldir/GizlenenCihazlar SQLite'a gidiyor. Cagiranlar
@@ -173,7 +183,12 @@ type Stats struct {
 
 	Total   int64 `json:"total"`
 	Blocked int64 `json:"blocked"`
-	Bypass  int64 `json:"bypass"`
+	// Bypass, "sifreli_dns" kategorisine (Cloudflare/Google/Quad9/OpenDNS/
+	// AdGuard/NextDNS DoH uc noktalari, iCloud Ozel Aktarma) giden sorgu
+	// sayisi -- kural yazilmasa BILE sayilir (bkz. ozetSorgusu yorumu).
+	// ONCEDEN rule_id='bypass' sayiyordu ama o degeri yazan hicbir kod
+	// yolu yoktu, kart HER ZAMAN 0 gosteriyordu.
+	Bypass int64 `json:"bypass"`
 
 	// Devices, pencere boyunca GORULMUS cihaz sayisi.
 	Devices int64 `json:"devices"`
@@ -339,6 +354,16 @@ func Open(dsn string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("esleme kisiti genisletilemedi: %w", err)
 	}
+	if err := kaynakKisitiniGenislet(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("kaynak kisiti genisletilemedi: %w", err)
+	}
+	for _, tablo := range []string{"politika_kurallari", "preset_atamalari", "kategori_preset_girdileri"} {
+		if err := zamanPlaniIdSutunuEkle(db, tablo); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("zaman_plani_id sutunu uygulanamadi: %w", err)
+		}
+	}
 
 	return &Store{db: db}, nil
 }
@@ -465,6 +490,118 @@ func eslemeKisitiniGenislet(db *sql.DB) error {
 	return nil
 }
 
+// kaynakKisitiniGenislet, kategori_domain.kaynak sutunundaki CHECK
+// kisitina kaynak-bazli katalog degerlerini (katalog_adguard/
+// katalog_v2fly/katalog_hagezi/katalog_metarules) ekler.
+//
+// GOC STRATEJISI: eski bare 'katalog' degeri kisitta GECERLI KALIYOR,
+// var olan satirlar donusturulmuyor. Neden CASE-WHEN ile orn.
+// 'katalog'->'katalog_adguard' YAPILMIYOR: canli veritabaninda 'katalog'
+// hem AdGuard hem v2fly'in UPSERT'le (KategoriYaz, "oncelik >= "
+// kosulu) ic ice gectigi sonuc -- hangi satirin hangi kaynaktan geldigi
+// bugunku veriden GUVENILIR sekilde geri cikarilamaz, sabit bir kaynaga
+// atamak digerinden gelen satirlari SESSIZCE yanlis etiketlerdi. Bunun
+// yerine: her kaynagin bir SONRAKI yenilemesi (nightly ya da elle) zaten
+// kendi tam kapsamini yeniden yazacagi icin, ilgili satirlar DOGAL
+// olarak kendi dogru kaynak-bazli degerine geciyor.
+//
+// eslemeKisitiniGenislet ile AYNI 12-adimli SQLite rebuild deseni
+// (SQLite'ta CHECK kisiti dogrudan ALTER EDILEMEZ). Idempotent: tablonun
+// guncel SQL tanimi zaten "katalog_adguard" iceriyorsa sessizce atlanir.
+func kaynakKisitiniGenislet(db *sql.DB) error {
+	var tanim string
+	err := db.QueryRow(
+		`SELECT sql FROM sqlite_master WHERE type='table' AND name='kategori_domain'`,
+	).Scan(&tanim)
+	if err != nil {
+		return fmt.Errorf("tablo tanimi okunamadi: %w", err)
+	}
+	if strings.Contains(tanim, "katalog_adguard") {
+		return nil // zaten genis kisitla
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("kaynak kisiti genisletme baslatilamadi: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // Commit basariliysa etkisiz
+
+	if _, err := tx.Exec(`
+		CREATE TABLE kategori_domain_yeni (
+			domain    TEXT PRIMARY KEY,
+			kategori  TEXT NOT NULL,
+			servis_id TEXT NOT NULL DEFAULT '',
+			kaynak    TEXT NOT NULL
+			          CHECK(kaynak IN ('gomulu','katalog','katalog_adguard',
+			                'katalog_v2fly','katalog_hagezi','katalog_metarules','elle')),
+			oncelik   INTEGER NOT NULL,
+			eklendi   DATETIME NOT NULL
+		)`); err != nil {
+		return fmt.Errorf("yeni tablo olusturulamadi: %w", err)
+	}
+
+	if _, err := tx.Exec(`
+		INSERT INTO kategori_domain_yeni (domain, kategori, servis_id, kaynak, oncelik, eklendi)
+		SELECT domain, kategori, servis_id, kaynak, oncelik, eklendi
+		FROM kategori_domain`); err != nil {
+		return fmt.Errorf("veri tasinamadi: %w", err)
+	}
+
+	if _, err := tx.Exec(`DROP TABLE kategori_domain`); err != nil {
+		return fmt.Errorf("eski tablo silinemedi: %w", err)
+	}
+	if _, err := tx.Exec(`ALTER TABLE kategori_domain_yeni RENAME TO kategori_domain`); err != nil {
+		return fmt.Errorf("yeni tablo yeniden adlandirilamadi: %w", err)
+	}
+	if _, err := tx.Exec(`
+		CREATE INDEX idx_kategori_domain_kategori ON kategori_domain(kategori)`); err != nil {
+		return fmt.Errorf("indeks (kategori) yeniden kurulamadi: %w", err)
+	}
+	if _, err := tx.Exec(`
+		CREATE INDEX idx_kategori_domain_servis ON kategori_domain(servis_id)`); err != nil {
+		return fmt.Errorf("indeks (servis) yeniden kurulamadi: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("kaynak kisiti genisletme tamamlanamadi: %w", err)
+	}
+	return nil
+}
+
+// zamanPlaniIdSutunuEkle, verilen tabloya (politika_kurallari/
+// preset_atamalari/kategori_preset_girdileri) nullable bir
+// zaman_plani_id sutunu ekler -- eslemeSutununuEkle ile AYNI idempotent
+// desen (PRAGMA table_info kontrolu + ALTER TABLE ADD COLUMN). CHECK
+// kisiti TASIMADIGI icin 12-adimli rebuild GEREKMEZ.
+func zamanPlaniIdSutunuEkle(db *sql.DB, tablo string) error {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", tablo))
+	if err != nil {
+		return fmt.Errorf("tablo bilgisi okunamadi (%s): %w", tablo, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid, notNull, pk int
+		var ad, tip string
+		var def sql.NullString
+		if err := rows.Scan(&cid, &ad, &tip, &notNull, &def, &pk); err != nil {
+			return fmt.Errorf("tablo bilgisi cozulemedi (%s): %w", tablo, err)
+		}
+		if ad == "zaman_plani_id" {
+			return nil // zaten var
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if _, err := db.Exec(fmt.Sprintf(
+		"ALTER TABLE %s ADD COLUMN zaman_plani_id INTEGER REFERENCES zaman_planlari(id)", tablo)); err != nil {
+		return fmt.Errorf("zaman_plani_id sutunu eklenemedi (%s): %w", tablo, err)
+	}
+	return nil
+}
+
 // OpenObserveBagla, log kayitlari icin OpenObserve baglantisini kurar.
 //
 // Neden Open'in imzasina eklenmedi: Open iki ayri paket tarafindan cagriliyor
@@ -512,20 +649,26 @@ func withPragmas(dsn string) string {
 // DB, alttaki SQLite baglantisini doner.
 //
 // YALNIZCA testler ve tools/dbcheck icin. Uretim kodu bunu kullanmamali.
-// DIKKAT: bu artik yalnizca DURUM tablolarina (device_names,
-// gizlenen_cihazlar, sni_events) erisir -- dns_queries burada YOK.
+// DIKKAT: bu yalnizca DURUM tablolarina (device_names, gizlenen_cihazlar,
+// sni_events, politika_kurallari, kategori_domain, kesif_onerileri...)
+// erisir -- dns_queries burada YOK, o OpenObserve'de.
 func (s *Store) DB() *sql.DB { return s.db }
 
 // likeKacis, LIKE kalibinda joker anlami tasiyan karakterleri kacislar.
 // sorgu.go:kosullar bunu QNameLike aramalarinda kullaniyor.
 //
-// Kacis karakteri TERS BOLU DEGIL '!'. Sebep: sqlMetin artik ters boluyu
-// ikiliyor (SQL literal kacisi savunmasi), dolayisiyla "\%" dizisi metin
-// icinde "\\%" haline gelir ve % YENIDEN JOKER olur -- kullanicinin
-// aradigi "50%" tum kayitlari getirirdi. '!' alan adlarinda gecmeyen ve
-// SQL metninde ozel anlami olmayan bir karakter; iki savunma cakismaz.
+// Kacis karakteri TERS BOLU olmak ZORUNDA: OpenObserve (DataFusion)
+// baskasini reddediyor -- "LIKE does not support escape_char other than
+// the backslash". Onceden '!' kullaniliyordu; sonucu, qname ile suzen
+// HER sorgunun (panelin "Alan adi" filtresi, kural onizlemesi) HTTP 400
+// almasiydi, yani arama fiilen HIC calismiyordu.
+//
+// sqlMetin'in ters boluyu ikilemesiyle CAKISMAZ, onu tamamlar: buradaki
+// tek ters bolu metin literalinde ikilenir, DataFusion ikisini tek ters
+// bolu diye cozer ve kacis dogru uygulanir. Kullanicinin aradigi "50%"
+// gercekten "50%" olarak aranir, her kaydi getirmez.
 func likeKacis(v string) string {
-	r := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+	r := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 	return r.Replace(v)
 }
 
@@ -617,6 +760,12 @@ func sayi(v any) float64 {
 //     diske yazildi, kaybolmadi -- "basarisiz" DEGIL "ertelendi".
 //   - baska bir hata: kayitlar GERCEKTEN kayboldu (kuyruk yok ya da kuyruk
 //     yazmasi da basarisiz oldu).
+//
+// Kuyrugun kendisi SINIRSIZ bekler (bkz. kuyruk.go openObserveTazeSinir,
+// 720 saate genisletildi) -- gelistirme ortaminda OpenObserve gunlerce
+// kapali kalsa bile kayitlar diskte guvende kalir, servis donunce
+// gonderilir (bkz. docs/denetim-2026-09-02.md K1, bu sinirin ONCEDEN 4
+// saat oldugu ve neden yetersiz kaldigi).
 func (s *Store) WriteBatch(events []Event) (int, error) {
 	b := s.bag()
 	if len(events) == 0 {
@@ -910,10 +1059,18 @@ func (s *Store) SetDeviceName(clientIP, name string) error {
 // ozetSorgusu, tek satirlik toplama sorgusu: toplam, engellenen, atlanan,
 // gorulen cihaz sayisi. sorgu.go:kosullar/whereEkle'yi kullaniyor -- Task 5'in
 // enjeksiyon guvenli kacis mekanizmasi burada da gecerli.
+//
+// "atlanan" (bkz. Stats.Bypass yorumu) category='sifreli_dns' ISABETLERINI
+// sayar -- rule_id='bypass' DEGIL: o degeri yazan hicbir kod yolu yoktu
+// (kart YAPISAL olarak her zaman 0 gosteriyordu, kanit tabanli denetimde
+// bulundu). category alanini SINIFLANDIRMA (dnsfilter/setup.go
+// d.Siniflandirmalar) dolduruyor -- kural olmasa BILE, yani bir cihaz
+// hicbir sey engellenmeden Cloudflare/Google/Quad9 gibi bir DoH
+// saglayicisina gitmeye calistiginda BILE goruluyor.
 func ozetSorgusu(clientIP string, only, gizli, exclude []string) string {
 	q := `SELECT count(*) AS toplam,
 	             sum(case when decision = 'block' then 1 else 0 end) AS engellenen,
-	             sum(case when rule_id = 'bypass' then 1 else 0 end) AS atlanan,
+	             sum(case when category = 'sifreli_dns' then 1 else 0 end) AS atlanan,
 	             count(distinct client_ip) AS cihaz
 	      FROM "dns_queries"`
 	return whereEkle(q, kosullar(clientIP, "", "", only, gizli, exclude))
@@ -950,14 +1107,28 @@ func (s *Store) Stats(f StatsFilter) (Stats, error) {
 	if f.ActiveWithin <= 0 {
 		f.ActiveWithin = defaultActiveWithin
 	}
-	// Pencereyi dakikaya yuvarliyoruz: cagiran "son 24 saat" derken
-	// now.Add(-24h) hesaplar, buraya gelene kadar birkac milisaniye gecer ve
-	// ham fark 24 saati birkac ms asar. Yuvarlamazsak esik degerler bir ust
-	// dilime kayar (24 saatlik pencere 6 saatlik kovaya duserdi).
-	window := now.Sub(f.Since).Round(time.Minute)
-	if window <= 0 {
+	// f.Since SIFIRSA (hic verilmemis) DEV bir pencereye (yil 1'den simdiye)
+	// degil dogrudan varsayilana dusmeli -- StatsFilter{} ile dogrudan
+	// cagrilirsa (orn. testler, ya da Since'i unutan bir cagiran) window
+	// ~2026 yil cikar ve bucketFor/buckets'taki "kova sayisi cok yuksek"
+	// korumasina carpardi. Bu ayrik kontrol olmadan da ONCEDEN bazi
+	// senaryolarda gizlice maskeleniyordu (bkz. TestStatsAktifCihazVeCihazFiltresi
+	// gibi testlerin daima aciklik Since gecmesi); acikca kontrol etmek
+	// varsayima BAGIMLI KALMAMAK icin.
+	var window time.Duration
+	if f.Since.IsZero() {
 		window = 24 * time.Hour
 		f.Since = now.Add(-window)
+	} else {
+		// Pencereyi dakikaya yuvarliyoruz: cagiran "son 24 saat" derken
+		// now.Add(-24h) hesaplar, buraya gelene kadar birkac milisaniye gecer ve
+		// ham fark 24 saati birkac ms asar. Yuvarlamazsak esik degerler bir ust
+		// dilime kayar (24 saatlik pencere 6 saatlik kovaya duserdi).
+		window = now.Sub(f.Since).Round(time.Minute)
+		if window <= 0 {
+			window = 24 * time.Hour
+			f.Since = now.Add(-window)
+		}
 	}
 	bucket := bucketFor(window)
 	st := Stats{Since: f.Since, Bucket: bucket.String()}
@@ -1110,7 +1281,12 @@ func (s *Store) EskiKayitlariSil(sakla time.Duration) (int64, error) {
 	}
 
 	sinir := time.Now().Add(-sakla)
-	id, err := b.o2.AraligiSil(b.stream, time.Unix(0, 0), sinir)
+	// Baslangic EPOCH+1 SAAT, epoch'un kendisi DEGIL. Iki kisit birden var:
+	// OpenObserve v0.92.2 tam 0 baslangici "invalid time range" ile
+	// reddediyor, VE AraligiSil sinirlari saat basina yuvarliyor (ucun
+	// dakika/saniyesi sifir olmayan siniri kabul etmemesi yuzunden).
+	enErkenSinir := time.Unix(3600, 0).UTC() // 1970-01-01T01:00:00Z
+	id, err := b.o2.AraligiSil(b.stream, enErkenSinir, sinir)
 	if err != nil {
 		return 0, fmt.Errorf("eski kayitlar silinemedi: %w", err)
 	}
