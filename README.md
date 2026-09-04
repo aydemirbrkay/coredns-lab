@@ -43,7 +43,9 @@ coredns.exe -conf Corefile
 Güvenlik duvarı uyarısı çıkarsa **"Özel ağlar"** kutusunu işaretle.
 
 Sunucu `0.0.0.0:53` dinler; sorgu kayıtları OpenObserve'e (`dns_queries`
-stream), cihaz adları ve gizleme listesi ise `querylog.db` dosyasına yazılır.
+stream), cihaz adları ve gizleme listesi ise `data/querylog.db` dosyasına
+yazılır. Çalışma-zamanı verisi (`data/`), kaynak kodu ve ikili dosyalarla
+karışmasın diye ayrı tutulur.
 
 ### Faz 0'ı bitirmeden test etmek
 
@@ -90,7 +92,7 @@ go run ./tools/dbcheck -db test.db
    kriteri; OpenObserve kapsayıcısının çalışıyor olması gerekir, bkz.
    [docs/openobserve.md](docs/openobserve.md))
 
-Sorgu kayıtları artık OpenObserve'de tutulduğu için `querylog.db`'yi DB
+Sorgu kayıtları artık OpenObserve'de tutulduğu için `data/querylog.db`'yi DB
 Browser for SQLite ile açmak onları göstermez (o dosya artık yalnızca cihaz
 adlarını ve gizleme listesini tutuyor). Kayıtlara bakmak için ya
 `go run ./tools/dbcheck` kullan ya da OpenObserve'in kendi web arayüzü
@@ -105,7 +107,7 @@ adlarını ve gizleme listesini tutuyor). Kayıtlara bakmak için ya
     bind Wi-Fi 127.0.0.1   # arayuz adi; joker degil, ICS ile cakismayi onler
 
     querylog {
-        dsn     querylog.db   # veritabanı dosyası
+        dsn     data/querylog.db   # veritabanı dosyası
         buffer  8192          # bloklamayan kuyruk kapasitesi
         batch   256           # kaç kayıtta bir toplu yazılsın
         flush   500ms         # batch dolmasa da bu sürede yazılsın
@@ -207,7 +209,7 @@ go test ./...
 | Araç | Ne işe yarar |
 |---|---|
 | `go run ./tools/dnsprobe -server 127.0.0.1:53 <alan-adi>` | Port belirterek sorgu atar; `-n`/`-c` ile yük testi ve gecikme özeti |
-| `go run ./tools/dbcheck -db querylog.db` | Veritabanını komut satırından okur (DB Browser alternatifi) |
+| `go run ./tools/dbcheck -db data/querylog.db` | Veritabanını komut satırından okur (DB Browser alternatifi) |
 | `go run ./tools/dbcheck -checkpoint` | WAL'ı ana dosyaya işler — harici görüntüleyicilerle bakmadan önce çalıştır (bkz. [docs/veritabanina-bakmak.md](docs/veritabanina-bakmak.md)) |
 
 Ölçülen (127.0.0.1:15353, 8 eşzamanlı, 300 sorgu):
@@ -248,7 +250,7 @@ yönetici olur. Sonrasında serbest kayıt kapanır, yeni kullanıcıları panel
 | `izleyici` | Yalnızca görüntüleme; hiçbir yazma işlemi yapamaz |
 
 Parolalar **Argon2id** ile saklanır (64 MB bellek, 3 geçiş, rastgele tuz).
-Kimlik bilgileri `auth.db` dosyasında, ölçüm veritabanından ayrı durur.
+Kimlik bilgileri `data/auth.db` dosyasında, ölçüm veritabanından ayrı durur.
 
 Parolanı değiştirmek için başlık çubuğundaki **Parola** düğmesini kullan; her
 rol kendi parolasını değiştirebilir. Mevcut parola sorulur ve değişiklikten
@@ -259,11 +261,62 @@ Yönetici başkasının parolasını değiştiremez; bu bilinçli bir sınır. B
 yetki, yöneticinin bir hesabı devralıp o kişinin adıyla işlem yapmasına izin
 verirdi ve denetim kaydı yanlış kişiyi gösterirdi.
 
-Parolanı tamamen unutursan `auth.db` dosyasını sil — panel yeniden kurulum
+Parolanı tamamen unutursan `data/auth.db` dosyasını sil — panel yeniden kurulum
 ekranıyla açılır. Ölçüm verisi etkilenmez, ama tüm hesaplar ve denetim kaydı
 gider.
 
 Ayrıntı: [docs/m3-m35.md](docs/m3-m35.md)
+
+## Ağ katmanında zorlama
+
+DNS filtresi yalnızca **kendisine sorulan** sorguları görebilir. Bir cihaz bu
+sunucuyu tamamen atlayıp başka bir DNS sunucusuna (şifreli ya da düz) giderse,
+o cihazın trafiği görünürlüğün dışında kalır — panel `sifreli_dns`
+kategorisiyle bu denemeleri **gösterir** ("Şifreli DNS denemesi" kartı), ama
+DNS kuralları tek başına bunu **engelleyemez**. Gerçek zorlama, ağ
+topolojisine göre üç seviyede mümkün:
+
+1. **Linux tabanlı bir router (tam zorlama).** Router'ın kendisi bir güvenlik
+   duvarı kuralıyla, LAN'dan çıkan TÜM 53/853 (DoT) ve bilinen DoH uç
+   noktalarına giden 443 trafiğini bu sunucuya yönlendirir/keser. Cihazlar
+   hangi DNS ayarını seçerse seçsin atlayamaz. En güvenilir ama en çok kurulum
+   gerektiren seçenek.
+2. **Tüketici router'ı (kısmi zorlama).** Çoğu ev router'ı yalnızca "LAN'a
+   dağıtılan DNS sunucusu" ayarını değiştirebilir, güvenlik duvarı kuralı
+   yazamaz — bilinçli bir cihaz (elle "Özel DNS" girilerek) yine de atlayabilir.
+   Router'ın **DHCP DNS** ayarını bu makinenin IP'sine çevirmek çoğu cihazı
+   (varsayılan ayarlarını değiştirmeyenleri) kapsar, hepsini değil.
+3. **Windows ICS (bu makine router gibi davranırsa).** Diğer cihazlar zaten bu
+   makineden IP alıyorsa (İnternet Bağlantısı Paylaşımı), dağıtılan DNS zaten
+   bu sunucu olur — ek bir yapılandırma gerekmez, ama ICS'in kendisi ayrı bir
+   kurulum konusu, bu depoda ele alınmıyor.
+
+**Uyarı — Cloudflare'ı (ya da başka bir CDN'i) toptan engelleme:**
+`cloudflare-dns.com` gibi DoH uç noktaları, Cloudflare'ın **paylaşılan CDN IP
+aralığında** barınır — aynı aralıkta alakasız binlerce site de var. IP
+aralığını engellemek DoH'u değil, o aralıktaki her şeyi kırar. `sifreli_dns`
+kategorisi bu yüzden **isim tabanlı** (yalnızca bilinen DoH/DoT uç nokta
+adları), IP aralığı değil — bkz. `storage/kategoriler.json`.
+
+## Windows servisi olarak çalıştırma (M9)
+
+Bugüne kadarki tek başlatma yöntemi elle (`coredns-lab.exe -conf Corefile`)
+çalıştırmaktı — bilgisayar yeniden başlarsa ya da işlem çökerse filtreleme
+sessizce durur, kendiliğinden geri gelmez.
+
+```powershell
+# YÖNETİCİ olarak açılmış bir PowerShell'de, önce NSSM kurulu olmalı
+# (winget install NSSM.NSSM ya da https://nssm.cc/download):
+.\tools\windows-servis-kur.ps1
+```
+
+Bu betik `coredns-lab.exe`'yi NSSM üzerinden bir Windows servisi olarak
+kaydeder: Windows açılışta otomatik başlar, çökerse birkaç saniye içinde
+yeniden başlatılır, `console on` çıktısı `data\servis-loglari\` altına
+döner (10 MB'ı aşınca eskisi `.old`'a taşınır). Elle çalışan bir süreç
+varsa betik onu **kendisi durdurmaz** — port/arayüz çakışmasını önlemek
+için önce durdurmanı isteyip son adımı sana bırakır. Kaldırmak için
+`.\tools\windows-servis-kur.ps1 -Kaldir`.
 
 ## Sıradaki: M4 — kural motoru
 
