@@ -299,3 +299,85 @@ func TestAtamaYapKategoriUyusmazsaReddedilir(t *testing.T) {
 		t.Error("kategori/preset uyusmazligi kabul edildi")
 	}
 }
+
+// AtamaYap, atamanin KENDI zaman_plani_id'sini materyalize edilen
+// 'kategori' satirina, HER girdinin KENDI zaman_plani_id'sini
+// materyalize edilen 'servis' satirlarina kopyalamali.
+func TestAtamaYapZamanPlaniIdMateryalizeEder(t *testing.T) {
+	s := newTestStore(t)
+	kategoriPlanID, err := s.ZamanPlaniOlustur(ZamanPlani{
+		Isim: "kategori-plani", Tur: TurTekil,
+		Araliklar: []ZamanAraligi{{Gunler: []string{"pzt"}, Baslangic: "08:00", Bitis: "18:00"}},
+	})
+	if err != nil {
+		t.Fatalf("ZamanPlaniOlustur (kategori): %v", err)
+	}
+	servisPlanID, err := s.ZamanPlaniOlustur(ZamanPlani{
+		Isim: "servis-plani", Tur: TurTekil,
+		Araliklar: []ZamanAraligi{{Gunler: []string{"pzt"}, Baslangic: "12:00", Bitis: "13:00"}},
+	})
+	if err != nil {
+		t.Fatalf("ZamanPlaniOlustur (servis): %v", err)
+	}
+
+	presetID, err := s.PresetOlustur(Preset{
+		Isim: "test-preset", TabanKategori: "sosyal_medya", VarsayilanAksiyon: "block",
+		Girdiler: []PresetGirdi{{ServisID: "instagram", Aksiyon: "allow", ZamanPlaniID: &servisPlanID}},
+	})
+	if err != nil {
+		t.Fatalf("PresetOlustur: %v", err)
+	}
+
+	if err := s.AtamaYap(PresetAtama{
+		KapsamTipi: "grup", Kapsam: "misafir", Kategori: "sosyal_medya",
+		PresetID: presetID, ZamanPlaniID: &kategoriPlanID,
+	}, "test"); err != nil {
+		t.Fatalf("AtamaYap: %v", err)
+	}
+
+	kurallar, err := s.Kurallar()
+	if err != nil {
+		t.Fatalf("Kurallar: %v", err)
+	}
+
+	var kategoriKural, servisKural *Kural
+	for i := range kurallar {
+		k := &kurallar[i]
+		if k.HedefTipi == "kategori" && k.Hedef == "sosyal_medya" {
+			kategoriKural = k
+		}
+		if k.HedefTipi == "servis" && k.Hedef == "instagram" {
+			servisKural = k
+		}
+	}
+	if kategoriKural == nil || kategoriKural.ZamanPlaniID == nil || *kategoriKural.ZamanPlaniID != kategoriPlanID {
+		t.Errorf("kategori kuralinin ZamanPlaniID'si yanlis: %+v", kategoriKural)
+	}
+	if servisKural == nil || servisKural.ZamanPlaniID == nil || *servisKural.ZamanPlaniID != servisPlanID {
+		t.Errorf("servis kuralinin ZamanPlaniID'si yanlis: %+v", servisKural)
+	}
+}
+
+// Atamanin zaman_plani_id'si nil ise materyalize edilen kategori satiri
+// da nil olmali (plansiz = her zaman aktif, varsayilan davranis).
+func TestAtamaYapZamanPlaniIdNilIsePlansizMateryalizeEder(t *testing.T) {
+	s := newTestStore(t)
+	presetID, err := s.PresetOlustur(Preset{
+		Isim: "test-preset", TabanKategori: "oyun", VarsayilanAksiyon: "watch",
+	})
+	if err != nil {
+		t.Fatalf("PresetOlustur: %v", err)
+	}
+	if err := s.AtamaYap(PresetAtama{
+		KapsamTipi: "grup", Kapsam: "misafir", Kategori: "oyun", PresetID: presetID,
+	}, "test"); err != nil {
+		t.Fatalf("AtamaYap: %v", err)
+	}
+
+	kurallar, _ := s.Kurallar()
+	for _, k := range kurallar {
+		if k.HedefTipi == "kategori" && k.Hedef == "oyun" && k.ZamanPlaniID != nil {
+			t.Errorf("plansiz atama ZamanPlaniID='%d' materyalize etti, nil olmaliydi", *k.ZamanPlaniID)
+		}
+	}
+}

@@ -167,8 +167,8 @@ func (s *Store) PresetOlustur(p Preset) (int64, error) {
 func girdileriYaz(tx *sql.Tx, presetID int64, girdiler []PresetGirdi) error {
 	for _, g := range girdiler {
 		if _, err := tx.Exec(`
-			INSERT INTO kategori_preset_girdileri (preset_id, servis_id, aksiyon)
-			VALUES (?,?,?)`, presetID, g.ServisID, g.Aksiyon); err != nil {
+			INSERT INTO kategori_preset_girdileri (preset_id, servis_id, aksiyon, zaman_plani_id)
+			VALUES (?,?,?,?)`, presetID, g.ServisID, g.Aksiyon, g.ZamanPlaniID); err != nil {
 			return fmt.Errorf("preset girdisi yazilamadi: %w", err)
 		}
 	}
@@ -180,7 +180,7 @@ func girdileriYaz(tx *sql.Tx, presetID int64, girdiler []PresetGirdi) error {
 // acmiyor, ayni tx uzerinden calisiyor).
 func presetAtamalariTx(tx *sql.Tx, presetID int64) ([]PresetAtama, error) {
 	satirlar, err := tx.Query(
-		"SELECT kapsam_tipi, kapsam, kategori FROM preset_atamalari WHERE preset_id = ?", presetID)
+		"SELECT kapsam_tipi, kapsam, kategori, zaman_plani_id FROM preset_atamalari WHERE preset_id = ?", presetID)
 	if err != nil {
 		return nil, fmt.Errorf("atamalar okunamadi: %w", err)
 	}
@@ -190,7 +190,7 @@ func presetAtamalariTx(tx *sql.Tx, presetID int64) ([]PresetAtama, error) {
 	for satirlar.Next() {
 		var a PresetAtama
 		a.PresetID = presetID
-		if err := satirlar.Scan(&a.KapsamTipi, &a.Kapsam, &a.Kategori); err != nil {
+		if err := satirlar.Scan(&a.KapsamTipi, &a.Kapsam, &a.Kategori, &a.ZamanPlaniID); err != nil {
 			return nil, fmt.Errorf("atama cozulemedi: %w", err)
 		}
 		out = append(out, a)
@@ -225,14 +225,14 @@ func presetTx(tx *sql.Tx, id int64) (*Preset, error) {
 	}
 
 	satirlar, err := tx.Query(
-		"SELECT servis_id, aksiyon FROM kategori_preset_girdileri WHERE preset_id = ?", id)
+		"SELECT servis_id, aksiyon, zaman_plani_id FROM kategori_preset_girdileri WHERE preset_id = ?", id)
 	if err != nil {
 		return nil, fmt.Errorf("preset girdileri okunamadi: %w", err)
 	}
 	defer satirlar.Close()
 	for satirlar.Next() {
 		var g PresetGirdi
-		if err := satirlar.Scan(&g.ServisID, &g.Aksiyon); err != nil {
+		if err := satirlar.Scan(&g.ServisID, &g.Aksiyon, &g.ZamanPlaniID); err != nil {
 			return nil, fmt.Errorf("preset girdisi cozulemedi: %w", err)
 		}
 		p.Girdiler = append(p.Girdiler, g)
@@ -327,7 +327,7 @@ func (s *Store) PresetGuncelle(id int64, p Preset, olusturan string) error {
 	guncelPreset := p
 	guncelPreset.ID = id
 	for _, a := range atamalar {
-		if err := s.materyalizeEt(tx, a.KapsamTipi, a.Kapsam, guncelPreset, olusturan); err != nil {
+		if err := s.materyalizeEt(tx, a.KapsamTipi, a.Kapsam, guncelPreset, a.ZamanPlaniID, olusturan); err != nil {
 			return err
 		}
 	}
@@ -465,15 +465,15 @@ func (s *Store) AtamaYap(a PresetAtama, olusturan string) error {
 	}
 
 	if _, err := tx.Exec(`
-		INSERT INTO preset_atamalari (kapsam_tipi, kapsam, kategori, preset_id, atandi)
-		VALUES (?,?,?,?,?)
+		INSERT INTO preset_atamalari (kapsam_tipi, kapsam, kategori, preset_id, atandi, zaman_plani_id)
+		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(kapsam_tipi, kapsam, kategori) DO UPDATE SET
-			preset_id = excluded.preset_id, atandi = excluded.atandi`,
-		a.KapsamTipi, a.Kapsam, a.Kategori, a.PresetID, time.Now()); err != nil {
+			preset_id = excluded.preset_id, atandi = excluded.atandi, zaman_plani_id = excluded.zaman_plani_id`,
+		a.KapsamTipi, a.Kapsam, a.Kategori, a.PresetID, time.Now(), a.ZamanPlaniID); err != nil {
 		return fmt.Errorf("atama yazilamadi: %w", err)
 	}
 
-	if err := s.materyalizeEt(tx, a.KapsamTipi, a.Kapsam, *p, olusturan); err != nil {
+	if err := s.materyalizeEt(tx, a.KapsamTipi, a.Kapsam, *p, a.ZamanPlaniID, olusturan); err != nil {
 		return err
 	}
 
@@ -518,10 +518,17 @@ func (s *Store) AtamaKaldir(kapsamTipi, kapsam, kategori string) error {
 // politika_kurallari uzerinde YENIDEN YAZAR: once temizler (bkz.
 // temizleMateryalizasyon), sonra guncel preset'ten yazar.
 //
+// zamanPlaniID: ATAMANIN kendi zaman plani (kategori satirina kopyalanir,
+// preset TANIMININ degil -- ayni preset farkli kapsamlara farkli
+// zamanlamayla atanabilmeli, bkz.
+// docs/superpowers/specs/2026-09-04-zaman-planlari-design.md,
+// "Materyalizasyon"). Her girdinin KENDI ZamanPlaniID'si (preset TANIMININ
+// parcasi) servis satirina kopyalanir.
+//
 // Neden servis satiri yalniz GIRDISI OLAN platformlar icin: dnsfilter
 // servis > kategori oncelikli calisiyor, yani kategori satiri zaten
 // "listelenmeyen tum platformlar" icin varsayilan_aksiyon'u kapsiyor.
-func (s *Store) materyalizeEt(tx *sql.Tx, kapsamTipi, kapsam string, p Preset, olusturan string) error {
+func (s *Store) materyalizeEt(tx *sql.Tx, kapsamTipi, kapsam string, p Preset, zamanPlaniID *int64, olusturan string) error {
 	if err := s.temizleMateryalizasyonTx(tx, kapsamTipi, kapsam, p.TabanKategori); err != nil {
 		return err
 	}
@@ -529,17 +536,17 @@ func (s *Store) materyalizeEt(tx *sql.Tx, kapsamTipi, kapsam string, p Preset, o
 	now := time.Now()
 	if _, err := tx.Exec(`
 		INSERT INTO politika_kurallari
-			(hedef_tipi, hedef, aksiyon, kapsam_tipi, kapsam, olusturuldu, olusturan)
-		VALUES ('kategori', ?, ?, ?, ?, ?, ?)`,
-		p.TabanKategori, p.VarsayilanAksiyon, kapsamTipi, kapsam, now, olusturan); err != nil {
+			(hedef_tipi, hedef, aksiyon, kapsam_tipi, kapsam, olusturuldu, olusturan, zaman_plani_id)
+		VALUES ('kategori', ?, ?, ?, ?, ?, ?, ?)`,
+		p.TabanKategori, p.VarsayilanAksiyon, kapsamTipi, kapsam, now, olusturan, zamanPlaniID); err != nil {
 		return fmt.Errorf("kategori kurali yazilamadi: %w", err)
 	}
 	for _, g := range p.Girdiler {
 		if _, err := tx.Exec(`
 			INSERT INTO politika_kurallari
-				(hedef_tipi, hedef, aksiyon, kapsam_tipi, kapsam, olusturuldu, olusturan)
-			VALUES ('servis', ?, ?, ?, ?, ?, ?)`,
-			g.ServisID, g.Aksiyon, kapsamTipi, kapsam, now, olusturan); err != nil {
+				(hedef_tipi, hedef, aksiyon, kapsam_tipi, kapsam, olusturuldu, olusturan, zaman_plani_id)
+			VALUES ('servis', ?, ?, ?, ?, ?, ?, ?)`,
+			g.ServisID, g.Aksiyon, kapsamTipi, kapsam, now, olusturan, g.ZamanPlaniID); err != nil {
 			return fmt.Errorf("servis kurali yazilamadi: %w", err)
 		}
 	}
