@@ -151,24 +151,77 @@ const KATEGORI_ADLARI = {
   egitim: 'Eğitim',
   haber: 'Haber',
   finans: 'Finans',
+  seyahat: 'Seyahat / Konaklama',
+  uretkenlik: 'Üretkenlik / Bulut',
+  sifreli_dns: 'Şifreli DNS',
+  ai_araclari: 'Yapay zeka araçları',
+  kumar_bahis: 'Kumar / Bahis',
+  cihaz_telemetri: 'Cihaz telemetrisi',
+  kamu_hizmetleri: 'Kamu hizmetleri',
 };
 
 const katAd = (k) => KATEGORI_ADLARI[k] || k;
 
+// KAYNAK_ETIKETLERI: kategori_domain.kaynak sutunundaki ham degeri
+// (katalog_adguard, katalog_v2fly...) kullaniciya gosterilecek kisa
+// etikete cevirir -- ham "katalog_adguard" string'i asla panelde
+// gorunmez. 'katalog' (onekli olmayan, eski/gecis donemi deger) da
+// dahil -- bkz. storage/kategori.go "goc stratejisi" yorumu.
+const KAYNAK_ETIKETLERI = {
+  gomulu: 'Sistem',
+  elle: 'Elle',
+  katalog: 'Katalog',
+  katalog_adguard: 'AdGuard',
+  katalog_v2fly: 'v2fly',
+  katalog_hagezi: 'HaGeZi',
+  katalog_metarules: 'MetaRules',
+};
+const kaynakEtiket = (k) => KAYNAK_ETIKETLERI[k] || k;
+
+// DNS_KURALLARI_KATEGORI, "Kategori ve servisler" tablosuna eklenen
+// SANAL (gercek bir kategori DEGIL) satirin anahtari -- "DNS sorgu
+// kurallari" ekranindan eklenen, kategoriye BAGLI OLMAYAN tekil domain
+// kurallarini (hedef_tipi=domain) buradan da gorunur/erisilir kilmak
+// icin (bkz. yukleKategoriler, dnsKurallariGoruntuleAc).
+const DNS_KURALLARI_KATEGORI = '__dns_kurallari__';
+
 let servisDizini = new Map();   // servis id -> {ad, kategori}
 let katKuralDizini = new Map(); // "kategori:sosyal_medya" -> aksiyon
+let kategoriKanonikListesi = []; // [{id, ad}] -- yukleKategoriler dolduruyor
 
-// Satirdaki kategori hucresi: PLATFORM varsa onu, yoksa kategoriyi yazar.
-// Platform daha bilgilendirici ("Instagram" vs "sosyal_medya") ve kategori
-// kirilimina inmenin dogal baslangici.
+// kategoriNormallestir, iki kategori adinin/ID'sinin AYNI seyi ifade
+// edip etmedigini karsilastirmak icin kullanilan normal form: kucuk
+// harf + bosluk/tire/alt cizgi farklari yok sayilir ("E-ticaret",
+// "e ticaret", "e_ticaret" hepsi ayni normal forma indirgenir).
+function kategoriNormallestir(s) {
+  return (s || '').toLowerCase().trim().replace(/[\s_-]+/g, '');
+}
+
+// kategoriIdCoz, girilen (okunabilir ya da ham) bir metni VAR OLAN bir
+// kategori ID'sine cozer -- eslesme varsa kanonik ID'yi doner, yoksa
+// yazilan metni (trim'lenmis) OLDUGU GIBI doner: bu, kullanicinin
+// GENUINE olarak yeni bir kategori yazdigi anlamina gelir.
+function kategoriIdCoz(girilenMetin) {
+  const girilen = (girilenMetin || '').trim();
+  if (!girilen) return '';
+  const normal = kategoriNormallestir(girilen);
+  const eslesen = kategoriKanonikListesi.find((k) =>
+    kategoriNormallestir(k.id) === normal || kategoriNormallestir(k.ad) === normal);
+  return eslesen ? eslesen.id : girilen;
+}
+
+// Satirdaki kategori hucresi. Sutunun basligi "Kategori" oldugu icin
+// hucrede HER ZAMAN kategori adi yazar ("Sosyal medya"). Eskiden platform
+// adi ("Facebook") yaziliyordu -- daha ozgul bir bilgi ama basligin
+// soyledigi sey DEGIL; platform artik ipucunda gosteriliyor.
 function kategoriHucresi(r) {
   if (!r.category) return '';
   const kayit = servisDizini.get(r.service);
   const servis = r.service ? (kayit ? kayit.ad : r.service) : '';
-  const metin = servis || katAd(r.category);
+  const metin = katAd(r.category);
   const ipucu = servis
-    ? `${servis} — ${katAd(r.category)} kategorisinde`
-    : `${katAd(r.category)} kategorisi`;
+    ? `${metin} kategorisi — ${servis} platformu`
+    : `${metin} kategorisi`;
   return `<span class="katrozet" data-ne="${esc(ipucu)}">${esc(metin)}</span>`;
 }
 
@@ -217,8 +270,52 @@ async function katPolitikaUygula(tip, hedef, aksiyon) {
   await yukleKategoriler();
 }
 
+// KATEGORI_YENI_DEGER, "kategoriHucresiSelect"teki acilir listede
+// "+ Yeni kategori..." secenegini temsil eden ozel deger -- gercek bir
+// kategori adiyla CAKISMAYACAK sekilde secildi.
+const KATEGORI_YENI_DEGER = '__yeni_kategori__';
+
+// kategoriHucresiSelect, kategori hucresini DUZENLENEBILIR bir acilir
+// liste (select) olarak uretir. YALNIZCA iki yerde kullanilir --
+// kullanicinin KENDI olusturdugu (tamamen "elle" kaynakli, built-in
+// platformu olmayan) kategorilerin Goruntule listesinde ve "DNS
+// Kurallari" sanal kategorisinde (bkz. kategoriGoruntuleAc,
+// dnsKurallariGoruntuleAc). Genel Siniflandirma tablosu (katGirdiSatiri,
+// built-in/katalog kaynakli satirlari da icerir) BILEREK duzenlenebilir
+// YAPILMADI -- kullanicinin net istegi bu ikisiyle sinirli.
+//
+// NEDEN SELECT, INPUT/DATALIST DEGIL: kullanicinin acikca istedigi sey
+// -- "var olan kategoriler ile eslesmemesi" sorunu, serbest metin +
+// datalist ile (tarayicilar buyuk/kucuk harf ve bosluk/tire/alt-cizgi
+// farkini guvenilir sekilde yok saymadigi icin) tekrar tekrar cikiyordu.
+// Select SADECE kanonik bir ID secilebilmesini GARANTI eder -- yeni bir
+// kategori icin ayri, acik bir "+ Yeni kategori..." secenegi var.
+//
+// Degistirmek /api/kategoriler'e YENI bir "elle" yazim demek, ve "elle"
+// zaten en yuksek oncelikli kaynak (bkz. storage/kategori.go paket
+// yorumu) -- yani bu, var olan "duzeltme" mekanizmasinin ta kendisi.
+function kategoriHucresiSelect(domain, mevcutKategori) {
+  const varMi = kategoriKanonikListesi.some((k) => k.id === mevcutKategori);
+  const secenekler = kategoriKanonikListesi.map((k) =>
+    `<option value="${esc(k.id)}"${k.id === mevcutKategori ? ' selected' : ''}>${esc(k.ad)}</option>`
+  ).join('');
+  // Mevcut deger kanonik listede yoksa (orn. kullanicinin daha once elle
+  // yazdigi baska bir ozel kategori) onu da AYRICA bir secenek olarak
+  // ekliyoruz -- aksi halde select sessizce baska bir kategoriye
+  // "gecmis" gibi gorunurdu.
+  const ozelSecenek = mevcutKategori && !varMi
+    ? `<option value="${esc(mevcutKategori)}" selected>${esc(mevcutKategori)}</option>` : '';
+  const bosSecenek = mevcutKategori ? '' : '<option value="" selected disabled>sınıflandırılmamış</option>';
+  return `<select class="kategori-duzenle-secim" data-domain="${esc(domain)}"
+            aria-label="${esc(domain)} için kategori">
+      ${bosSecenek}${ozelSecenek}${secenekler}
+      <option value="${KATEGORI_YENI_DEGER}">+ Yeni kategori…</option>
+    </select>`;
+}
+
 // katGirdiSatiri, tek bir siniflandirma satirinin HTML'ini uretir --
 // hem ilk sayfada hem sonsuz kaydirmayla eklenen sayfalarda kullanilir.
+// (Kategori hucresi BILEREK salt-okunur -- bkz. kategoriHucresiSelect yorumu.)
 function katGirdiSatiri(g) {
   const kayit = servisDizini.get(g.servis_id);
   const platform = kayit ? kayit.ad : (g.servis_id || '–');
@@ -227,7 +324,7 @@ function katGirdiSatiri(g) {
     <td class="qname">${esc(g.domain)}</td>
     <td>${esc(katAd(g.kategori))}</td>
     <td>${esc(platform)}</td>
-    <td><span class="etiket ${sinif}">${esc(g.kaynak)}</span></td>
+    <td><span class="etiket ${sinif}">${esc(kaynakEtiket(g.kaynak))}</span></td>
     <td><button class="ghost kat-sil" data-domain="${esc(g.domain)}">Kaldır</button></td>
   </tr>`;
 }
@@ -252,7 +349,24 @@ async function yukleKategoriler() {
     `${sayi(veri.toplam)} alan adı sınıflandırılmış` +
     (veri.katalog_hazir ? ' · katalog yüklü' : ' · yalnızca gömülü liste');
 
-  $('kat-dagilim').innerHTML = kategoriler.length
+  // "DNS Kurallari" sanal satiri: gercek bir kategori degil, "DNS sorgu
+  // kurallari" ekranindan eklenmis (hedef_tipi=domain) kurallarin sayisini
+  // gosterir -- bu kurallar bugune kadar bu tabloda HIC gorunmuyordu,
+  // kategoriyle iliskileri (varsa) yalniz kategori-secim ekraninda
+  // dolayli anlasilabiliyordu. kuralDizini yukaridaki kuralDizininiTazele
+  // cagrisiyla zaten dolu.
+  const dnsKuralSayisi = kuralDizini.size;
+  const dnsKuralSatiri = `<tr>
+        <td>DNS Kuralları</td>
+        <td class="num">${sayi(dnsKuralSayisi)}</td>
+        <td></td>
+        <td>
+          <button type="button" class="ghost kat-goruntule" data-kategori="${DNS_KURALLARI_KATEGORI}">Görüntüle</button>
+          <button type="button" class="ghost kat-yeni" data-kategori="${DNS_KURALLARI_KATEGORI}">New</button>
+        </td>
+      </tr>`;
+
+  $('kat-dagilim').innerHTML = dnsKuralSatiri + (kategoriler.length
     ? kategoriler.map((k) => `<tr>
         <td>${esc(katAd(k))}</td>
         <td class="num">${sayi(sayimlar[k])}</td>
@@ -260,9 +374,10 @@ async function yukleKategoriler() {
         <td>
           <button type="button" class="ghost kat-goruntule" data-kategori="${esc(k)}">Görüntüle</button>
           <button type="button" class="ghost kat-yeni" data-kategori="${esc(k)}">New</button>
+          <button type="button" class="ghost kat-sil-kategori" data-kategori="${esc(k)}">Sil</button>
         </td>
       </tr>`).join('')
-    : '<tr class="bos"><td colspan="4">Sınıflandırma yok.</td></tr>';
+    : '<tr class="bos"><td colspan="4">Sınıflandırma yok.</td></tr>');
 
   const secenekler = kategoriler
     .map((k) => `<option value="${esc(k)}">${esc(katAd(k))}</option>`).join('');
@@ -270,6 +385,13 @@ async function yukleKategoriler() {
     $('kat-secim').innerHTML = secenekler;
     if (secili && kategoriler.indexOf(secili) >= 0) $('kat-secim').value = secili;
   }
+
+  // VAR OLAN kategorilerin kanonik listesi -- kategori otomatik-tamamlama
+  // (kategoriOnerileriGoster) VE ID cozumleme (kategoriIdCoz) bunu okur.
+  // {id, ad} ikilisi: id kanonik anahtar (orn. "sosyal_medya"), ad
+  // okunabilir gorunum ("Sosyal medya"). "Kategori dagilimi" tablosunda
+  // GORUNEN kategorilerle BIREBIR ayni kume -- yeni sanal bir liste degil.
+  kategoriKanonikListesi = kategoriler.map((k) => ({ id: k, ad: katAd(k) }));
   const aktif = $('kat-secim').value;
   const servisler = (veri.servisler || []).filter((s) => !aktif || s.kategori === aktif);
   $('kat-servisler').innerHTML = servisler.length
@@ -320,15 +442,44 @@ async function kategorilerDahaFazlaGirdiYukle() {
   }
 }
 
-// Kategori goruntule diyalogu: SALT OKUNUR, yalniz o kategorinin
-// platformlarini listeler -- ekleme burada yapilmiyor (bkz. kategoriYeniAc).
-function kategoriGoruntuleAc(kategori) {
+// Kategori goruntule diyalogu. Iki farkli davranisi var:
+//
+//  - BUILT-IN kategori (en az bir servisDizini platformu varsa, yani
+//    gomulu/katalog kaynakli en az bir servis bu kategoriye kayitli):
+//    SALT OKUNUR platform listesi -- eskisi gibi.
+//  - KULLANICININ KENDI OLUSTURDUGU kategori (hic built-in platformu
+//    yoksa -- servisDizini'nde hic karsiligi yok): bu durumda "platform"
+//    diye bir sey GOSTERILECEK bir sey degil (servisDizini bos donerdi,
+//    kullaniciya yanlislikla "bu kategoride hicbir sey yok" derdi, oysa
+//    kategori_domain'de gercek girdiler olabilir) -- DUZENLENEBILIR
+//    domain listesi gosteriyoruz, boylece silmeden once (ya da yalnizca
+//    yanlis siniflandirmayi duzeltmek icin) domain'leri baska bir
+//    kategoriye TASIYABILIR (bkz. kategoriHucresiSelect, KategoriElleSil).
+async function kategoriGoruntuleAc(kategori) {
   $('kategori-goruntule-baslik').textContent = katAd(kategori);
   const platformlar = [...servisDizini.values()].filter((s) => s.kategori === kategori);
-  $('kategori-goruntule-platformlar').innerHTML = platformlar.length
-    ? platformlar.map((s) => `<tr><td>${esc(s.ad)}</td><td>${esc(katAd(s.kategori))}</td></tr>`).join('')
-    : '<tr class="bos"><td colspan="2">Bu kategoride platform yok.</td></tr>';
+
+  if (platformlar.length) {
+    $('kategori-goruntule-platformlar').innerHTML =
+      platformlar.map((s) => `<tr><td>${esc(s.ad)}</td><td>${esc(katAd(s.kategori))}</td></tr>`).join('');
+    $('kategori-goruntule-kutu').showModal();
+    return;
+  }
+
+  $('kategori-goruntule-platformlar').innerHTML = '<tr class="bos"><td colspan="2">Yükleniyor…</td></tr>';
   $('kategori-goruntule-kutu').showModal();
+  let veri;
+  try {
+    veri = await getir(`/api/kategoriler?kategori=${encodeURIComponent(kategori)}&limit=500`);
+  } catch (err) {
+    $('kategori-goruntule-platformlar').innerHTML =
+      `<tr class="bos"><td colspan="2">${esc(err.message)}</td></tr>`;
+    return;
+  }
+  const girdiler = veri.girdiler || [];
+  $('kategori-goruntule-platformlar').innerHTML = girdiler.length
+    ? girdiler.map((g) => `<tr><td class="qname">${esc(g.domain)}</td><td>${kategoriHucresiSelect(g.domain, g.kategori)}</td></tr>`).join('')
+    : '<tr class="bos"><td colspan="2">Bu kategoride alan adı yok.</td></tr>';
 }
 
 // Kategori yeni-ekle diyalogu: var olan bir kategoriye ("New", satirdaki
@@ -347,6 +498,51 @@ function kategoriYeniAc(kategori) {
   $('kategori-yeni-kategori').value = kategori || '';
   $('kategori-yeni-kategori').readOnly = Boolean(kategori);
   $('kategori-yeni-kutu').showModal();
+}
+
+// "DNS Kurallari" sanal kategorisi icin goruntule diyalogu: kategoriye
+// bagli OLMAYAN (hedef_tipi=domain) tum kurallari listeler, her biri icin
+// bilinen bir servis/kategoriyle mi eslesiyor yoksa henuz siniflandirilmamis
+// mi oldugunu (varsa dusuk guvenli bir oneriyle) gosterir -- ayni oneri
+// mekanizmasi (storage.KategoriOner) kural formundaki canli oneriyi de
+// besliyor (bkz. kKategoriOneriGuncelle).
+async function dnsKurallariGoruntuleAc() {
+  $('kategori-goruntule-baslik').textContent = 'DNS Kuralları';
+  const domainler = [...kuralDizini.keys()];
+  if (!domainler.length) {
+    $('kategori-goruntule-platformlar').innerHTML =
+      '<tr class="bos"><td colspan="2">Henüz DNS sorgu kuralı yok.</td></tr>';
+    $('kategori-goruntule-kutu').showModal();
+    return;
+  }
+
+  $('kategori-goruntule-platformlar').innerHTML = '<tr class="bos"><td colspan="2">Yükleniyor…</td></tr>';
+  $('kategori-goruntule-kutu').showModal();
+
+  const oneriler = await Promise.all(domainler.map((d) =>
+    getir(`/api/kategori-oneri?domain=${encodeURIComponent(d)}`).catch(() => ({ ok: false }))
+  ));
+
+  // Kategori hucresi burada BILEREK duzenlenebilir (kategoriHucresiSelect) --
+  // kullanicinin acikca istedigi iki yerden biri: oneri yanlissa (ya da
+  // "sinifiandirilmamis" ise) kullanici burada dogrudan duzeltip
+  // kaydedebilir, ayri bir ekrana gitmesi gerekmez.
+  $('kategori-goruntule-platformlar').innerHTML = domainler.map((d, i) => {
+    const o = oneriler[i] || {};
+    const ipucu = o.ok && o.guven === 'marka'
+      ? '<span class="etiket allow">bilinen servis</span>'
+      : o.ok && o.guven === 'anahtar_kelime'
+        ? '<span class="etiket pasif">öneri, düşük güven</span>'
+        : '<span class="etiket pasif">sınıflandırılmamış</span>';
+    return `<tr><td class="qname">${esc(d)}</td>
+      <td>${kategoriHucresiSelect(d, o.ok ? o.kategori : '')} ${ipucu}</td></tr>`;
+  }).join('');
+}
+
+// "DNS Kurallari" satirindaki "New": ayri bir diyalog acmaz -- kural
+// eklemenin zaten kendi ekrani var (DNS sorgu kurallari), oraya yonlendirir.
+function dnsKurallariYeniGit() {
+  document.querySelector('.tab[data-tab="dns-kurallari"]').click();
 }
 
 // Alan adindan basit bir platform kimligi (servis_id) turetir: TLD'nin
@@ -377,8 +573,8 @@ async function yukleKurallar() {
 
   $('kural-listesi').innerHTML = kurallar.length
     ? kurallar.map((k) => `<tr draggable="true" class="kural-satir" data-id="${esc(k.id)}">
-        <td class="surukle-tutamac" title="Sürükleyerek sırala">⠿</td>
-        <td class="qname">${esc(k.hedef)}</td>
+        <td class="surukle-tutamac" title="Sürükleyerek önceliği değiştir — üstteki kural önce uygulanır">⠿</td>
+        <td class="qname">${kuralHedefHucresi(k)}</td>
         <td>${esc(eslemeMetni[k.esleme] || k.esleme)}</td>
         <td><span class="etiket ${sinif[k.aksiyon] || 'pasif'}">${esc(etiket[k.aksiyon] || k.aksiyon)}</span></td>
         <td>${esc(k.olusturan || '–')}</td>
@@ -387,26 +583,159 @@ async function yukleKurallar() {
       </tr>`).join('')
     : '<tr class="bos"><td colspan="7">Kural yok — hiçbir şey engellenmiyor.</td></tr>';
 
-  // DNS adi kutusunun onerileri: kullanici yazarken zaten kural olan
-  // hedefler altta gorunsun ("fac" -> "facebook.com" gibi) -- aradigi
-  // ZATEN varsa boylece gorup tekrar ayni seyi eklemeye kalkismaz.
-  $('k-hedef-oneriler').innerHTML = kurallar
-    .map((k) => `<option value="${esc(k.hedef)}"></option>`).join('');
+  // Tablo SIFIRDAN cizildigi icin duzenlenen satirin isareti de gitti;
+  // duzenleme suruyorsa geri koy.
+  if (kuralDuzenlenenId !== null) {
+    document.querySelectorAll('#kural-listesi tr.kural-satir').forEach((tr) => {
+      tr.classList.toggle('duzenlenen', tr.dataset.id === String(kuralDuzenlenenId));
+    });
+  }
+
+  // Oneri kaynagi: yalnizca ALAN ADI kurallari. Kategori/servis
+  // kimlikleri ("sosyal_medya") bu kutuya yazilacak seyler degil.
+  kHedefOnerileri = kurallar
+    .filter((k) => (k.hedef_tipi || 'domain') === 'domain')
+    .map((k) => k.hedef);
 }
 
-// Surukle-birak sonrasi yeni gorsel sirayi politika_kurallari.oncelik'e
-// yazar. Tam listeyi yeniden POST etmek yerine yalnizca ONCELIGI
-// DEGISEN satirlari gonderiyoruz -- surukleme genelde tabloyu ikiye
-// bolup az sayida satirin sirasini degistirir.
-async function kuralSirasiniKaydet() {
-  const satirlar = [...document.querySelectorAll('#kural-listesi tr.kural-satir')];
-  const guncellenecek = [];
-  satirlar.forEach((tr, i) => {
-    const k = kuralListesiOnbellek.find((x) => String(x.id) === tr.dataset.id);
-    if (k && k.oncelik !== i) guncellenecek.push({ ...k, oncelik: i });
-  });
-  if (!guncellenecek.length) return;
+// Kural satirindaki hedef hucresi. Yalnizca ALAN ADI kurallari tiklanip
+// duzenlenebiliyor: bu form bir alan adi formu (esleme secenekleri de
+// oyle). Kategori/servis kurallari "Kategori ve servisler" sekmesindeki
+// kendi acilir menusunden yonetiliyor -- buradan duzenlenebilseydi
+// hedef_tipi sessizce "domain"e donusurdu.
+function kuralHedefHucresi(k) {
+  if ((k.hedef_tipi || 'domain') !== 'domain') return esc(k.hedef);
+  return `<button type="button" class="linkgibi kural-duzenle"
+      data-id="${esc(k.id)}" title="Düzenlemek için tıkla">${esc(k.hedef)}</button>`;
+}
 
+// ------------------------------------------------------- DNS adi onerileri
+
+// Oneriler ancak bu kadar karakter yazildiktan SONRA aciliyor. Eskiden
+// burada bir <datalist> vardi: kutuya tiklamak ya da ok tusuna basmak
+// kullanicinin daha once yazdigi TUM hedefleri birden dokuyordu. Istenen
+// davranis, yazilan metne uyanlarin belirmesi.
+const KHEDEF_ONERI_ESIGI = 2;
+const KHEDEF_ONERI_AZAMI = 8; // liste kutuyu asip sayfayi kaplamasin
+
+let kHedefOnerileri = [];  // yukleKurallar dolduruyor
+let kHedefSeciliSira = -1; // klavyeyle gezilen satir (-1 = secim yok)
+
+function kHedefOnerileriKapat() {
+  const kutu = $('k-hedef-oneriler');
+  kutu.hidden = true;
+  kutu.innerHTML = '';
+  kHedefSeciliSira = -1;
+  $('k-hedef').setAttribute('aria-expanded', 'false');
+}
+
+// Esleme "icinde geciyor mu", bastan degil: "gram" yazan biri
+// "instagram.com"u da gormeli. Yazilanla BIREBIR ayni olan hedef
+// listelenmiyor -- kullaniciya kendi yazdigini oneriyor olurduk.
+function kHedefOnerileriGoster() {
+  const yazilan = $('k-hedef').value.trim().toLowerCase();
+  if (yazilan.length < KHEDEF_ONERI_ESIGI) { kHedefOnerileriKapat(); return; }
+
+  const uyanlar = kHedefOnerileri
+    .filter((h) => h.includes(yazilan) && h !== yazilan)
+    .slice(0, KHEDEF_ONERI_AZAMI);
+  if (!uyanlar.length) { kHedefOnerileriKapat(); return; }
+
+  const kutu = $('k-hedef-oneriler');
+  kutu.innerHTML = uyanlar.map((h, i) =>
+    `<li role="option" id="k-hedef-oneri-${i}" class="oneri-satir"
+         data-hedef="${esc(h)}" aria-selected="false">${esc(h)}</li>`).join('');
+  kutu.hidden = false;
+  kHedefSeciliSira = -1;
+  $('k-hedef').setAttribute('aria-expanded', 'true');
+}
+
+// Klavye gezinmesi. Liste DONGUSEL degil: son satirin altinda kalinca
+// listeden CIKIP kullanicinin yazdigi metne donuluyor (-1), boylece
+// yanlislikla bir oneriye kilitlenip kendi yazdigini kaybetmiyor.
+function kHedefSecimiTasi(adim) {
+  const satirlar = [...$('k-hedef-oneriler').querySelectorAll('.oneri-satir')];
+  if (!satirlar.length) return;
+  satirlar.forEach((el) => { el.classList.remove('secili'); el.setAttribute('aria-selected', 'false'); });
+
+  kHedefSeciliSira += adim;
+  if (kHedefSeciliSira < -1) kHedefSeciliSira = satirlar.length - 1;
+  if (kHedefSeciliSira >= satirlar.length) kHedefSeciliSira = -1;
+
+  const secili = satirlar[kHedefSeciliSira];
+  if (!secili) {
+    $('k-hedef').removeAttribute('aria-activedescendant');
+    return;
+  }
+  secili.classList.add('secili');
+  secili.setAttribute('aria-selected', 'true');
+  secili.scrollIntoView({ block: 'nearest' });
+  $('k-hedef').setAttribute('aria-activedescendant', secili.id);
+}
+
+function kHedefOneriyiSec(hedef) {
+  $('k-hedef').value = hedef;
+  kHedefOnerileriKapat();
+  onizlemeGuncelle().catch((e) => hata(e.message));
+}
+
+// -------------------------------------------------------- kural duzenleme
+
+// null = ekleme modu, sayi = o id'li kural duzenleniyor.
+let kuralDuzenlenenId = null;
+
+// Var olan bir kurali forma tasir. Kullanici bir engeli "yonlendir"e
+// cevirmek ya da eslemesini degistirmek icin kurali silip yeniden
+// yazmak zorunda kalmasin diye: silme+ekleme, kuralin sirasini ve
+// gecmisini de kaybettiriyordu.
+function kuralDuzenlemeyeAl(kural) {
+  kuralDuzenlenenId = kural.id;
+  $('k-hedef').value = kural.hedef;
+  $('k-esleme').value = kural.esleme || 'alt_alan_adlari';
+  $('k-aksiyon').value = kural.aksiyon;
+  $('kural-kaydet').textContent = 'Kuralı güncelle';
+  $('kural-vazgec').hidden = false;
+  $('kural-form').classList.add('duzenleniyor');
+
+  document.querySelectorAll('#kural-listesi tr.kural-satir').forEach((tr) => {
+    tr.classList.toggle('duzenlenen', tr.dataset.id === String(kural.id));
+  });
+
+  kHedefOnerileriKapat();
+  kHedefPlaceholderGuncelle();
+  // Kural (storage.Kural) kategori TASIMAZ (bkz. Kategori alani yorumu,
+  // controlpanel/web/index.html) -- duzenlemede geri yuklenecek bir
+  // kategori degeri yok, alan bos baslar.
+  $('k-kategori').value = '';
+  $('k-kategori-ipucu').textContent = '';
+  kKategoriSonOtoDeger = '';
+  kategoriOnerileriKapat();
+  onizlemeGuncelle().catch((e) => hata(e.message));
+  $('k-hedef').focus();
+}
+
+function kuralDuzenlemeyiBitir() {
+  kuralDuzenlenenId = null;
+  $('kural-form').reset();
+  $('kural-kaydet').textContent = 'Kural ekle';
+  $('kural-vazgec').hidden = true;
+  $('kural-form').classList.remove('duzenleniyor');
+  $('k-onizleme').hidden = true;
+  kHedefOnerileriKapat();
+  kHedefPlaceholderGuncelle();
+  $('k-kategori-ipucu').textContent = '';
+  kKategoriSonOtoDeger = '';
+  kategoriOnerileriKapat();
+  document.querySelectorAll('#kural-listesi tr.duzenlenen')
+    .forEach((tr) => tr.classList.remove('duzenlenen'));
+}
+
+// oncelikleriKaydet, verilen kurallarin YENI oncelik degerlerini yazar --
+// kuralSirasiniKaydet (surukle-birak) VE kurallariAlfabetikSirala ("A-Z
+// sırala" düğmesi) ORTAK kullanir. Tam listeyi yeniden POST etmek yerine
+// yalnizca ONCELIGI DEGISEN kurallari gonderiyoruz.
+async function oncelikleriKaydet(guncellenecek) {
+  if (!guncellenecek.length) return;
   try {
     for (const k of guncellenecek) {
       await yolla('POST', '/api/kurallar', {
@@ -421,6 +750,33 @@ async function kuralSirasiniKaydet() {
     hata(err.message);
     await yukleKurallar(); // basarisizlikta gercek durumu yeniden goster
   }
+}
+
+// Surukle-birak sonrasi yeni gorsel sirayi politika_kurallari.oncelik'e
+// yazar -- surukleme genelde tabloyu ikiye bolup az sayida satirin
+// sirasini degistirir.
+async function kuralSirasiniKaydet() {
+  const satirlar = [...document.querySelectorAll('#kural-listesi tr.kural-satir')];
+  const guncellenecek = [];
+  satirlar.forEach((tr, i) => {
+    const k = kuralListesiOnbellek.find((x) => String(x.id) === tr.dataset.id);
+    if (k && k.oncelik !== i) guncellenecek.push({ ...k, oncelik: i });
+  });
+  await oncelikleriKaydet(guncellenecek);
+}
+
+// "A-Z sırala" düğmesi: TEK SEFERLIK bir eylem (dosya yöneticisindeki
+// sütun başlığı sıralaması gibi) -- listeyi o an alfabetik diziyor ve
+// bu sırayı oncelik'e yaziyor, ama SONRASINDA kullanıcı yine ELLE
+// sürükleyip düzeni bozabilir (bu BEKLENEN davranış). Yalnızca düğmeye
+// TEKRAR basılırsa liste yeniden A-Z'ye döner.
+async function kurallariAlfabetikSirala() {
+  const siraliListe = [...kuralListesiOnbellek].sort((a, b) => a.hedef.localeCompare(b.hedef, 'tr'));
+  const guncellenecek = [];
+  siraliListe.forEach((k, i) => {
+    if (k.oncelik !== i) guncellenecek.push({ ...k, oncelik: i });
+  });
+  await oncelikleriKaydet(guncellenecek);
 }
 
 // ------------------------------------------------------------------- preset
@@ -442,27 +798,136 @@ async function yuklePresetler() {
 
   if (!$('tab-filtreatama').hidden) {
     await atamaKayitliFiltreleriCiz();
-    if (atamaHedef) await atamaKategorileriCiz();
+    if (atamaHedef) await atamaKategorileriCiz(true);
   }
 }
 
-function preskatSecenekleriDoldur() {
-  const kategoriler = Object.keys(KATEGORI_ADLARI);
+// tumKategorileriGetir, PANELDEKI HER EKRANIN kategori listesi icin
+// kullanmasi gereken TEK kaynak. "Bir ekran gunceli yansitiyor, digeri
+// unutulmus" sinifi hatanin YAPISAL olarak tekrarlanmamasi icin var --
+// yeni bir ekran/diyalog kategori listesi gosterecekse Object.keys
+// (KATEGORI_ADLARI) ya da kategoriKanonikListesi'ne DOGRUDAN DOKUNMAK
+// YERINE bu fonksiyonu cagirmali. (Bu ikisine dogrudan erisen HICBIR
+// yer kalmamali -- kalirsa, o ekran yeni bir kategori/platform
+// eklendiginde YINE gormez.)
+//
+// IKI kaynagin BIRLESIMI:
+//   - KATEGORI_ADLARI: SABIT, bilinen kategoriler -- veritabani henuz
+//     hic sorulmamissa (asagidaki kendi-kendini-dolduran adim
+//     calismadan/basarisiz olursa) ekran TAMAMEN bos kalmasin diye.
+//   - kategoriKanonikListesi: CANLI veritabanindaki TUM kategoriler --
+//     kullanicinin panelden yazdigi (KATEGORI_ADLARI'nda OLMAYAN) ozel
+//     bir kategori de (ya da gomulu listeye eklenen yeni bir kategori/
+//     platform) burada GORUNSUN diye.
+//
+// KENDI KENDINI DOLDURUR: kategoriKanonikListesi bos olabilir (kullanici
+// henuz "Kategori ve servisler" sekmesini hic acmadiysa, o listeyi
+// normalde yukleKategoriler dolduruyor) -- boyle bir durumda cagiran
+// tarafin "once yukleKategoriler'i cagirmayi unutma" gibi bir
+// sorumlulugu OLMASIN diye burada KENDISI bir kere /api/kategoriler
+// cekip dolduruyor. Boylece hangi sekme once acilirsa acilsin sonuc
+// AYNI.
+async function tumKategorileriGetir() {
+  if (!kategoriKanonikListesi.length) {
+    try {
+      const veri = await getir('/api/kategoriler');
+      kategoriKanonikListesi = Object.keys(veri.kategoriler || {}).map((k) => ({ id: k, ad: katAd(k) }));
+    } catch (_) {
+      // sessizce yut: asagidaki birlesim yine de KATEGORI_ADLARI'nin
+      // sabit kumesini doner, ekran TAMAMEN bos kalmaz -- yalnizca
+      // henuz DB'de olmayan/ozel kategoriler bu turda eksik kalabilir.
+    }
+  }
+  const kumeleme = new Map(Object.keys(KATEGORI_ADLARI).map((k) => [k, katAd(k)]));
+  for (const k of kategoriKanonikListesi) kumeleme.set(k.id, k.ad);
+  return [...kumeleme.entries()]
+    .map(([id, ad]) => ({ id, ad }))
+    .sort((a, b) => a.ad.localeCompare(b.ad, 'tr'));
+}
+
+// preskatSecenekleriDoldur, preset olusturma diyalogunun "Taban kategori"
+// secenek listesini doldurur -- bkz. tumKategorileriGetir.
+async function preskatSecenekleriDoldur() {
+  const kategoriler = await tumKategorileriGetir();
   $('preset-kategori').innerHTML = kategoriler
-    .map((k) => `<option value="${esc(k)}">${esc(katAd(k))}</option>`).join('');
+    .map(({ id, ad }) => `<option value="${esc(id)}">${esc(ad)}</option>`).join('');
+}
+
+// ------------------------------------------------------------------ zaman planlari
+
+let zamanPlaniDizini = [];
+
+// zamanPlaniDizininiGarantiEt: atamaKategorileriCiz/presetPlatformlariCiz
+// zamanPlaniSecenekleri'ni cagirmadan ONCE zamanPlaniDizini'nin dolu
+// olmasi gerekiyor -- presetDizini'nin "if (!presetDizini.length) ..."
+// kendi-kendini-dolduran deseniyle AYNI ilke.
+async function zamanPlaniDizininiGarantiEt() {
+  if (!zamanPlaniDizini.length) zamanPlaniDizini = await getir('/api/zaman-planlari');
+}
+
+async function zamanPlanlariniYukle() {
+  zamanPlaniDizini = await getir('/api/zaman-planlari');
+  $('zp-liste').innerHTML = zamanPlaniDizini.length
+    ? zamanPlaniDizini.map(zamanPlaniSatiri).join('')
+    : '<tr class="bos"><td colspan="4">Henüz zaman planı yok.</td></tr>';
+}
+
+function zamanPlaniIcerikOzeti(p) {
+  if (p.tur === 'tekil') {
+    return (p.araliklar || [])
+      .map((a) => `${a.gunler.join(',')} ${a.baslangic}-${a.bitis}`)
+      .join(' · ');
+  }
+  const isimler = (p.uyeler || [])
+    .map((id) => zamanPlaniDizini.find((x) => x.id === id)?.isim || `#${id}`);
+  return isimler.join(' + ');
+}
+
+function zamanPlaniSatiri(p) {
+  return `<tr>
+    <td>${esc(p.isim)}</td>
+    <td>${p.tur === 'tekil' ? 'Tekil' : 'Birleşik'}</td>
+    <td>${esc(zamanPlaniIcerikOzeti(p))}</td>
+    <td><button type="button" class="ghost zp-sil" data-id="${esc(p.id)}">Sil</button></td>
+  </tr>`;
+}
+
+// zamanPlaniSecenekleri: Filtre atama satirlari VE preset servis
+// girdileri icin ORTAK <option> listesi -- bos = "her zaman aktif".
+function zamanPlaniSecenekleri(secili) {
+  const seciliStr = secili == null ? '' : String(secili);
+  const bos = `<option value=""${seciliStr === '' ? ' selected' : ''}>her zaman aktif</option>`;
+  const digerleri = zamanPlaniDizini.map((p) =>
+    `<option value="${esc(p.id)}"${String(p.id) === seciliStr ? ' selected' : ''}>${esc(p.isim)}</option>`
+  ).join('');
+  return bos + digerleri;
 }
 
 async function presetPlatformlariCiz() {
   const kategori = $('preset-kategori').value;
   const veri = await getir(`/api/kategoriler?kategori=${encodeURIComponent(kategori)}`);
   const servisler = (veri.servisler || []).filter((s) => s.kategori === kategori);
+  await zamanPlaniDizininiGarantiEt();
 
   $('preset-platformlar').innerHTML = servisler.length
     ? servisler.map((s) => `<tr>
         <td>${esc(s.ad)}</td>
         <td>${presetAksiyonSecici(s.id)}</td>
+        <td>📆 ${presetZamanPlaniSecici(s.id)}</td>
       </tr>`).join('')
-    : '<tr class="bos"><td colspan="2">Bu kategoride platform yok.</td></tr>';
+    : '<tr class="bos"><td colspan="3">Bu kategoride platform yok.</td></tr>';
+}
+
+// presetTelemetriUyarisiGuncelle: taban kategori cihaz_telemetri iken VE
+// en az bir platform icin engelle/yönlendir seçilmişse uyarı gösterir --
+// bu kategorideki listeler (HaGeZi native.*) hem saf telemetri hem
+// bildirim/senkronizasyon gibi kritik uçları içerebilir (bkz. plan
+// madde 9), varsayılan davranış (izleniyor) hâlâ hiçbir şeyi engellemez,
+// yalnızca kullanıcı elle engelle/yönlendir seçerse gösterilir.
+function presetTelemetriUyarisiGuncelle() {
+  const kategori = $('preset-kategori').value;
+  const engelliVar = [...presetPlatformSecim.values()].some((a) => a === 'block' || a === 'deny');
+  $('preset-telemetri-uyari').hidden = !(kategori === 'cihaz_telemetri' && engelliVar);
 }
 
 function presetAksiyonSecici(servisId) {
@@ -477,6 +942,13 @@ function presetAksiyonSecici(servisId) {
   return `<select class="preset-aksiyon" data-servis="${esc(servisId)}">${secenekler}</select>`;
 }
 
+let presetZamanSecim = new Map(); // servis_id -> zaman_plani_id (string)
+
+function presetZamanPlaniSecici(servisId) {
+  const mevcut = presetZamanSecim.get(servisId) || '';
+  return `<select class="preset-zaman-plani" data-servis="${esc(servisId)}">${zamanPlaniSecenekleri(mevcut)}</select>`;
+}
+
 // ------------------------------------------------------------------ kesif
 
 // En son cekilen oneri listesi: toplu onaylama, secili id'lerin
@@ -485,10 +957,24 @@ function presetAksiyonSecici(servisId) {
 // dinleyicisi asagida).
 let kesifOnerileriDizini = [];
 
+// Tarama sonucunu bolumun basligina yazar. Kalici bir kutu eklemiyoruz:
+// mesaj zaten orada duran sayac rozetinin yerini aliyor ve bir sonraki
+// cizimde kendiliginden sayaca donuyor.
+function kesifDurumYaz(mesaj) {
+  const el = $('kesif-toplam');
+  if (el) el.textContent = mesaj;
+}
+
 async function kesifOnerileriCiz() {
   const oneriler = await getir('/api/kesif/oneriler');
   kesifOnerileriDizini = oneriler;
   $('kesif-toplam').textContent = oneriler.length ? `${oneriler.length} bekliyor` : '';
+
+  // Liste sifirdan ciziliyor, yani tum secim kutulari temizleniyor --
+  // "Toplu onayla" da pasife DONMELI. Donmezse bayat etkin kaliyordu:
+  // kullanici basiyor, secili id kalmadigi icin islev sessizce geri
+  // donuyor ve dugme bozuk sanilıyordu.
+  $('kesif-toplu-onayla').disabled = true;
 
   $('kesif-listesi').innerHTML = oneriler.length
     ? oneriler.map((o) => {
@@ -542,33 +1028,135 @@ async function atamaCihazSecenekleriniDoldur() {
 async function atamaHedefiUygula(kapsamTipi, kapsam) {
   atamaHedef = { kapsam_tipi: kapsamTipi, kapsam };
   $('atama-kategoriler-bolum').hidden = false;
+  $('atama-hedef-ozeti').textContent = kapsamTipi === 'grup'
+    ? `grup: ${kapsam}`
+    : `cihaz: ${cihazGoster(kapsam)}`;
   await atamaKategorileriCiz();
 }
 
-async function atamaKategorileriCiz() {
+// Kaydedilmemis secimler: kategori -> preset_id (metin, '' = varsayilan).
+// Secimler artik ANINDA kaydedilmiyor -- kullanici birkac kategoriyi
+// ayarlayip tek "Kaydet"le bitiriyor, boylece yarim birakilmis bir
+// duzenleme cihazlara uygulanmis olmuyor.
+let atamaBekleyen = new Map();
+
+function atamaDurumYaz(mesaj, sinif) {
+  const el = $('atama-durum');
+  el.textContent = mesaj || '';
+  el.className = 'atama-durum' + (sinif ? ' ' + sinif : '');
+}
+
+function atamaDugmeleriTazele() {
+  const varMi = atamaBekleyen.size > 0;
+  $('atama-kaydet').disabled = !varMi;
+  $('atama-geri-al').hidden = !varMi;
+  if (varMi) {
+    atamaDurumYaz(`${atamaBekleyen.size} kategoride kaydedilmemiş değişiklik var.`, 'bekliyor');
+  } else {
+    atamaDurumYaz('');
+  }
+}
+
+// Bekleyen secimleri sirayla yazar. Hata olursa DURUYOR: kalan
+// kategoriler bekleyende kaliyor, boylece "Kaydet"e tekrar basmak
+// yarim kalan yerden devam ediyor.
+async function atamaBekleyenleriKaydet() {
+  const kalan = new Map(atamaBekleyen);
+  for (const [kategori, deger] of atamaBekleyen) {
+    const oldu = await atamaUygula(kategori, deger);
+    if (!oldu) break;
+    kalan.delete(kategori);
+  }
+  const basarisiz = kalan.size > 0;
+  atamaBekleyen = kalan;
+
+  if (basarisiz) {
+    atamaDugmeleriTazele();
+    return false;
+  }
+  // Sunucudan yeniden ciz: kaydedilenin GERCEKTEN kaydedilmis hali
+  // gorunsun (bir baskasi ayni hedefi degistirdiyse de farkedilir).
+  await atamaKategorileriCiz();
+  atamaDurumYaz('Kaydedildi.', 'tamam');
+  return true;
+}
+
+// bekleyenleriKoru: tablo, hedef degismeden yeniden ciziliyorsa (orn.
+// yeni bir preset olusturuldu, secenekler degisti) kullanicinin
+// KAYDEDILMEMIS secimleri korunur -- yoksa sessizce silinirlerdi.
+// Kaydetme, "geri al" ve hedef degisimi bunu ISTEMEZ: orada tablonun
+// sunucudaki gercek hali gosterilmeli.
+async function atamaKategorileriCiz(bekleyenleriKoru) {
   if (!atamaHedef) return;
+  const korunan = bekleyenleriKoru ? new Map(atamaBekleyen) : new Map();
   const p = new URLSearchParams({ kapsam_tipi: atamaHedef.kapsam_tipi, kapsam: atamaHedef.kapsam });
   const atamalar = await getir('/api/filtre-atama?' + p.toString());
   const atamaMap = new Map(atamalar.map((a) => [a.kategori, a.preset_id]));
+  const zamanMap = new Map(atamalar.map((a) => [a.kategori, a.zaman_plani_id || '']));
 
   if (!presetDizini.length) presetDizini = await getir('/api/kategori-presetleri');
+  await zamanPlaniDizininiGarantiEt();
 
-  const kategoriler = Object.keys(KATEGORI_ADLARI);
-  $('atama-listesi').innerHTML = kategoriler.map((k) => {
+  // bkz. tumKategorileriGetir: PANELDEKI HER kategori listesi bu TEK
+  // kaynaktan gelmeli -- aksi halde ozel bir kategoriye ASLA cihaz/grup
+  // bazli bir filtre atanamazdi.
+  const kategoriler = await tumKategorileriGetir();
+  $('atama-listesi').innerHTML = kategoriler.map(({ id: k, ad }) => {
     const buKategorininPresetleri = presetDizini.filter((p) => p.taban_kategori === k);
     const mevcut = atamaMap.get(k) || '';
+    const zamanMevcut = zamanMap.get(k) || '';
     const secenekler = ['<option value="">varsayılan (izleniyor)</option>']
       .concat(buKategorininPresetleri.map((p) =>
         `<option value="${esc(p.id)}"${String(p.id) === String(mevcut) ? ' selected' : ''}>${esc(p.isim)}</option>`))
       .join('');
     return `<tr>
-      <td>${esc(katAd(k))}</td>
+      <td>${esc(ad)}</td>
       <td>
-        <select class="politika atama-preset" data-kategori="${esc(k)}" data-onceki-deger="${esc(mevcut)}">${secenekler}</select>
-        <span class="atama-onay" data-kategori="${esc(k)}" hidden>✓ kaydedildi</span>
+        <select class="politika atama-preset" data-kategori="${esc(k)}"
+                data-kayitli-deger="${esc(mevcut)}">${secenekler}</select>
+      </td>
+      <td>
+        📆 <select class="politika atama-zaman-plani" data-kategori="${esc(k)}"
+                data-kayitli-deger="${esc(zamanMevcut)}">${zamanPlaniSecenekleri(zamanMevcut)}</select>
       </td>
     </tr>`;
   }).join('');
+
+  // Bekleyen secimleri tabloya geri uygula. Arada silinmis bir preseti
+  // gosteren secim DUSURULUYOR: <select> onu zaten kabul etmezdi.
+  atamaBekleyen = new Map();
+  for (const [kategori, deger] of korunan) {
+    const presetSec = document.querySelector(
+      `.atama-preset[data-kategori="${CSS.escape(kategori)}"]`);
+    const zamanSec = document.querySelector(
+      `.atama-zaman-plani[data-kategori="${CSS.escape(kategori)}"]`);
+    if (!presetSec || !zamanSec) continue;
+    presetSec.value = deger.presetId;
+    zamanSec.value = deger.zamanPlaniId;
+    atamaSatirBekleyeniGuncelle(kategori);
+  }
+  atamaDugmeleriTazele();
+}
+
+// atamaSatirBekleyeniGuncelle: bir kategori satirinin preset VE zaman
+// plani secicilerinin GUNCEL degerlerini okuyup, kayitli degerlerden
+// FARKLIYSA atamaBekleyen'e yazar, ikisi de kayitliyle ayniysa
+// bekleyenden CIKARIR -- PUT /api/filtre-atama TEK istekte ikisini
+// BIRDEN tasidigi icin (preset_id + zaman_plani_id), degisen HANGISI
+// olursa olsun satirin TUM guncel durumu birlikte gonderilmeli.
+function atamaSatirBekleyeniGuncelle(kategori) {
+  const presetSec = document.querySelector(`.atama-preset[data-kategori="${CSS.escape(kategori)}"]`);
+  const zamanSec = document.querySelector(`.atama-zaman-plani[data-kategori="${CSS.escape(kategori)}"]`);
+  if (!presetSec || !zamanSec) return;
+  const presetId = presetSec.value;
+  const zamanPlaniId = zamanSec.value;
+  const presetKayitli = presetSec.dataset.kayitliDeger || '';
+  const zamanKayitli = zamanSec.dataset.kayitliDeger || '';
+  if (presetId === presetKayitli && zamanPlaniId === zamanKayitli) {
+    atamaBekleyen.delete(kategori);
+  } else {
+    atamaBekleyen.set(kategori, { presetId, zamanPlaniId });
+  }
 }
 
 async function atamaKayitliFiltreleriCiz() {
@@ -583,13 +1171,14 @@ async function atamaKayitliFiltreleriCiz() {
     .join(' · ');
 }
 
-async function atamaUygula(kategori, presetId) {
+async function atamaUygula(kategori, deger) {
   try {
     await yolla('PUT', '/api/filtre-atama', {
       kapsam_tipi: atamaHedef.kapsam_tipi,
       kapsam: atamaHedef.kapsam,
       kategori,
-      preset_id: presetId === '' ? null : Number(presetId),
+      preset_id: deger.presetId === '' ? null : Number(deger.presetId),
+      zaman_plani_id: deger.zamanPlaniId === '' ? null : Number(deger.zamanPlaniId),
     });
     return true;
   } catch (err) {
@@ -821,18 +1410,19 @@ const sayi = (n) => Number(n ?? 0).toLocaleString('tr-TR');
 
 // Sistem durumu: kayit boru hattinin sagligi.
 //
-// Neden ayri bir bolum: kayit kaybinin IKI kaynagi var ve ikisi de daha
+// Neden ayri bir bolum: kayit kaybinin farkli kaynaklari var ve hepsi daha
 // once yalnizca log satirlarindan gorulebiliyordu.
-//   1) Sink tamponu (buffer) dolarsa Push kaydi duserir  -> "dusen"
-//   2) Disk kuyrugu ust siniri asarsa en eski dosyalar SILINIR -> "budanan"
-// Ikisi de GERCEK kayip. "kuyruklanan" ise kayip DEGIL: OpenObserve'e
-// ulasilamadi, kayitlar diskte bekliyor ve servis donunce gonderilecek --
-// kuyrugun var olma sebebi tam olarak bu. Ayrimi bozmamak onemli, aksi
-// halde kuyruk isini yaptigi anda panel yaniltici sekilde kirmizi olurdu.
+//
+// "kuyruklanan" KAYIP DEGIL: OpenObserve'e ulasilamayinca kayit diske
+// yaziliyor, servis donunce gonderiliyor. "dusen" (Sink tamponu dolu) ve
+// "basarisiz" (kuyruga yazma da basarisiz oldu) GERCEK kayiptir. "budanan"
+// (kuyruk asagida) da GERCEK kayiptir -- ust sinir asilinca en eski
+// dosyalar silinir.
 async function yukleSistem() {
   const h = await getir('/api/health');
   const k = h.kayit || {};
   const q = h.kuyruk || {};
+  const y = h.canli_akis || {};
 
   const saatler = h.saklama_saat ?? 0;
   const saklama = saatler === 0
@@ -854,15 +1444,18 @@ async function yukleSistem() {
   const sinir = q.ust_sinir ? bayt(q.ust_sinir) : 'üst sınır';
 
   const satirlar = [
-    ["Yazılan",     sayi(k.yazilan),     "OpenObserve'e başarıyla gönderilen kayıt"],
-    ["Düşen",       sayi(k.dusen),       "tampon dolu olduğu için atılan kayıt — GERÇEK kayıp"],
-    ["Kuyruklanan", sayi(k.kuyruklanan), "OpenObserve'e ulaşılamadı, diskte bekliyor — kayıp değil"],
-    ["Başarısız",   sayi(k.basarisiz),   "ne gönderilebildi ne kuyruğa yazılabildi — GERÇEK kayıp"],
-    ["Kuyruk",      kuyrukDeger, "gönderilmeyi bekleyen disk kuyruğu"],
+    ["Yazılan",     sayi(k.yazilan),     "OpenObserve'e başarıyla yazılan DNS sorgu kaydı"],
+    ["Düşen",       sayi(k.dusen),       "tampon dolu olduğu için hiç yazılamayan kayıt — GERÇEK kayıp"],
+    ["Başarısız",   sayi(k.basarisiz),   "kuyruğa dahi yazılamadı (disk dolu gibi) — GERÇEK kayıp"],
+    ["Kuyruklanan", sayi(k.kuyruklanan), "OpenObserve'e ulaşılamadığı için diske kuyruklanan kayıt — KAYIP DEĞİL, servis dönünce gönderilir"],
+    ["Kuyruk",      kuyrukDeger, "OpenObserve'e gönderilmeyi bekleyen disk kuyruğunun güncel boyutu"],
     ["Budanan",     budananDeger,
                     `kuyruk üst sınırı (${sinir}) aşıldığı için silinen en eski dosyalar — GERÇEK kayıp`],
-    ["Saklama",     saklama,             "kayıtlar bu süre sonunda OpenObserve'den silinir"],
-    ['Veritabanı',  h.veritabani_hazir ? 'hazır' : 'kapalı', 'durum verisinin tutulduğu SQLite'],
+    ["Canlı akış",  `${sayi(y.acik_baglanti)} açık bağlantı`, "panelin şu an açık olan canlı sorgu akışı (SSE) bağlantı sayısı"],
+    ["Canlı akışta düşen", sayi((h.yayin || {}).dusen),
+                    "canlı akış çok yavaş tüketildiği için atlanan olay — geçmiş kayıtları ETKİLEMEZ, yalnızca anlık görünümde bir boşluk bırakır"],
+    ["Saklama",     saklama,             "kayıtlar bu süre sonunda silinir"],
+    ['Veritabanı',  h.veritabani_hazir ? 'hazır' : 'kapalı', 'cihaz adları ve gizleme listesi gibi durum verisinin tutulduğu yerel SQLite'],
   ];
 
   $('sistem').innerHTML = satirlar.map(([ad, deger, aciklama]) => `
@@ -871,8 +1464,8 @@ async function yukleSistem() {
       <span class="sistem-deger">${esc(deger)}</span>
     </div>`).join('');
 
-  // Kayip varsa sessiz gecme. Kuyruklanan burada BILEREK sayilmiyor:
-  // o kayip degil, ertelenmis gonderim -- kuyrugun var olma sebebi.
+  // Kayip varsa sessiz gecme. "Kuyruklanan" BILEREK sayilmiyor: kayip
+  // degil, ertelenmis bir durum -- veri diskte guvende.
   const kayip = Number(k.dusen ?? 0) + Number(k.basarisiz ?? 0) + Number(q.budanan_dosya ?? 0);
   const uyari = $('sistem-uyari');
 
@@ -949,8 +1542,11 @@ async function yukleCihazlar() {
                      maxlength="64" ${yoneticiMi() ? '' : 'readonly'}></td>
           <td class="num">${d.queries}</td>
           <td>${esc(saat(d.last_seen, true))}</td>
+          <td>${yoneticiMi()
+            ? `<button type="button" class="ghost cihaz-gecmis-gizle" data-ip="${esc(d.client_ip)}">Geçmişi gizle</button>`
+            : ''}</td>
         </tr>`).join('')
-      : '<tr class="bos"><td colspan="5">Bu pencerede cihaz yok.</td></tr>';
+      : '<tr class="bos"><td colspan="6">Bu pencerede cihaz yok.</td></tr>';
   }
 
   // Isimden IP cozebilmek ve tablolarda isim gosterebilmek icin dizin.
@@ -1041,6 +1637,21 @@ async function yukleGizliCihazlar() {
     : '<tr class="bos"><td colspan="2">Gizli cihaz yok.</td></tr>';
 }
 
+// Bir cihazin gecmisini GORUNURLUKTEN KALDIRIR (fiziksel silme degil --
+// bkz. index.html'deki "Gizli cihazlar" bolumu aciklamasi ve
+// docs/gizlilik-notu.md bolum 5). Yonetici yetkisi ister. Uc daha once
+// yaziliyordu (DELETE /api/devices/{ip}/queries, test edilmisti) ama
+// arayuzde bu islemi tetikleyen HICBIR dugme yoktu -- panelin kendi
+// metni ("Gizli cihazlar" bolumu, "Yeniden goster" butonu) bu ozelligi
+// vaat ediyordu, arayuzden ERISILEMIYORDU.
+async function cihazGecmisiniGizle(ip) {
+  try {
+    await yolla('DELETE', '/api/devices/' + encodeURIComponent(ip) + '/queries');
+  } catch (e) {
+    throw new Error('Geçmiş gizlenemedi: ' + e.message);
+  }
+}
+
 // Bir cihazin gizlemesini kaldirir. Yonetici yetkisi ister.
 async function gizlemeyiKaldir(ip) {
   try {
@@ -1066,37 +1677,109 @@ async function yukleDenetim() {
 
 // -------------------------------------------------------------- canli akis
 
+// akisGeriCekilmeBaslangic/Azami: EventSource, HTTP durum kodu 200 disinda
+// (401/503 gibi) baglantiyi KENDILIGINDEN yeniden KURMAZ -- spec bu durumda
+// readyState'i CLOSED'a sabitler ("fail the connection"). Onceden bu ayrim
+// yapilmiyordu: panel her hata anında "yeniden deneniyor…" yaziyordu ama
+// CLOSED durumunda HICBIR SEY yeniden denenmiyordu -- kullanici akisin
+// sonsuza kadar sessiz kaldigini fark edemezdi (bkz. panel denetimi).
+const akisGeriCekilmeBaslangic = 2000;
+const akisGeriCekilmeAzami = 30000;
+
+// akisNedenBasarisiz, CLOSED bir EventSource'un GERCEK sebebini ogrenmek
+// icin TEK SEFERLIK bir yoklama yapar -- onerror olayi HTTP durumunu/govdeyi
+// gormez, yalniz "hata oldu" bilgisini tasir. 401'de dogrudan giris ekranina
+// doner (getir/yolla'daki ayni davranis). Sunucu aslinda hazirsa (200)
+// govdeyi TUKETMEDEN iptal eder -- bu yoklama gercek akis icin kullanilmaz,
+// asil baglanti yeni bir EventSource ile acilir.
+async function akisNedenBasarisiz() {
+  try {
+    const cevap = await fetch('/api/stream');
+    if (cevap.status === 401) {
+      window.location.href = '/giris.html';
+      return null;
+    }
+    if (cevap.ok) {
+      if (cevap.body) cevap.body.cancel();
+      return null;
+    }
+    const govde = await cevap.json().catch(() => ({}));
+    return govde.error || cevap.statusText;
+  } catch (e) {
+    return e.message;
+  }
+}
+
 function canliBaslat() {
   const durum = $('conn');
-  const kaynak = new EventSource('/api/stream');
+  let kaynak = null;
+  let geriCekilme = akisGeriCekilmeBaslangic;
+  let yenidenDenemeZamanlayici = null;
+  // ilkBaglantiOldu: bagla() ilk kez mi yoksa bir KOPUKLUK sonrasi mi
+  // cagriliyor. EventBus kalici bir gunluk degil (bkz. api.go handleStream
+  // id: yorumu) -- kopukluk sirasindaki olaylar GERI OYNATILAMAZ. Onceden
+  // panel bunu hic soylemiyordu: "canlı" etiketi geri gelince kullanici
+  // hicbir sey kacirmadigini sanirdi.
+  let ilkBaglantiOldu = false;
 
-  kaynak.onopen = () => {
-    durum.dataset.state = 'acik';
-    durum.textContent = 'canlı';
+  const bagla = () => {
+    kaynak = new EventSource('/api/stream');
+
+    kaynak.onopen = () => {
+      geriCekilme = akisGeriCekilmeBaslangic; // basarili baglanti: sayaci sifirla
+      durum.dataset.state = 'acik';
+      durum.textContent = 'canlı';
+
+      if (ilkBaglantiOldu) {
+        const govde = $('canli');
+        const bos = govde.querySelector('.bos');
+        if (bos) bos.remove();
+        govde.insertAdjacentHTML('afterbegin',
+          '<tr class="bos"><td colspan="11">— bağlantı koptu, bu aralıktaki sorgular burada görünmez ' +
+          '(kayıtlar kaybolmadı, Kayıtlar sekmesinden bakabilirsin) —</td></tr>');
+      }
+      ilkBaglantiOldu = true;
+    };
+
+    kaynak.onerror = () => {
+      if (kaynak.readyState === EventSource.CONNECTING) {
+        // Tarayici KENDI yeniden baglanacak -- mesaj dogru.
+        durum.dataset.state = 'kopuk';
+        durum.textContent = 'bağlantı koptu, yeniden deneniyor…';
+        return;
+      }
+
+      // CLOSED: tarayici BIR DAHA denemeyecek. Gercek sebebi ogrenip
+      // GOSTER, sonra kendimiz (ustel geri cekilmeyle) yeniden baglan.
+      kaynak.close();
+      durum.dataset.state = 'kopuk';
+      durum.textContent = 'bağlantı kesildi, sebep aranıyor…';
+      akisNedenBasarisiz().then((sebep) => {
+        if (sebep) durum.textContent = `canlı akış durdu: ${sebep} — yeniden denenecek`;
+        clearTimeout(yenidenDenemeZamanlayici);
+        yenidenDenemeZamanlayici = setTimeout(bagla, geriCekilme);
+        geriCekilme = Math.min(geriCekilme * 2, akisGeriCekilmeAzami);
+      });
+    };
+
+    kaynak.onmessage = (olay) => {
+      let r;
+      try { r = JSON.parse(olay.data); } catch (_) { return; }
+
+      // Akis tum cihazlari yayinlar; suzgec istemci tarafinda uygulanir ki
+      // cihaz degistirince yeniden baglanmak gerekmesin.
+      if (secilenCihaz() && r.client_ip !== secilenCihaz()) return;
+
+      const govde = $('canli');
+      const bos = govde.querySelector('.bos');
+      if (bos) bos.remove();
+
+      govde.insertAdjacentHTML('afterbegin', satirHTML(r, true));
+      while (govde.rows.length > CANLI_SINIR) govde.deleteRow(-1);
+    };
   };
 
-  // EventSource kopan baglantiyi kendiliginden yeniden kurar; burada sadece
-  // kullaniciya durumu bildiriyoruz.
-  kaynak.onerror = () => {
-    durum.dataset.state = 'kopuk';
-    durum.textContent = 'bağlantı koptu, yeniden deneniyor…';
-  };
-
-  kaynak.onmessage = (olay) => {
-    let r;
-    try { r = JSON.parse(olay.data); } catch (_) { return; }
-
-    // Akis tum cihazlari yayinlar; suzgec istemci tarafinda uygulanir ki
-    // cihaz degistirince yeniden baglanmak gerekmesin.
-    if (secilenCihaz() && r.client_ip !== secilenCihaz()) return;
-
-    const govde = $('canli');
-    const bos = govde.querySelector('.bos');
-    if (bos) bos.remove();
-
-    govde.insertAdjacentHTML('afterbegin', satirHTML(r, true));
-    while (govde.rows.length > CANLI_SINIR) govde.deleteRow(-1);
-  };
+  bagla();
 }
 
 // ---------------------------------------------------------------- ipuclari
@@ -1162,6 +1845,123 @@ function ipucuKur() {
 let onizlemeIstekSirasi = 0;
 let onizlemeZamanlayici = null;
 
+// kKategoriOneriIstekSirasi: onizlemeIstekSirasi ile AYNI yaris-durumu
+// korumasi, ayri bir sayac (iki oneri birbirinden bagimsiz ucuyor).
+let kKategoriOneriIstekSirasi = 0;
+let kKategoriOneriZamanlayici = null;
+// kKategoriSonOtoDeger: en son OTOMATIK doldurdugumuz kategori degeri.
+// Kullanici alani ELLE degistirdiyse (mevcut deger bundan farkliysa) bir
+// sonraki oneri UZERINE YAZILMAZ -- yalniz ipucu metni guncellenir.
+let kKategoriSonOtoDeger = '';
+
+function kKategoriOneriGecikmeliGuncelle() {
+  clearTimeout(kKategoriOneriZamanlayici);
+  kKategoriOneriZamanlayici = setTimeout(kKategoriOneriGuncelle, 300);
+}
+
+// kKategoriOneriGuncelle, #k-hedef'e yazilan domain icin kategori onerisi
+// getirir (bkz. storage.KategoriOner, /api/kategori-oneri). SESSIZCE HATA
+// YUTAR -- oneri ikincil bir yardim, kullanici oneriyi hicbir zaman
+// SESSIZCE dayatilmis gormez (alan her zaman elle duzenlenebilir).
+async function kKategoriOneriGuncelle() {
+  const ipucu = $('k-kategori-ipucu');
+  const hedef = $('k-hedef').value.trim();
+  if (!hedef) { ipucu.textContent = ''; return; }
+
+  const buIstek = ++kKategoriOneriIstekSirasi;
+  let sonuc;
+  try {
+    sonuc = await getir(`/api/kategori-oneri?domain=${encodeURIComponent(hedef)}`);
+  } catch (_) {
+    return;
+  }
+  if (buIstek !== kKategoriOneriIstekSirasi) return; // daha yeni bir istek zaten basladi
+
+  if (!sonuc.ok) {
+    ipucu.textContent = '';
+    return;
+  }
+
+  const guvenMetni = sonuc.guven === 'marka' ? 'bilinen servis' : 'anahtar kelime, düşük güven';
+  ipucu.textContent = `öneri: ${katAd(sonuc.kategori)} (${guvenMetni})`;
+
+  // Kutuya OKUNABILIR ad yaziliyor (raw ID DEGIL, orn. "e_ticaret" degil
+  // "E-ticaret") -- kaydederken kategoriIdCoz() bunu tekrar kanonik
+  // ID'ye cozer (bkz. kural-form submit isleyicisi).
+  const okunabilir = katAd(sonuc.kategori);
+  const mevcut = $('k-kategori').value.trim();
+  if (mevcut === '' || mevcut === kKategoriSonOtoDeger) {
+    $('k-kategori').value = okunabilir;
+    kKategoriSonOtoDeger = okunabilir;
+  }
+}
+
+// ---------------------------------------------------- kategori onerileri
+//
+// k-hedef-oneriler ile AYNI ozel oneri kutusu deseni (bkz. yukarisi,
+// kHedefOnerileriGoster). Native <datalist> KULLANILMIYOR: tarayicilar
+// buyuk/kucuk harf ve bosluk/tire/alt-cizgi farkini datalist filtrelemesinde
+// guvenilir sekilde yok saymiyor -- "e" yazinca "E-ticaret" her zaman
+// cikmayabiliyordu. Bu kutu VAR OLAN kategorileri (kategoriKanonikListesi,
+// yukleKategoriler dolduruyor) kategoriNormallestir ile karsilastirir.
+
+const KKATEGORI_ONERI_AZAMI = 8;
+let kKategoriSeciliSira = -1;
+
+function kategoriOnerileriKapat() {
+  const kutu = $('k-kategori-oneriler');
+  kutu.hidden = true;
+  kutu.innerHTML = '';
+  kKategoriSeciliSira = -1;
+  $('k-kategori').setAttribute('aria-expanded', 'false');
+}
+
+function kategoriOnerileriGoster() {
+  const yazilan = $('k-kategori').value.trim();
+  if (!yazilan) { kategoriOnerileriKapat(); return; }
+  const normal = kategoriNormallestir(yazilan);
+
+  const uyanlar = kategoriKanonikListesi
+    .filter((k) => kategoriNormallestir(k.id).includes(normal) || kategoriNormallestir(k.ad).includes(normal))
+    .filter((k) => kategoriNormallestir(k.ad) !== normal) // yazdigiyla BIREBIR ayniysa oneri gereksiz
+    .slice(0, KKATEGORI_ONERI_AZAMI);
+  if (!uyanlar.length) { kategoriOnerileriKapat(); return; }
+
+  const kutu = $('k-kategori-oneriler');
+  kutu.innerHTML = uyanlar.map((k, i) =>
+    `<li role="option" id="k-kategori-oneri-${i}" class="oneri-satir"
+         data-ad="${esc(k.ad)}" aria-selected="false">${esc(k.ad)}</li>`).join('');
+  kutu.hidden = false;
+  kKategoriSeciliSira = -1;
+  $('k-kategori').setAttribute('aria-expanded', 'true');
+}
+
+function kategoriSecimiTasi(adim) {
+  const satirlar = [...$('k-kategori-oneriler').querySelectorAll('.oneri-satir')];
+  if (!satirlar.length) return;
+  satirlar.forEach((el) => { el.classList.remove('secili'); el.setAttribute('aria-selected', 'false'); });
+
+  kKategoriSeciliSira += adim;
+  if (kKategoriSeciliSira < -1) kKategoriSeciliSira = satirlar.length - 1;
+  if (kKategoriSeciliSira >= satirlar.length) kKategoriSeciliSira = -1;
+
+  const secili = satirlar[kKategoriSeciliSira];
+  if (!secili) {
+    $('k-kategori').removeAttribute('aria-activedescendant');
+    return;
+  }
+  secili.classList.add('secili');
+  secili.setAttribute('aria-selected', 'true');
+  secili.scrollIntoView({ block: 'nearest' });
+  $('k-kategori').setAttribute('aria-activedescendant', secili.id);
+}
+
+function kategoriOneriyiSec(ad) {
+  $('k-kategori').value = ad;
+  kKategoriSonOtoDeger = ad;
+  kategoriOnerileriKapat();
+}
+
 // onizlemeGuncelle, "bu kural neleri kapatacak" kutusunu #k-hedef/
 // #k-esleme degerlerine gore doldurur. SESSIZCE HATA YUTAR -- onizleme
 // ikincil bir yardim, sunucu yavas/erisilemez oldugunda forma engel
@@ -1221,14 +2021,19 @@ function kHedefPlaceholderGuncelle() {
 function sekmeKur() {
   document.querySelectorAll('.tab').forEach((dugme) => {
     dugme.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((d) => d.classList.remove('is-active'));
+      document.querySelectorAll('.tab').forEach((d) => {
+        d.classList.remove('is-active');
+        d.setAttribute('aria-selected', 'false');
+      });
       dugme.classList.add('is-active');
+      dugme.setAttribute('aria-selected', 'true');
       $('tab-panel').hidden          = dugme.dataset.tab !== 'panel';
       $('tab-kayitlar').hidden       = dugme.dataset.tab !== 'kayitlar';
       $('tab-dns-kurallari').hidden  = dugme.dataset.tab !== 'dns-kurallari';
       $('tab-siniflandirma').hidden  = dugme.dataset.tab !== 'siniflandirma';
       $('tab-filtreatama').hidden    = dugme.dataset.tab !== 'filtreatama';
       $('tab-kullanicilar').hidden   = dugme.dataset.tab !== 'kullanicilar';
+      $('tab-zaman-planlari').hidden = dugme.dataset.tab !== 'zaman-planlari';
 
       if (dugme.dataset.tab === 'kayitlar') {
         yukleKayitlar().catch((e) => hata(e.message));
@@ -1238,7 +2043,13 @@ function sekmeKur() {
         // (kuralOnbellek icin) yukleKurallar icinde zaten cagriliyor.
         yukleKurallar().catch((e) => hata(e.message));
       } else if (dugme.dataset.tab === 'siniflandirma') {
-        Promise.all([yukleKategoriler(), yuklePresetler(), kesifOnerileriCiz()]).catch((e) => hata(e.message));
+        // yukleKategoriler ONCE (sirayla): servisDizini'ni dolduruyor,
+        // kesifOnerileriCiz onu OKUYOR (satir ~640) -- paralel
+        // baslatilirsa ilk cizimde servis adi yerine ham kimlik (orn.
+        // "Instagram" yerine "instagram") gorunup ikinci cizimde duzeliyordu.
+        yukleKategoriler()
+          .then(() => Promise.all([yuklePresetler(), kesifOnerileriCiz()]))
+          .catch((e) => hata(e.message));
       } else if (dugme.dataset.tab === 'filtreatama') {
         atamaCihazSecenekleriniDoldur().catch((e) => hata(e.message));
         if (!presetDizini.length) {
@@ -1248,6 +2059,8 @@ function sekmeKur() {
       } else if (dugme.dataset.tab === 'kullanicilar') {
         Promise.all([yukleKullanicilar(), yukleGizliCihazlar(), yukleDenetim(), yukleCihazGruplari()])
           .catch((e) => hata(e.message));
+      } else if (dugme.dataset.tab === 'zaman-planlari') {
+        zamanPlanlariniYukle().catch((e) => hata(e.message));
       }
     });
   });
@@ -1256,23 +2069,147 @@ function sekmeKur() {
 function olaylariBagla() {
   $('range').addEventListener('change', () => { sayfa = 0; tazele(); });
 
-  // Kural formu.
+  // Kural formu. Iki modu var: yeni kural (POST) ve var olani duzenleme
+  // (PUT /api/kurallar/{id}). Duzenlemede PUT sart -- POST'un ustune
+  // yazmasi HEDEF ADINA bakiyor, yani adi degistirilen bir kural eski
+  // adiyla oldugu yerde kalirdi.
   $('kural-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const hedef = $('k-hedef').value.trim();
     if (!hedef) return;
-    yolla('POST', '/api/kurallar', { hedef, aksiyon: $('k-aksiyon').value, esleme: $('k-esleme').value })
+
+    const govde = { hedef, aksiyon: $('k-aksiyon').value, esleme: $('k-esleme').value };
+
+    // Duzenlemede kuralin KIMLIGI formda yok: hedef tipi ve kapsam
+    // gonderilmezse sunucu varsayilana (domain/global) duserdi, yani bir
+    // cihaza/gruba ozel kural sessizce HERKESI kapsayan bir kurala
+    // donusurdu.
+    const onceki = kuralDuzenlenenId === null ? null
+      : kuralListesiOnbellek.find((k) => String(k.id) === String(kuralDuzenlenenId));
+    if (onceki) {
+      govde.hedef_tipi = onceki.hedef_tipi;
+      govde.kapsam_tipi = onceki.kapsam_tipi;
+      govde.kapsam = onceki.kapsam;
+    }
+
+    const istek = kuralDuzenlenenId === null
+      ? yolla('POST', '/api/kurallar', govde)
+      : yolla('PUT', `/api/kurallar/${kuralDuzenlenenId}`, govde);
+
+    // Kategori alani doluysa AYRI bir yazim daha yapiyoruz: kural
+    // (storage.Kural) kategori TASIMAZ, siniflandirma (kategori_domain)
+    // TAMAMEN AYRI bir sistemdir (bkz. index.html Kategori alani yorumu).
+    // Kullanici bu alani elle doldurmus/duzeltmisse -- oneri gelsin ya da
+    // gelmesin -- "yeni bir kategori girdisi olusmus gibi" davraniyoruz
+    // (mevcut handleKategoriYaz zaten "elle" kaynakli, en yuksek oncelikli
+    // atamayi destekliyor). Bu yazim BASARISIZ olsa bile kural yazimi
+    // ETKILENMEZ -- ikincil bir zenginlestirme, ana islemi bloklamamali.
+    //
+    // kategoriIdCoz: kutuda OKUNABILIR bir ad durabilir (orn.
+    // "E-ticaret", "e ticaret" -- oneriden ya da elle yazilmis). Var olan
+    // bir kategoriyle (buyuk/kucuk harf, bosluk/tire/alt-cizgi farki YOK
+    // SAYILARAK) eslesiyorsa KANONIK ID'ye cozulur -- aksi halde ayni
+    // kategori icin iki farkli satir ("e_ticaret" VE "E-ticaret")
+    // olusurdu.
+    const kategori = kategoriIdCoz($('k-kategori').value);
+
+    istek
       .then(() => {
-        $('k-hedef').value = '';
-        $('k-onizleme').hidden = true;
+        if (kategori) {
+          return yolla('POST', '/api/kategoriler', { domain: hedef, kategori }).catch(() => {});
+        }
+      })
+      .then(() => {
+        kuralDuzenlemeyiBitir();
+        hata(null);
         return yukleKurallar();
       })
       .catch((err) => hata(err.message));
   });
 
+  $('kural-vazgec').addEventListener('click', () => kuralDuzenlemeyiBitir());
+  $('kural-az-sirala').addEventListener('click', () => {
+    kurallariAlfabetikSirala().catch((err) => hata(err.message));
+  });
+
+  // Kural adina tiklayinca form o kuralin degerleriyle dolar.
+  document.addEventListener('click', (e) => {
+    const dugme = e.target.closest('.kural-duzenle');
+    if (!dugme) return;
+    const kural = kuralListesiOnbellek.find((k) => String(k.id) === dugme.dataset.id);
+    if (kural) kuralDuzenlemeyeAl(kural);
+  });
+
   // "Bu kural neleri kapatacak" onizlemesi: yazarken (gecikmeli) ve
   // esleme modu degisince (aninda) guncellenir.
-  $('k-hedef').addEventListener('input', onizlemeGecikmeliGuncelle);
+  $('k-hedef').addEventListener('input', () => {
+    onizlemeGecikmeliGuncelle();
+    kHedefOnerileriGoster();
+    kKategoriOneriGecikmeliGuncelle();
+  });
+
+  // Oneri listesi klavyeyle de kullanilabilmeli: Enter'in formu
+  // gondermesi, secili bir oneri varken ISTENMEYEN bir kayit olurdu.
+  $('k-hedef').addEventListener('keydown', (e) => {
+    const acik = !$('k-hedef-oneriler').hidden;
+    if (e.key === 'ArrowDown') {
+      if (!acik) { kHedefOnerileriGoster(); return; }
+      e.preventDefault(); kHedefSecimiTasi(1);
+    } else if (e.key === 'ArrowUp') {
+      if (!acik) return;
+      e.preventDefault(); kHedefSecimiTasi(-1);
+    } else if (e.key === 'Enter' && acik && kHedefSeciliSira >= 0) {
+      e.preventDefault();
+      const secili = $('k-hedef-oneriler').querySelector('.oneri-satir.secili');
+      if (secili) kHedefOneriyiSec(secili.dataset.hedef);
+    } else if (e.key === 'Escape' && acik) {
+      e.preventDefault(); kHedefOnerileriKapat();
+    }
+  });
+
+  // mousedown (click DEGIL): blur click'ten ONCE tetikleniyor, listeyi
+  // kapatiyor ve tiklama bosluga dusuyordu.
+  $('k-hedef-oneriler').addEventListener('mousedown', (e) => {
+    const satir = e.target.closest('.oneri-satir');
+    if (!satir) return;
+    e.preventDefault();
+    kHedefOneriyiSec(satir.dataset.hedef);
+  });
+
+  $('k-hedef').addEventListener('blur', () => kHedefOnerileriKapat());
+
+  // #k-kategori icin AYNI ozel oneri-kutusu deseni, VAR OLAN kategoriler
+  // arasindan (kategoriKanonikListesi) filtreliyor -- #k-hedef'e yazilan
+  // DOMAIN'e gore API'den gelen tek-oneri (kKategoriOneriGuncelle) ile
+  // KARISTIRILMASIN: o ayrı, tamamlayici bir mekanizma (bkz. yorumlari).
+  $('k-kategori').addEventListener('input', () => kategoriOnerileriGoster());
+
+  $('k-kategori').addEventListener('keydown', (e) => {
+    const acik = !$('k-kategori-oneriler').hidden;
+    if (e.key === 'ArrowDown') {
+      if (!acik) { kategoriOnerileriGoster(); return; }
+      e.preventDefault(); kategoriSecimiTasi(1);
+    } else if (e.key === 'ArrowUp') {
+      if (!acik) return;
+      e.preventDefault(); kategoriSecimiTasi(-1);
+    } else if (e.key === 'Enter' && acik && kKategoriSeciliSira >= 0) {
+      e.preventDefault();
+      const secili = $('k-kategori-oneriler').querySelector('.oneri-satir.secili');
+      if (secili) kategoriOneriyiSec(secili.dataset.ad);
+    } else if (e.key === 'Escape' && acik) {
+      e.preventDefault(); kategoriOnerileriKapat();
+    }
+  });
+
+  $('k-kategori-oneriler').addEventListener('mousedown', (e) => {
+    const satir = e.target.closest('.oneri-satir');
+    if (!satir) return;
+    e.preventDefault();
+    kategoriOneriyiSec(satir.dataset.ad);
+  });
+
+  $('k-kategori').addEventListener('blur', () => kategoriOnerileriKapat());
+
   $('k-esleme').addEventListener('change', () => {
     kHedefPlaceholderGuncelle();
     onizlemeGuncelle();
@@ -1315,8 +2252,16 @@ function olaylariBagla() {
   document.addEventListener('click', (e) => {
     const dugme = e.target.closest('.kural-sil');
     if (!dugme) return;
+    const kural = kuralListesiOnbellek.find((k) => String(k.id) === dugme.dataset.id);
+    const ad = kural ? `"${kural.hedef}" (${kural.aksiyon})` : 'bu kural';
+    if (!confirm(`${ad} silinsin mi? Bu kuralın uyguladığı engel/izin kalkar.`)) return;
     yolla('DELETE', `/api/kurallar/${dugme.dataset.id}`)
-      .then(yukleKurallar)
+      .then(() => {
+        // Duzenlenen kural silindiyse form artik OLMAYAN bir id'yi
+        // gosteriyor: kaydetmeye calisilsa 404 alirdi.
+        if (String(kuralDuzenlenenId) === dugme.dataset.id) kuralDuzenlemeyiBitir();
+        return yukleKurallar();
+      })
       .catch((err) => hata(err.message));
   });
 
@@ -1331,21 +2276,12 @@ function olaylariBagla() {
         .catch((err) => hata(err.message));
     } else if (sec.classList.contains('cihazgrup')) {
       cihazGrubunuUygula(sec.dataset.ip, sec.value).catch((err) => hata(err.message));
-    } else if (sec.classList.contains('atama-preset')) {
-      const kategori = sec.dataset.kategori;
-      const oncekiDeger = sec.dataset.oncekiDeger || '';
-      atamaUygula(kategori, sec.value).then((basarili) => {
-        if (basarili) {
-          sec.dataset.oncekiDeger = sec.value;
-          const onay = document.querySelector(`.atama-onay[data-kategori="${CSS.escape(kategori)}"]`);
-          if (onay) {
-            onay.hidden = false;
-            setTimeout(() => { onay.hidden = true; }, 2000);
-          }
-        } else {
-          sec.value = oncekiDeger;
-        }
-      });
+    } else if (sec.classList.contains('atama-preset') || sec.classList.contains('atama-zaman-plani')) {
+      // Yazma YOK: secim yalnizca bekleyene giriyor, "Kaydet" gonderiyor.
+      // Satirin TUM guncel durumu (preset + zaman plani) birlikte
+      // degerlendiriliyor -- bkz. atamaSatirBekleyeniGuncelle yorumu.
+      atamaSatirBekleyeniGuncelle(sec.dataset.kategori);
+      atamaDugmeleriTazele();
     }
   });
 
@@ -1354,6 +2290,14 @@ function olaylariBagla() {
     if (!sec) return;
     if (sec.value === '') presetPlatformSecim.delete(sec.dataset.servis);
     else presetPlatformSecim.set(sec.dataset.servis, sec.value);
+    presetTelemetriUyarisiGuncelle();
+  });
+
+  document.addEventListener('change', (e) => {
+    const sec = e.target.closest('.preset-zaman-plani');
+    if (!sec) return;
+    if (sec.value === '') presetZamanSecim.delete(sec.dataset.servis);
+    else presetZamanSecim.set(sec.dataset.servis, sec.value);
   });
 
   // ---------------------------------------------------- preset olusturucu
@@ -1365,20 +2309,91 @@ function olaylariBagla() {
     presetDuzenlenenId = preset ? preset.id : null;
     $('preset-baslik').textContent = preset ? 'Filtreyi düzenle' : 'Yeni kategori filtresi';
 
-    preskatSecenekleriDoldur();
+    await preskatSecenekleriDoldur();
 
     presetPlatformSecim = new Map();
+    presetZamanSecim = new Map();
     if (preset) {
       $('preset-isim').value = preset.isim;
       $('preset-kategori').value = preset.taban_kategori;
       for (const g of (preset.girdiler || [])) {
         presetPlatformSecim.set(g.servis_id, g.aksiyon);
+        if (g.zaman_plani_id) presetZamanSecim.set(g.servis_id, String(g.zaman_plani_id));
       }
     }
 
     await presetPlatformlariCiz().catch((e) => hata(e.message));
+    presetTelemetriUyarisiGuncelle();
     $('preset-kutu').showModal();
   }
+
+  $('zp-yeni-tekil').addEventListener('click', () => {
+    $('zp-tekil-form').reset();
+    $('zp-tekil-hata').hidden = true;
+    $('zp-tekil-kutu').showModal();
+  });
+  $('zp-tekil-vazgec').addEventListener('click', () => $('zp-tekil-kutu').close());
+  $('zp-tekil-kapat').addEventListener('click', () => $('zp-tekil-kutu').close());
+
+  $('zp-tekil-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const gunler = [...document.querySelectorAll('.zp-gun:checked')].map((c) => c.value);
+    try {
+      await yolla('POST', '/api/zaman-planlari', {
+        isim: $('zp-tekil-isim').value.trim(),
+        tur: 'tekil',
+        araliklar: [{ gunler, baslangic: $('zp-tekil-baslangic').value, bitis: $('zp-tekil-bitis').value }],
+      });
+      hata(null);
+      await zamanPlanlariniYukle();
+      $('zp-tekil-kutu').close();
+    } catch (err) {
+      $('zp-tekil-hata').textContent = err.message;
+      $('zp-tekil-hata').hidden = false;
+    }
+  });
+
+  $('zp-yeni-birlesik').addEventListener('click', async () => {
+    $('zp-birlesik-form').reset();
+    $('zp-birlesik-hata').hidden = true;
+    await zamanPlaniDizininiGarantiEt();
+    $('zp-birlesik-uyeler').innerHTML = zamanPlaniDizini
+      .filter((p) => p.tur === 'tekil')
+      .map((p) => `<option value="${esc(p.id)}">${esc(p.isim)}</option>`)
+      .join('');
+    $('zp-birlesik-kutu').showModal();
+  });
+  $('zp-birlesik-vazgec').addEventListener('click', () => $('zp-birlesik-kutu').close());
+  $('zp-birlesik-kapat').addEventListener('click', () => $('zp-birlesik-kutu').close());
+
+  $('zp-birlesik-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const uyeler = [...$('zp-birlesik-uyeler').selectedOptions].map((o) => Number(o.value));
+    try {
+      await yolla('POST', '/api/zaman-planlari', {
+        isim: $('zp-birlesik-isim').value.trim(), tur: 'birlesik', uyeler,
+      });
+      hata(null);
+      await zamanPlanlariniYukle();
+      $('zp-birlesik-kutu').close();
+    } catch (err) {
+      $('zp-birlesik-hata').textContent = err.message;
+      $('zp-birlesik-hata').hidden = false;
+    }
+  });
+
+  document.addEventListener('click', async (e) => {
+    const dugme = e.target.closest('.zp-sil');
+    if (!dugme) return;
+    if (!confirm('Bu zaman planı silinsin mi?')) return;
+    try {
+      await yolla('DELETE', `/api/zaman-planlari/${dugme.dataset.id}`);
+      hata(null);
+      await zamanPlanlariniYukle();
+    } catch (err) {
+      hata(err.message);
+    }
+  });
 
   $('preset-ac').addEventListener('click', () => {
     presetDialogAc(null).catch((e) => hata(e.message));
@@ -1390,6 +2405,7 @@ function olaylariBagla() {
   $('preset-kategori').addEventListener('change', () => {
     presetPlatformSecim = new Map();
     presetPlatformlariCiz().catch((e) => hata(e.message));
+    presetTelemetriUyarisiGuncelle();
   });
 
   $('preset-form').addEventListener('submit', async (e) => {
@@ -1402,7 +2418,10 @@ function olaylariBagla() {
     dugme.disabled = true;
     try {
       const girdiler = [...presetPlatformSecim.entries()]
-        .map(([servis_id, aksiyon]) => ({ servis_id, aksiyon }));
+        .map(([servis_id, aksiyon]) => ({
+          servis_id, aksiyon,
+          zaman_plani_id: presetZamanSecim.has(servis_id) ? Number(presetZamanSecim.get(servis_id)) : null,
+        }));
       const govde = {
         isim: $('preset-isim').value.trim(),
         taban_kategori: $('preset-kategori').value,
@@ -1430,6 +2449,9 @@ function olaylariBagla() {
   document.addEventListener('click', async (e) => {
     const dugme = e.target.closest('.preset-sil');
     if (!dugme) return;
+    const preset = presetDizini.find((p) => String(p.id) === dugme.dataset.id);
+    const ad = preset ? `"${preset.isim}"` : 'bu filtre';
+    if (!confirm(`${ad} silinsin mi? Bu filtreyi kullanan cihaz/gruplar etkilenir.`)) return;
     try {
       await yolla('DELETE', `/api/kategori-presetleri/${dugme.dataset.id}`);
       hata(null);
@@ -1463,8 +2485,36 @@ function olaylariBagla() {
     atamaHedefiUygula(kapsamTipi, kapsam).catch((err) => hata(err.message));
   });
 
+  $('atama-kaydet').addEventListener('click', async () => {
+    if (!atamaHedef || !atamaBekleyen.size) return;
+    const dugme = $('atama-kaydet');
+    dugme.disabled = true;
+    atamaDurumYaz('Kaydediliyor…');
+    try {
+      // hata(null) YALNIZCA basarida: atamaUygula basarisizlikta hatayi
+      // kendi yaziyor, burada kosulsuz temizlenseydi kullanici hicbir
+      // sey gormeden "kaydedilmedi" durumunda kalirdi.
+      if (await atamaBekleyenleriKaydet()) hata(null);
+    } catch (err) {
+      hata(err.message);
+      atamaDugmeleriTazele();
+    }
+  });
+
+  // Geri al: sunucudaki hali yeniden cizilerek bekleyenler atiliyor.
+  $('atama-geri-al').addEventListener('click', () => {
+    atamaKategorileriCiz().catch((err) => hata(err.message));
+  });
+
   $('atama-yeni-preset').addEventListener('click', () => {
-    presetDialogAc(null).catch((err) => hata(err.message));
+    // "Filtre adı" (atama-filtre-adi) doluysa yeni preset diyalogunun
+    // isim alanini ONCEDEN doldurur -- presetDialogAc(null) formu
+    // reset() ile bosalttiktan SONRA bu deger yaziliyor, aksi halde
+    // reset() onu silerdi.
+    const onIsim = $('atama-filtre-adi').value.trim();
+    presetDialogAc(null)
+      .then(() => { if (onIsim) $('preset-isim').value = onIsim; })
+      .catch((err) => hata(err.message));
   });
 
   document.addEventListener('click', (e) => {
@@ -1478,15 +2528,30 @@ function olaylariBagla() {
   // ---------------------------------------------------------------- kesif
   $('kesif-tara').addEventListener('click', async () => {
     const dugme = $('kesif-tara');
+    const eskiMetin = dugme.textContent;
     dugme.disabled = true;
+    dugme.textContent = 'Taranıyor…';
     try {
-      await yolla('POST', '/api/kesif/tara', {});
+      // Ucun donduklerini GOSTERIYORUZ. Onceden yok sayiliyordu: tarama
+      // 0 aday bulunca ekranda hicbir sey degismiyor, kullanici dugme
+      // calismiyor saniyordu.
+      const sonuc = await yolla('POST', '/api/kesif/tara', {});
       hata(null);
       await kesifOnerileriCiz();
+
+      const yeni = (sonuc && sonuc.yeni) || 0;
+      let mesaj = yeni > 0
+        ? `Tarama bitti: ${sayi(yeni)} yeni aday bulundu.`
+        : 'Tarama bitti: yeni aday çıkmadı.';
+      if (sonuc && sonuc.havuz_tasti) {
+        mesaj += ' Aday havuzu doldu — bazı adaylar bu taramada atlanmış olabilir, tekrar tarayın.';
+      }
+      kesifDurumYaz(mesaj);
     } catch (err) {
       hata(err.message);
     } finally {
       dugme.disabled = false;
+      dugme.textContent = eskiMetin;
     }
   });
 
@@ -1561,20 +2626,87 @@ function olaylariBagla() {
   });
 
   // Sınıflandırma tablosunun ALTINDAKI sentinel gorunur olunca bir sonraki
-  // sayfayi cek: tablewrap'in disinda, statik bir eleman oldugu icin
+  // sayfayi cek. Sentinel tablonun disinda, statik bir eleman oldugu icin
   // yukleKategoriler'in tbody'yi sifirlamasi bu gozlemi bozmuyor.
+  //
+  // root = kaydirilabilir kutunun KENDISI (varsayilan viewport DEGIL):
+  // tablo artik sayfayla birlikte degil kendi icinde kaydigi icin
+  // viewport'a gore sentinel ya hep gorunur ya hic gorunmez olurdu.
   new IntersectionObserver((girisler) => {
     if (girisler.some((g) => g.isIntersecting)) {
       kategorilerDahaFazlaGirdiYukle().catch((e) => hata(e.message));
     }
-  }).observe($('kat-girdiler-sentinel'));
+  }, { root: $('kat-girdiler-kutu') }).observe($('kat-girdiler-sentinel'));
 
   document.addEventListener('click', (e) => {
     const goruntule = e.target.closest('.kat-goruntule');
-    if (goruntule) { kategoriGoruntuleAc(goruntule.dataset.kategori); return; }
+    if (goruntule) {
+      if (goruntule.dataset.kategori === DNS_KURALLARI_KATEGORI) dnsKurallariGoruntuleAc().catch((err) => hata(err.message));
+      else kategoriGoruntuleAc(goruntule.dataset.kategori).catch((err) => hata(err.message));
+      return;
+    }
     const yeni = e.target.closest('.kat-yeni');
-    if (yeni) kategoriYeniAc(yeni.dataset.kategori);
+    if (yeni) {
+      if (yeni.dataset.kategori === DNS_KURALLARI_KATEGORI) dnsKurallariYeniGit();
+      else kategoriYeniAc(yeni.dataset.kategori);
+      return;
+    }
+    const silKategori = e.target.closest('.kat-sil-kategori');
+    if (silKategori) {
+      const kategori = silKategori.dataset.kategori;
+      // Yalniz "elle" kaynakli girdiler silinir (bkz. storage.KategoriElleSil):
+      // built-in (gomulu/katalog) platform ve siniflandirmalar HICBIR ZAMAN
+      // bu dugmeyle kaybolmaz -- uyari metni bunu acikca soyluyor ki
+      // kullanici "hicbir sey silinmedi" surprizi yasamasin.
+      if (!confirm(
+        `"${katAd(kategori)}" kategorisine SENİN eklediğin sınıflandırmalar silinecek. ` +
+        'Yerleşik (katalog/gömülü) platformlar etkilenmeyecek. Emin misin?'
+      )) return;
+      yolla('DELETE', `/api/kategori-toplu/${encodeURIComponent(kategori)}`)
+        .then(() => {
+          hata(null);
+          return yukleKategoriler();
+        })
+        .catch((err) => hata(err.message));
+    }
   });
+
+  // Duzenlenebilir kategori hucreleri (kategoriHucresiSelect): secim
+  // degisince kaydedilir. Delegasyon: her iki modal da (kullanicinin
+  // elle kategorisi, DNS Kurallari) ayni ".kategori-duzenle-secim"
+  // sinifini kullaniyor.
+  document.addEventListener('change', (e) => {
+    const secim = e.target.closest('.kategori-duzenle-secim');
+    if (!secim) return;
+    const domain = secim.dataset.domain;
+
+    if (secim.value === KATEGORI_YENI_DEGER) {
+      // "+ Yeni kategori...": var olanlar arasinda uymayan, kullanicinin
+      // gercekten YENI bir kategori istedigi durum -- basit bir prompt
+      // yeterli (bu, panelin geri kalaninda zaten "elle" kategori
+      // yazmanin -- "New" diyalogunun -- ayni seviyede bir islem).
+      const yeniAd = prompt(`"${domain}" için yeni kategori adı:`);
+      if (!yeniAd || !yeniAd.trim()) {
+        secim.value = ''; // vazgecildi: onceki degere DONMEK YERINE bos birak,
+        return;            // kullanici ne oldugunu gorsun (select zaten "sinifiandirilmamis" secenegine sahip degilse yeniden ciziliyor)
+      }
+      kategoriKaydet(domain, yeniAd.trim(), secim);
+      return;
+    }
+
+    kategoriKaydet(domain, secim.value, secim);
+  });
+
+  // kategoriKaydet, tek bir domain'in kategorisini /api/kategoriler'e
+  // yazar -- duzenlenebilir kategori hucrelerinin (select VE #k-kategori
+  // formu DISINDA, modal ici duzenleme) ortak kaydetme yolu.
+  function kategoriKaydet(domain, kategori, secimEl) {
+    if (secimEl) secimEl.disabled = true;
+    yolla('POST', '/api/kategoriler', { domain, kategori })
+      .then(() => yukleKategoriler())
+      .catch((err) => hata(err.message))
+      .finally(() => { if (secimEl) secimEl.disabled = false; });
+  }
 
   $('kategori-yeni-ac').addEventListener('click', () => kategoriYeniAc(null));
   $('kategori-goruntule-kapat').addEventListener('click', () => $('kategori-goruntule-kutu').close());
@@ -1608,20 +2740,43 @@ function olaylariBagla() {
     const dugme = $('kat-katalog');
     const eskiMetin = dugme.textContent;
     dugme.disabled = true;
-    dugme.textContent = 'İndiriliyor…';
+    // AdGuard indirmesi birkaç saniye ama ardından v2fly zenginleştirmesi
+    // (bilinen HER servis için ayrı deneme, bkz. controlpanel/kategori.go)
+    // bir dakikaya kadar sürebilir -- kullanıcı bunu "asıldı" sanmasın.
+    dugme.textContent = 'İndiriliyor… (v2fly zenginleştirmesi 1 dakikaya kadar sürebilir)';
     yolla('POST', '/api/katalog/indir')
       .then((sonuc) => {
         hata(null);
-        dugme.textContent = `${sayi(sonuc.servis)} servis · ${sayi(sonuc.alan_adi)} alan adı yüklendi`;
+        dugme.textContent =
+          `${sayi(sonuc.servis)} servis · ${sayi(sonuc.alan_adi)} alan adı (AdGuard) · ` +
+          `${sayi(sonuc.v2fly_alan_adi)} alan adı (v2fly) · ` +
+          `${sayi(sonuc.hagezi_alan_adi)} alan adı (HaGeZi) yüklendi`;
         return yukleKategoriler();
       })
       .catch((err) => { hata('Katalog indirilemedi: ' + err.message); dugme.textContent = eskiMetin; })
       .finally(() => { dugme.disabled = false; });
   });
 
+  $('kat-metarules').addEventListener('click', () => {
+    const dugme = $('kat-metarules');
+    const eskiMetin = dugme.textContent;
+    dugme.disabled = true;
+    dugme.textContent = 'İndiriliyor…';
+    yolla('POST', '/api/katalog/metarules-indir')
+      .then((sonuc) => {
+        hata(null);
+        dugme.textContent = `${sayi(sonuc.alan_adi)} alan adı (meta-rules-dat) yüklendi`;
+        if (sonuc.uyari) hata('meta-rules-dat kısmen tamamlandı: ' + sonuc.uyari);
+        return yukleKategoriler();
+      })
+      .catch((err) => { hata('meta-rules-dat indirilemedi: ' + err.message); dugme.textContent = eskiMetin; })
+      .finally(() => { dugme.disabled = false; });
+  });
+
   document.addEventListener('click', (e) => {
     const dugme = e.target.closest('.kat-sil');
     if (!dugme) return;
+    if (!confirm(`"${dugme.dataset.domain}" sınıflandırması silinsin mi?`)) return;
     yolla('DELETE', `/api/kategoriler/${encodeURIComponent(dugme.dataset.domain)}`)
       .then(yukleKategoriler)
       .catch((err) => hata(err.message));
@@ -1651,6 +2806,10 @@ function olaylariBagla() {
   });
   $('f-limit').addEventListener('change', () => { sayfa = 0; yukleKayitlar().catch((e) => hata(e.message)); });
   $('f-range').addEventListener('change', () => { sayfa = 0; yukleKayitlar().catch((e) => hata(e.message)); });
+  // Karar secicisi de kardeslerivle AYNI davranmali: onceden dinleyicisi
+  // yoktu, "engel" secilince tablo degismiyor ve kullanici filtreyi bozuk
+  // saniyordu.
+  $('f-decision').addEventListener('change', () => { sayfa = 0; yukleKayitlar().catch((e) => hata(e.message)); });
 
   // "En cok sorulan alan adlari" listesini elle tazele. Otomatik yenileme
   // 15 saniyede bir zaten calisiyor; bu dugme beklemeden gormek icin.
@@ -1799,6 +2958,31 @@ function olaylariBagla() {
     }
   });
 
+  // Cihazlar tablosundaki "Geçmişi gizle": geri alınabilir (gizleme
+  // listesinden çıkarılabilir, bkz. "Gizli cihazlar" bölümü) ama
+  // ANINDA tüm panelden o cihazı kaldırdığı için onay istiyoruz --
+  // yanlışlıkla tıklanan bir buton kullanıcıyı "cihazım kayboldu"
+  // sanısına düşürmemeli.
+  $('cihazlar').addEventListener('click', async (e) => {
+    const dugme = e.target.closest('.cihaz-gecmis-gizle');
+    if (!dugme) return;
+    const ip = dugme.dataset.ip;
+    if (!confirm(`${ip} adresinin geçmişini gizlemek istediğine emin misin?\n\n` +
+        'Bu cihaz kayıtlarda, istatistiklerde ve canlı akışta anında görünmez olur. ' +
+        'Gizleme "Kullanıcılar" sekmesindeki "Gizli cihazlar" listesinden geri alınabilir.')) {
+      return;
+    }
+    dugme.disabled = true;
+    try {
+      await cihazGecmisiniGizle(ip);
+      hata(null);
+      await Promise.all([yukleCihazlar(), yukleGizliCihazlar()]);
+    } catch (err) {
+      hata(err.message);
+      dugme.disabled = false;
+    }
+  });
+
   // Aktif cihaz kartina tiklayinca alttaki cihaz listesine kaydir.
   const kartaBas = () => {
     $('cihazlar-bolum').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1866,7 +3050,14 @@ async function basla() {
   // yonlendirir; panel hic cizilmez.
   try {
     ben = await getir('/api/auth/ben');
-  } catch (_) {
+  } catch (e) {
+    // 'oturum sona erdi' = getir() zaten yonlendirdi, gosterecek bir sey
+    // yok. BASKA bir hata (ag kopuklugu, sunucu 500/503 -- orn. CoreDNS
+    // yeniden baslarken) ONCEDEN de burada SESSIZCE yutuluyordu: kullanici
+    // bos bir iskelet gorurdu, hicbir mesaj yok, hicbir yeniden deneme yok.
+    if (e.message !== 'oturum sona erdi') {
+      hata('Panel yüklenemedi: ' + e.message + ' — sayfayı yenileyin.');
+    }
     return;
   }
 
@@ -1876,6 +3067,7 @@ async function basla() {
     $('tab-siniflandirma-dugme').hidden = false;
     $('tab-filtreatama-dugme').hidden = false;
     $('tab-kullanicilar-dugme').hidden = false;
+    $('tab-zaman-planlari-dugme').hidden = false;
   }
 
   sekmeKur();

@@ -55,18 +55,26 @@
 </dialog>
 
 <nav class="tabs" role="tablist">
-  <button class="tab is-active" data-tab="panel" role="tab">Panel</button>
-  <button class="tab" data-tab="kayitlar" role="tab">Kayıtlar</button>
-  <button class="tab" data-tab="dns-kurallari" role="tab" id="tab-dns-kurallari-dugme" hidden>DNS sorgu kuralları</button>
-  <button class="tab" data-tab="siniflandirma" role="tab" id="tab-siniflandirma-dugme" hidden>Kategori ve servisler</button>
-  <button class="tab" data-tab="filtreatama" role="tab" id="tab-filtreatama-dugme" hidden>Filtre atama</button>
-  <button class="tab" data-tab="kullanicilar" role="tab" id="tab-kullanicilar-dugme" hidden>Kullanıcılar</button>
+  <button class="tab is-active" data-tab="panel" role="tab" id="tab-panel-dugme"
+          aria-selected="true" aria-controls="tab-panel">Panel</button>
+  <button class="tab" data-tab="kayitlar" role="tab" id="tab-kayitlar-dugme"
+          aria-selected="false" aria-controls="tab-kayitlar">Kayıtlar</button>
+  <button class="tab" data-tab="dns-kurallari" role="tab" id="tab-dns-kurallari-dugme"
+          aria-selected="false" aria-controls="tab-dns-kurallari" hidden>DNS sorgu kuralları</button>
+  <button class="tab" data-tab="siniflandirma" role="tab" id="tab-siniflandirma-dugme"
+          aria-selected="false" aria-controls="tab-siniflandirma" hidden>Kategori ve servisler</button>
+  <button class="tab" data-tab="filtreatama" role="tab" id="tab-filtreatama-dugme"
+          aria-selected="false" aria-controls="tab-filtreatama" hidden>Filtre atama</button>
+  <button class="tab" data-tab="kullanicilar" role="tab" id="tab-kullanicilar-dugme"
+          aria-selected="false" aria-controls="tab-kullanicilar" hidden>Kullanıcılar</button>
+  <button class="tab" data-tab="zaman-planlari" role="tab" id="tab-zaman-planlari-dugme"
+          aria-selected="false" aria-controls="tab-zaman-planlari" hidden>Zaman planları</button>
 </nav>
 
-<div id="hata" class="hata" hidden></div>
+<div id="hata" class="hata" role="alert" hidden></div>
 
 <!-- ------------------------------------------------------ PANEL -->
-<main id="tab-panel" class="tabpane">
+<main id="tab-panel" class="tabpane" role="tabpanel" aria-labelledby="tab-panel-dugme">
 
   <section class="cards" aria-label="Özet metrikler">
     <article class="card">
@@ -79,10 +87,16 @@
       <span class="card-value" id="m-blocked">–</span>
       <span class="card-note">karar = block</span>
     </article>
+    <!-- "Bypass denemesi" karti 2026-09-03'te BURADAN KALDIRILMISTI: o
+         zamanki sinyal (rule_id='bypass') hicbir kod yolunda yazilmiyordu,
+         kart YAPISAL olarak her zaman 0 gosteriyordu. Simdi GERCEK bir
+         sinyale (category='sifreli_dns' -- Cloudflare/Google/Quad9/
+         OpenDNS/AdGuard/NextDNS DoH uc noktalari + iCloud Ozel Aktarma,
+         bkz. storage/kategoriler.json) baglandigi icin geri eklendi. -->
     <article class="card">
-      <span class="card-label">Bypass denemesi</span>
+      <span class="card-label">Şifreli DNS denemesi</span>
       <span class="card-value" id="m-bypass">–</span>
-      <span class="card-note">kural = bypass</span>
+      <span class="card-note" data-ne="Cihazın bu ağı atlayıp Cloudflare/Google/Quad9/OpenDNS/AdGuard/NextDNS gibi bir şifreli DNS sağlayıcısına ya da iCloud Özel Aktarma'ya gitmeye çalıştığı sorgular. Kural yazılmasa bile sayılır — burada gördüğün, henüz engellemediğin ama izleyebildiğin bir şey.">kategori = sifreli_dns</span>
     </article>
     <article class="card tiklanir" id="kart-aktif" role="button" tabindex="0"
              title="Cihaz listesine git">
@@ -152,10 +166,12 @@
       <h2>Cihazlar</h2>
       <span class="kova">sunucunun kendi sorguları listede yok</span>
     </div>
+    <p class="kova">Bir cihaz şifreli DNS (DoH/DoT, "Özel DNS") kullanıyorsa sorguları bu panele hiç ulaşmaz ve
+      burada görünmez — cihaz listede yok ya da az sorgulu görünmesi, o cihazın internete girmediği anlamına gelmez.</p>
     <div class="tablewrap">
       <table class="grid">
         <thead>
-          <tr><th>Durum</th><th>İstemci IP</th><th>Ad</th><th class="num">Sorgu</th><th>Son görülme</th></tr>
+          <tr><th>Durum</th><th>İstemci IP</th><th>Ad</th><th class="num">Sorgu</th><th>Son görülme</th><th></th></tr>
         </thead>
         <tbody id="cihazlar"></tbody>
       </table>
@@ -165,16 +181,16 @@
   <section class="panelbox" id="sistem-bolum">
     <div class="panelbox-head">
       <h2>Sistem durumu</h2>
-      <span class="kova" data-ne="Kayıtların DNS'ten OpenObserve'e giden yolunun sağlığı. Düşen veya budanan sayısı sıfırdan büyükse kayıt kaybı var demektir.">kayıt boru hattı sağlığı</span>
+      <span class="kova" data-ne="Kayıtların DNS'ten OpenObserve'e giden yolunun sağlığı. Düşen veya başarısız sayısı sıfırdan büyükse kayıt kaybı var demektir; kuyruklanan kayıp DEĞİL (OpenObserve dönünce gönderilir).">kayıt boru hattı sağlığı</span>
     </div>
-    <div id="sistem-uyari" class="sistem-uyari" hidden></div>
+    <div id="sistem-uyari" class="sistem-uyari" role="alert" hidden></div>
     <div id="sistem" class="sistem-grid"></div>
   </section>
 
 </main>
 
 <!-- --------------------------------------------------- KAYITLAR -->
-<main id="tab-kayitlar" class="tabpane" hidden>
+<main id="tab-kayitlar" class="tabpane" role="tabpanel" aria-labelledby="tab-kayitlar-dugme" hidden>
 
   <section class="filtreler">
     <label>Cihaz
@@ -245,7 +261,7 @@
 </main>
 
 <!-- ---------------------------------------------- DNS SORGU KURALLARI (yonetici) -->
-<main id="tab-dns-kurallari" class="tabpane" hidden>
+<main id="tab-dns-kurallari" class="tabpane" role="tabpanel" aria-labelledby="tab-dns-kurallari-dugme" hidden>
 
   <section class="panelbox">
     <div class="panelbox-head">
@@ -254,18 +270,23 @@
     </div>
 
     <form id="kural-form" class="filtreler" autocomplete="off">
-      <label>DNS adı
+      <label class="oneri-alan">DNS adı
         <input id="k-hedef" type="text" placeholder="örn. instagram.com" required
-               list="k-hedef-oneriler" autocomplete="off">
-        <!-- Zaten kural olan hedefleri yazarken altta oner: aranan
-             ZATEN varsa boylece eklemeden once gorup tekrar yazmaz. -->
-        <datalist id="k-hedef-oneriler"></datalist>
+               autocomplete="off" role="combobox" aria-expanded="false"
+               aria-autocomplete="list" aria-controls="k-hedef-oneriler">
+        <!-- Oneri listesi. Eskiden <datalist>'ti: tarayici ok tusuna
+             basilinca KAYITLI TUM hedefleri birden aciyordu, yani
+             kullanicinin daha once yazdigi her sey listeleniyordu. Burada
+             liste yalnizca yazilan metin bir hedefin ICINDE geciyorsa ve
+             en az KHEDEF_ONERI_ESIGI karakter yazildiysa aciliyor
+             (bkz. app.js -> kHedefOnerileriGoster). -->
+        <ul id="k-hedef-oneriler" class="oneri-kutu" role="listbox" hidden></ul>
       </label>
       <label>Eşleme
         <select id="k-esleme">
-          <option value="benzeri">tüm benzerleri — tüm uzantılar + benzer adlar (örn. cdninstagram.com), uzantısız yazın</option>
+          <option value="benzeri" selected>tüm benzerleri — tüm uzantılar + benzer adlar (örn. cdninstagram.com), uzantısız yazın</option>
           <option value="tam">eşittir — yalnızca bu isim</option>
-          <option value="alt_alan_adlari" selected>benzeri — bu alan adı ve alt alan adları (www., cdn. vb.)</option>
+          <option value="alt_alan_adlari">benzeri — bu alan adı ve alt alan adları (www., cdn. vb.)</option>
         </select>
       </label>
       <label>Aksiyon
@@ -274,7 +295,25 @@
           <option value="deny">yönlendir — uyarı sayfası</option>
         </select>
       </label>
-      <button type="submit">Kural ekle</button>
+      <label class="oneri-alan">Kategori
+        <input id="k-kategori" type="text" autocomplete="off" role="combobox" aria-expanded="false"
+               aria-autocomplete="list" aria-controls="k-kategori-oneriler">
+        <!-- k-hedef-oneriler ile AYNI ozel oneri kutusu deseni (native
+             <datalist> KALDIRILDI -- tarayicilar buyuk/kucuk harf ve
+             bosluk/tire/alt-cizgi farkini guvenilir sekilde yok saymiyor,
+             bkz. app.js -> kategoriOnerileriGoster/kategoriIdCoz).
+             Kutu VAR OLAN kategorileri (okunabilir adiyla) onerir; hicbiri
+             uymuyorsa yazilan metin YENI bir kategori olarak kabul edilir. -->
+        <ul id="k-kategori-oneriler" class="oneri-kutu" role="listbox" hidden></ul>
+        <!-- Oneri kaynagi ve guven duzeyi burada gosterilir (bkz. app.js
+             -> kKategoriOneriGuncelle). Kullanici oneriyi hicbir zaman
+             SESSIZCE kabul etmis olmaz -- alan her zaman duzenlenebilir. -->
+        <span class="kova" id="k-kategori-ipucu"></span>
+      </label>
+      <!-- Metni duzenleme modunda "Kuralı güncelle" olur (bkz. app.js
+           -> kuralDuzenlemeyeAl). -->
+      <button type="submit" id="kural-kaydet">Kural ekle</button>
+      <button type="button" id="kural-vazgec" class="ghost" hidden>Vazgeç</button>
     </form>
 
     <!-- "Bu kural neleri kapatacak" onizlemesi: kural KAYDEDILMEDEN
@@ -288,7 +327,12 @@
         <thead>
           <tr>
             <th></th>
-            <th>DNS adı</th>
+            <!-- TEK SEFERLIK siralama tetikleyicisi (dosya yoneticisi
+                 sutun basligi gibi) -- tikladiginda listeyi A-Z oncelige
+                 gore yeniden yazar, ama SONRASINDA surukle-birak yine
+                 serbesttir (bkz. app.js -> kurallariAlfabetikSirala). -->
+            <th><button type="button" id="kural-az-sirala" class="linkgibi"
+                        title="Alfabetik sırala (A-Z) — tek seferlik, sonrasında yine sürükleyebilirsin">DNS adı ↕</button></th>
             <th>Eşleme</th>
             <th>Aksiyon</th>
             <th>Ekleyen</th>
@@ -309,7 +353,7 @@
      yonetimi AYRI bir sekmeye tasindi -- ikisi farkli kavramlar (tekil
      kural vs. topluca siniflandirma) ve ayni ekranda kullanicinin
      "bunlar ne" diye sasirmasina yol aciyordu. -->
-<main id="tab-siniflandirma" class="tabpane" hidden>
+<main id="tab-siniflandirma" class="tabpane" role="tabpanel" aria-labelledby="tab-siniflandirma-dugme" hidden>
 
   <section class="panelbox">
     <div class="panelbox-head">
@@ -399,9 +443,14 @@
     <div class="panelbox-head">
       <h2>Sınıflandırma</h2>
       <button id="kat-katalog" class="ghost">Servis kataloğunu indir</button>
+      <button id="kat-metarules" class="ghost" title="meta-rules-dat (AI/oyun) — elle tetiklenir, gece otomatik çalışmaz">meta-rules-dat indir</button>
     </div>
 
-    <div class="tablewrap">
+    <!-- "uzun": katalog indirildiginde burada binlerce satir olur; kutu
+         KENDI ICINDE dikey kayar, sayfayi asagi uzatmaz. Sonsuz kaydirma
+         sentinel'i de bu kutunun icinde oldugu icin IntersectionObserver
+         root olarak bu elemani aliyor (bkz. app.js). -->
+    <div class="tablewrap uzun" id="kat-girdiler-kutu">
       <table class="grid">
         <thead>
           <tr>
@@ -423,7 +472,7 @@
 </main>
 
 <!-- ---------------------------------------------------- FILTRE ATAMA (yonetici) -->
-<main id="tab-filtreatama" class="tabpane" hidden>
+<main id="tab-filtreatama" class="tabpane" role="tabpanel" aria-labelledby="tab-filtreatama-dugme" hidden>
 
   <section class="panelbox">
     <div class="panelbox-head">
@@ -432,6 +481,16 @@
     </div>
     <p id="atama-kayitli-filtreler" class="aciklama-metni"></p>
     <form id="atama-hedef-form" class="filtreler" autocomplete="off">
+      <!-- Yeni olusturulacak filtrenin ismi BURADAN da girilebilir --
+           "+ Yeni filtre olustur" tiklaninca acilan diyalogdaki isim
+           alanini (#preset-isim) bu deger ONCEDEN doldurur (bkz. app.js
+           -> atama-yeni-preset tiklama isleyicisi). Asil olusturma
+           (taban kategori + platform aksiyonlari) o diyalogda devam
+           eder -- tek bir satira sigacak kadar kucuk bir is degil. -->
+      <label>Filtre adı
+        <input id="atama-filtre-adi" type="text" maxlength="64"
+               placeholder="örn. misafir-sosyal-medya">
+      </label>
       <label>Hedef türü
         <select id="atama-tip">
           <option value="grup">Grup</option>
@@ -448,13 +507,17 @@
       <label id="atama-cihaz-alani" hidden>Cihaz
         <select id="atama-cihaz"></select>
       </label>
-      <button type="submit">New</button>
+      <!-- Eskiden "New" yaziyordu: ne yaptigini soylemiyordu ve asagidaki
+           "Kategori filtreleri" bolumu (Kaydet dugmesi orada) ancak buna
+           basilinca goruntulendigi icin kullanici Kaydet'i hic bulamiyordu. -->
+      <button type="submit">Filtreleri getir</button>
     </form>
   </section>
 
   <section class="panelbox" id="atama-kategoriler-bolum" hidden>
     <div class="panelbox-head">
       <h2>Kategori filtreleri</h2>
+      <span class="kova" id="atama-hedef-ozeti"></span>
     </div>
     <div class="tablewrap">
       <table class="grid">
@@ -462,12 +525,20 @@
         <tbody id="atama-listesi"></tbody>
       </table>
     </div>
+    <!-- Secimler artik ANINDA kaydedilmiyor: kullanici birkac kategoriyi
+         birden ayarlayip tek seferde kaydediyor. Dugme yalnizca
+         kaydedilmemis degisiklik varken etkin. -->
+    <div class="atama-arac-cubugu">
+      <button type="button" id="atama-kaydet" disabled>Kaydet</button>
+      <button type="button" id="atama-geri-al" class="ghost" hidden>Değişiklikleri geri al</button>
+      <span id="atama-durum" class="atama-durum" role="status"></span>
+    </div>
   </section>
 
 </main>
 
 <!-- ----------------------------------------------- KULLANICILAR (yonetici) -->
-<main id="tab-kullanicilar" class="tabpane" hidden>
+<main id="tab-kullanicilar" class="tabpane" role="tabpanel" aria-labelledby="tab-kullanicilar-dugme" hidden>
 
   <section class="panelbox">
     <h2>Yeni kullanıcı</h2>
@@ -566,6 +637,79 @@
 
 </main>
 
+<main id="tab-zaman-planlari" class="tabpane" role="tabpanel" aria-labelledby="tab-zaman-planlari-dugme" hidden>
+  <div class="panelbox">
+    <div class="panelbox-head">
+      <h2>Zaman planları</h2>
+      <button type="button" id="zp-yeni-tekil" class="ghost">+ Yeni tekil plan</button>
+      <button type="button" id="zp-yeni-birlesik" class="ghost">+ Yeni birleşik plan</button>
+    </div>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead><tr><th>İsim</th><th>Tür</th><th>İçerik</th><th></th></tr></thead>
+        <tbody id="zp-liste"></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+
+<dialog id="zp-tekil-kutu">
+  <form id="zp-tekil-form">
+    <div class="dialog-baslik">
+      <h2>Yeni tekil plan</h2>
+      <button type="button" class="dialog-kapat" id="zp-tekil-kapat" aria-label="Kapat">×</button>
+    </div>
+    <div class="dialog-govde">
+      <label>Plan ismi
+        <input id="zp-tekil-isim" type="text" required maxlength="64" placeholder="örn. Ders saatleri">
+      </label>
+      <fieldset>
+        <legend>Günler</legend>
+        <label><input type="checkbox" class="zp-gun" value="pzt"> Pazartesi</label>
+        <label><input type="checkbox" class="zp-gun" value="sal"> Salı</label>
+        <label><input type="checkbox" class="zp-gun" value="car"> Çarşamba</label>
+        <label><input type="checkbox" class="zp-gun" value="per"> Perşembe</label>
+        <label><input type="checkbox" class="zp-gun" value="cum"> Cuma</label>
+        <label><input type="checkbox" class="zp-gun" value="cmt"> Cumartesi</label>
+        <label><input type="checkbox" class="zp-gun" value="paz"> Pazar</label>
+      </fieldset>
+      <label>Başlangıç saati
+        <input id="zp-tekil-baslangic" type="time" required>
+      </label>
+      <label>Bitiş saati
+        <input id="zp-tekil-bitis" type="time" required>
+      </label>
+    </div>
+    <div id="zp-tekil-hata" class="hata" hidden></div>
+    <div class="dialog-dugmeler">
+      <button type="button" id="zp-tekil-vazgec" class="ghost">Vazgeç</button>
+      <button type="submit" id="zp-tekil-kaydet">Kaydet</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="zp-birlesik-kutu">
+  <form id="zp-birlesik-form">
+    <div class="dialog-baslik">
+      <h2>Yeni birleşik plan</h2>
+      <button type="button" class="dialog-kapat" id="zp-birlesik-kapat" aria-label="Kapat">×</button>
+    </div>
+    <div class="dialog-govde">
+      <label>Plan ismi
+        <input id="zp-birlesik-isim" type="text" required maxlength="64" placeholder="örn. Ders saatleri (tümü)">
+      </label>
+      <label>Üye planlar (tekil)
+        <select id="zp-birlesik-uyeler" multiple size="6" required></select>
+      </label>
+    </div>
+    <div id="zp-birlesik-hata" class="hata" hidden></div>
+    <div class="dialog-dugmeler">
+      <button type="button" id="zp-birlesik-vazgec" class="ghost">Vazgeç</button>
+      <button type="submit" id="zp-birlesik-kaydet">Kaydet</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="kategori-goruntule-kutu">
   <div class="dialog-baslik">
     <h2 id="kategori-goruntule-baslik">Kategori</h2>
@@ -627,6 +771,10 @@
           <thead><tr><th>Platform</th><th>Aksiyon</th></tr></thead>
           <tbody id="preset-platformlar"></tbody>
         </table>
+      </div>
+      <div id="preset-telemetri-uyari" class="sistem-uyari" hidden>
+        Bu platformu engellemek cihaz bildirimlerinin, sistem
+        güncellemelerinin veya saat senkronizasyonunun durmasına yol açabilir.
       </div>
     </div>
 
