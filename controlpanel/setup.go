@@ -197,6 +197,50 @@ func kesifZamanlayiciBaslat(store *storage.Store) (durdur func()) {
 	return func() { close(durdurCh) }
 }
 
+// katalogZamanlayiciBaslat, AdGuard servis katalogunu (+ v2fly
+// zenginlestirmesini) her gece 04:00'te otomatik yeniler -- kesif
+// zamanlayicisiyla (03:00) AYNI "her gece sabit saat" deseni, YARIM
+// SAAT KAYDIRILMIS: ikisi ayni anda tetiklenip GitHub'a/OpenObserve'e
+// gereksiz yuk bindirmesin.
+//
+// Onceden bu tamamen ELLE (panel dugmesi) tetikleniyordu -- AdGuard
+// listesi guncellendiginde biz FARKINDA OLMUYORDUK, kullanici tekrar
+// tekrar "indir"e basmak zorundaydi. Bu, o boslugu kapatiyor.
+//
+// BEST-EFFORT: basarisiz olursa (ag sorunu) yalnizca loglanir, bir
+// sonraki gece tekrar denenir -- panel kullanicisina hicbir hata
+// gostermez (arka plan islemi, kimse izlemiyor olabilir).
+func katalogZamanlayiciBaslat(store *storage.Store) (durdur func()) {
+	durdurCh := make(chan struct{})
+
+	go func() {
+		for {
+			simdi := time.Now()
+			hedef := time.Date(simdi.Year(), simdi.Month(), simdi.Day(), 4, 0, 0, 0, simdi.Location())
+			if !hedef.After(simdi) {
+				hedef = hedef.Add(24 * time.Hour)
+			}
+			select {
+			case <-time.After(time.Until(hedef)):
+				ctx, iptal := context.WithTimeout(context.Background(), 5*time.Minute)
+				servis, alanAdi, v2fly, hagezi, err := katalogYenile(ctx, store, false)
+				iptal()
+				if err != nil {
+					log.Warningf("otomatik katalog yenilemesi basarisiz: %v", err)
+				} else {
+					log.Infof("otomatik katalog yenilemesi: %d servis, %d alan adi (adguard) + %d alan adi (v2fly) + %d alan adi (hagezi)",
+						servis, alanAdi, v2fly, hagezi)
+					state.KurallariYenile()
+				}
+			case <-durdurCh:
+				return
+			}
+		}
+	}()
+
+	return func() { close(durdurCh) }
+}
+
 // loopbackAdres, dinleme adresinin yalnizca bu makineden erisilebilir
 // olup olmadigini soyler.
 func loopbackAdres(adres string) bool {
@@ -303,7 +347,7 @@ func setup(c *caddy.Controller) error {
 	DenetimYaziciAyarla(authStore.Denetle)
 
 	// Uzun omurlu baglantilarin oturumu yeniden dogrulayabilmesi icin.
-	OturumDogrulayiciAyarla(kimlik.OturumGecerliMi)
+	OturumDogrulayiciAyarla(kimlik.OturumKullanicisi)
 
 	// Cerezin Secure bayragi TEK yerden geliyor. Panel bugun duz HTTP
 	// konustugu icin false; TLS eklendiginde burasi true olacak ve
@@ -361,11 +405,24 @@ func setup(c *caddy.Controller) error {
 		return nil
 	})
 
+	// Katalog zamanlayicisi: AYNI RELOAD deseni, kesifDurdur ile birebir
+	// paralel (bkz. o yorum).
+	var katalogDurdur func()
+	c.OnStartup(func() error {
+		if store := state.Store(); store != nil {
+			katalogDurdur = katalogZamanlayiciBaslat(store)
+		}
+		return nil
+	})
+
 	// RELOAD'da dinleyici kapatilmiyor, yalnizca eski auth baglantisi
 	// kapaniyor. OnStartup zaten yeni handler'i takti.
 	c.OnShutdown(func() error {
 		if kesifDurdur != nil {
 			kesifDurdur()
+		}
+		if katalogDurdur != nil {
+			katalogDurdur()
 		}
 		dSink.Close()
 		authStore.Close()
@@ -482,6 +539,8 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKurallar)))
 	mux.Handle("POST /api/kurallar",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralEkle)))
+	mux.Handle("PUT /api/kurallar/{id}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralGuncelle)))
 	mux.Handle("DELETE /api/kurallar/{id}",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKuralSil)))
 	// "onizleme" LITERAL segment: Go 1.22 ServeMux daha ozgul deseni
@@ -499,8 +558,25 @@ func buildMux(kimlik *auth.Handlers) http.Handler {
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKategoriYaz)))
 	mux.Handle("DELETE /api/kategoriler/{domain}",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKategoriSil)))
+	// "kategori-toplu" LITERAL segment: {domain} ile aynı Go 1.22 ServeMux
+	// özgüllük ilkesi (bkz. "onizleme" yorumu, kural.go) -- kategori adı ile
+	// domain adı aynı desende çakışabileceği için ayrı bir yol öneki gerekti.
+	mux.Handle("DELETE /api/kategori-toplu/{kategori}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKategoriTopluSil)))
 	mux.Handle("POST /api/katalog/indir",
 		kimlik.YoneticiGerekir(http.HandlerFunc(handleKatalogIndir)))
+	mux.Handle("POST /api/katalog/metarules-indir",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleMetaRulesIndir)))
+	mux.Handle("GET /api/kategori-oneri",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleKategoriOneri)))
+	mux.Handle("GET /api/zaman-planlari",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleZamanPlanlari)))
+	mux.Handle("POST /api/zaman-planlari",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleZamanPlaniOlustur)))
+	mux.Handle("PUT /api/zaman-planlari/{id}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleZamanPlaniGuncelle)))
+	mux.Handle("DELETE /api/zaman-planlari/{id}",
+		kimlik.YoneticiGerekir(http.HandlerFunc(handleZamanPlaniSil)))
 
 	// Dilim 4: cihaz grubu, kategori presetleri, filtre atama.
 	mux.Handle("PUT /api/cihaz-gruplari/{ip}",

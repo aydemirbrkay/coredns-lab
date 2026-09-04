@@ -21,13 +21,27 @@ func handleFiltreAtama(w http.ResponseWriter, r *http.Request) {
 	}
 
 	kapsamTipi := r.URL.Query().Get("kapsam_tipi")
-	kapsam := r.URL.Query().Get("kapsam")
+	kapsamDegeri := r.URL.Query().Get("kapsam")
 
-	atamalar, err := store.PresetAtamalari(kapsamTipi, kapsam)
+	atamalar, err := store.PresetAtamalari(kapsamTipi, kapsamDegeri)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
+
+	// Kapsam SUNUCU TARAFINDA uygulaniyor -- handleKurallar ile AYNI ilke
+	// (bkz. o yorum): yalnizca CIHAZA ozel atamalar suzuluyor, grup
+	// atamalari kapsam disi kalmiyor.
+	kullaniciKapsam := kullaniciKapsami(r)
+	suzulmus := atamalar[:0:0]
+	for _, a := range atamalar {
+		if a.KapsamTipi == "cihaz" && !kapsamdaMi(kullaniciKapsam, a.Kapsam) {
+			continue
+		}
+		suzulmus = append(suzulmus, a)
+	}
+	atamalar = suzulmus
+
 	if atamalar == nil {
 		atamalar = []storage.PresetAtama{}
 	}
@@ -44,10 +58,11 @@ func handleFiltreAtamaYaz(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var govde struct {
-		KapsamTipi string `json:"kapsam_tipi"`
-		Kapsam     string `json:"kapsam"`
-		Kategori   string `json:"kategori"`
-		PresetID   *int64 `json:"preset_id"`
+		KapsamTipi   string `json:"kapsam_tipi"`
+		Kapsam       string `json:"kapsam"`
+		Kategori     string `json:"kategori"`
+		PresetID     *int64 `json:"preset_id"`
+		ZamanPlaniID *int64 `json:"zaman_plani_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&govde); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("govde cozulemedi: %w", err))
@@ -67,6 +82,7 @@ func handleFiltreAtamaYaz(w http.ResponseWriter, r *http.Request) {
 		if err := store.AtamaYap(storage.PresetAtama{
 			KapsamTipi: govde.KapsamTipi, Kapsam: govde.Kapsam,
 			Kategori: govde.Kategori, PresetID: *govde.PresetID,
+			ZamanPlaniID: govde.ZamanPlaniID,
 		}, u.Ad); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
