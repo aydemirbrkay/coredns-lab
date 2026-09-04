@@ -23,8 +23,10 @@ func init() { plugin.Register("dnsfilter", setup) }
 // ihtiyac duydugu port hala uyariSunucusuBaslat'in bir fonksiyon
 // argumani (bkz. uyari.go) -- yalnizca Corefile'a DISA acilmiyor.
 type config struct {
-	uyariIP   net.IP
-	uyariIPv6 net.IP
+	uyariIP    net.IP
+	uyariIPv6  net.IP
+	ipucuSiyir bool
+	echSiyir   bool
 }
 
 // setup, Corefile'da "dnsfilter" satiri gorulunce cagrilir.
@@ -32,8 +34,10 @@ type config struct {
 // Corefile sozdizimi:
 //
 //	dnsfilter {
-//	    uyari_ip   192.168.1.10
-//	    uyari_ipv6 fd00::1
+//	    uyari_ip     192.168.1.10
+//	    uyari_ipv6   fd00::1
+//	    ipucu_siyir  on
+//	    ech_siyir    on
 //	}
 //
 // Kisa bicim de var: "dnsfilter 192.168.1.10"
@@ -46,7 +50,10 @@ func setup(c *caddy.Controller) error {
 		return plugin.Error("dnsfilter", err)
 	}
 
-	f := &DNSFilter{UyariIP: cfg.uyariIP, UyariIPv6: cfg.uyariIPv6}
+	f := &DNSFilter{
+		UyariIP: cfg.uyariIP, UyariIPv6: cfg.uyariIPv6,
+		IpucuSiyir: cfg.ipucuSiyir, EchSiyir: cfg.echSiyir,
+	}
 
 	// Bos bir kume ile basliyoruz: kurallar yuklenene kadar hicbir sey
 	// engellenmez. Bu, "varsayilan izin" ilkesinin acilis anindaki
@@ -177,9 +184,15 @@ func kurallariYukle(f *DNSFilter) {
 		log.Errorf("cihaz gruplari okunamadi, mevcut kume kullanilmaya devam ediyor: %v", err)
 		return
 	}
+	zamanPlanlari, err := store.ZamanPlanlariHaritasi()
+	if err != nil {
+		log.Errorf("zaman planlari okunamadi, mevcut kume kullanilmaya devam ediyor: %v", err)
+		return
+	}
 
 	d := bosGlobalDurum()
 	d.CihazGruplari = cihazGruplari
+	d.ZamanPlanlari = zamanPlanlari
 
 	for _, g := range girdiler {
 		d.Siniflandirmalar.Ekle(g.Domain, Siniflandirma{
@@ -221,6 +234,9 @@ func kurallariYukle(f *DNSFilter) {
 		if d.BenzeriOtomatlari[kapsam] == nil {
 			d.BenzeriOtomatlari[kapsam] = domainmatch.YeniOtomat[storage.Kural]()
 		}
+		if d.BenzeriBilinenDomainleri[kapsam] == nil {
+			d.BenzeriBilinenDomainleri[kapsam] = domainmatch.Yeni[storage.Kural]()
+		}
 
 		switch {
 		case k.HedefTipi == "servis":
@@ -228,22 +244,56 @@ func kurallariYukle(f *DNSFilter) {
 		case k.HedefTipi == "kategori":
 			d.KategoriKurallari[kapsam][k.Hedef] = k
 		case k.HedefTipi == "domain" && k.Esleme == "benzeri":
-			if alanlar, biliniyor := servisAlanAdlari[k.Hedef]; biliniyor {
-				// BILINEN MARKA KISAYOLU: token bir servis kimligiyle
-				// BIREBIR ayniysa alt dize aramasi HIC KULLANILMAZ --
-				// servisin KENDI alan adlari (sonek eslesmesiyle) trie'ye
-				// eklenir. "x" gibi kisa bir token boylece rastgele
-				// alan adlarini degil, YALNIZCA bilinen X alan adlarini
-				// kapsar.
+			// BILINEN MARKA GENISLEMESI: token bir servis kimligiyle
+			// BIREBIR ayniysa servisin KENDI alan adlari (sonek
+			// eslesmesiyle) DE AYRI bir trie'ye eklenir -- bilinen
+			// domainler icin daha ozgul/hizli bir eslesme yolu. d.Kurallar
+			// DEGIL BenzeriBilinenDomainleri: ayni trie'ye yazilsaydi
+			// kullanicinin BU ALAN ADI icin yazdigi GERCEK bir kuralla
+			// (farkli DB satiri, ayni trie anahtari) carpisir, "son
+			// yuklenen kazanir" olurdu (bkz. BenzeriBilinenDomainleri
+			// yorumu, filter.go).
+			alanlar, biliniyor := servisAlanAdlari[k.Hedef]
+			if biliniyor {
 				for _, alan := range alanlar {
-					d.Kurallar[kapsam].Ekle(alan, k)
+					d.BenzeriBilinenDomainleri[kapsam].Ekle(alan, k)
 				}
-			} else {
-				// BILINMEYEN/OZEL MARKA: alt dize aramasina Aho-Corasick
-				// ile eklenir -- "twitch.qgl" gibi henuz katalogda
-				// olmayan TLD varyantlarini da yakalar (bkz. PSL kimlik
-				// etiketi daraltmasi, cozumleKapsamda).
+			}
+			// ALT DIZE ARAMASI HER ZAMAN EKLENIR -- servis biliniyor
+			// olsun ya da olmasin. ONCEDEN yalnizca BILINMEYEN markalar
+			// icin ekleniyordu ve bu, RAHATSIZ EDICI bir kararsizliga
+			// yol aciyordu: kullanici "zzmarka" icin bir kural koydugunda
+			// marka HENUZ katalogda yoktu, alt dize aramasi TUM
+			// varyantlari ("zzmarka-giris.tk" gibi) yakaliyordu. Marka
+			// SONRADAN (kesif onayi ya da katalog guncellemesi ile)
+			// "bilinen" hale gelince alt dize aramasi SESSIZCE devreden
+			// cikiyordu -- yani ARKA PLANDA calisan bir liste guncellemesi,
+			// kullanicinin koydugu engelin bir kismini SESSIZCE kaldirmis
+			// oluyordu. Artik kapsam yalnizca BUYUYEBILIR, kucule­mez.
+			//
+			// KISA TOKEN ISTISNASI: domainmatch.AsgariMarkaTokenUzunlugu'ndan
+			// kisa token'lar (orn. "x") alt dize aramasina EKLENMEZ --
+			// PSL kimlik etiketi ("example" gibi, bkz. cozumleKapsamda)
+			// icinde bile alakasiz sekilde ALT DIZE olarak gecebilirler.
+			if len(k.Hedef) >= domainmatch.AsgariMarkaTokenUzunlugu {
 				d.BenzeriOtomatlari[kapsam].Ekle(k.Hedef, k)
+			} else if !biliniyor {
+				// HAYALET KURAL (kanit tabanli denetimde bulundu, bkz.
+				// TestHakemKisaKatalogluTokenKatalogSilininceHayaletOlurMu):
+				// kural OLUSTURULURKEN kisa+katalogsuz token'lar zaten
+				// reddediliyor (bkz. storage.benzeriTokenEtkisizMi), ama bu
+				// kural o zaman kisa+KATALOGLU idi ve SONRADAN katalog
+				// satiri silinmis (USOM/kesif guncellemesi, elle silme) olabilir
+				// -- boyle bir kural artik NE otomatta (kisa) NE bilinen-domain
+				// trie'sinde (katalog yok) bulunur, panelde aktif gorunmeye
+				// devam eder ama fiilen hicbir seyi eslestirmez. Ustune
+				// yazilamaz (kural bu yuklemede degil, gecmiste olusturuldu) --
+				// tek yapilabilecek GORUNUR KILMAK, yoneticinin kurali elle
+				// duzeltmesi/silmesi icin.
+				log.Warningf("plugin/dnsfilter: kural id=%d (benzeri: %q) etkisiz -- "+
+					"token asgari uzunluktan kisa ve artik hicbir servis katalogunda kayitli degil; "+
+					"kural panelde aktif gorunuyor ama hicbir sorguyu eslestirmiyor, elle duzeltin/silin",
+					k.ID, k.Hedef)
 			}
 		default:
 			d.Kurallar[kapsam].Ekle(k.Hedef, k)
@@ -278,14 +328,26 @@ func kurallariYukle(f *DNSFilter) {
 }
 
 func parse(c *caddy.Controller) (config, error) {
-	var cfg config
+	// ipucuSiyir/echSiyir VARSAYILAN ACIK (bkz. DNSFilter.IpucuSiyir/
+	// EchSiyir yorumu, filter.go): kullanicinin bunlari Corefile'a hic
+	// yazmasi gerekmez, yalnizca "off" ile bilincli olarak kapatabilir.
+	cfg := config{ipucuSiyir: true, echSiyir: true}
 
 	for c.Next() { // "dnsfilter"
 		// Kisa bicim: dnsfilter 192.168.1.10
+		//
+		// YALNIZCA IPv4: kisayol cfg.uyariIP'yi (UyariIP) dolduruyor ve
+		// yonlendir() bunu YALNIZCA A sorgularinda To4() ile kullaniyor --
+		// bir IPv6 adresi burada To4()==nil doner, uyari sayfasi HICBIR
+		// ZAMAN gosterilmeden A sorgusu icin BOS NOERROR donerdi ("deny"
+		// aksiyonu fiilen etkisiz olurdu, bkz.
+		// TestDenetimKisaBicimIPv6Dogrulamasi). Uzun bicimdeki uyari_ip
+		// ayari zaten AYNI kisitla dogrulaniyor (asagida); kisayol da ayni
+		// kurala tabi olmali -- IPv6 icin uyari_ipv6 blok bicimi kullanilir.
 		if c.NextArg() && c.Val() != "{" {
 			ip := net.ParseIP(c.Val())
-			if ip == nil {
-				return cfg, c.Errf("gecersiz uyari adresi: %q", c.Val())
+			if ip == nil || ip.To4() == nil {
+				return cfg, c.Errf("gecersiz uyari adresi (IPv4 olmali): %q", c.Val())
 			}
 			cfg.uyariIP = ip
 			continue
@@ -327,6 +389,30 @@ func parse(c *caddy.Controller) (config, error) {
 					return cfg, c.Errf("uyari_ipv6 gecerli bir IPv6 adresi olmali: %q", c.Val())
 				}
 				cfg.uyariIPv6 = ip
+			case "ipucu_siyir":
+				if !c.NextArg() {
+					return cfg, c.ArgErr()
+				}
+				switch c.Val() {
+				case "on":
+					cfg.ipucuSiyir = true
+				case "off":
+					cfg.ipucuSiyir = false
+				default:
+					return cfg, c.Errf("ipucu_siyir 'on' ya da 'off' olmali: %q", c.Val())
+				}
+			case "ech_siyir":
+				if !c.NextArg() {
+					return cfg, c.ArgErr()
+				}
+				switch c.Val() {
+				case "on":
+					cfg.echSiyir = true
+				case "off":
+					cfg.echSiyir = false
+				default:
+					return cfg, c.Errf("ech_siyir 'on' ya da 'off' olmali: %q", c.Val())
+				}
 			default:
 				return cfg, c.Errf("bilinmeyen dnsfilter ayari %q", c.Val())
 			}

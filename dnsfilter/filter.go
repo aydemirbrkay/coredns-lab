@@ -13,14 +13,93 @@
 // ALTIN KURAL KORUNUYOR: bu yolda veritabani sorgusu, ag cagrisi ya da
 // kilit YOK. Kurallar bellekte bir tree'de duruyor ve degisiklikte
 // atomik olarak takas ediliyor.
+//
+// # ONCELIK SOZLESMESI (kanit tabanli denetim sonrasi yazildi)
+//
+// Bir sorgu icin HANGI kuralin uygulanacagini belirleyen TUM kurallar
+// burada toplu: dagitilmis yorumlar zamanla sozlesmeden sapabilir, bu
+// yuzden "kesin dogru" olan TEK yer burasidir. Kod bu sozlesmeYLE
+// CELISIRSE kod hatalidir.
+//
+//  1. KATMAN SIRASI (cozumleKapsamda), en ozgulden en genele:
+//     a. tekil alan adi kurali -- kullanicinin KENDI yazdigi (trie, en
+//     uzun sonek kazanir)
+//     b. "benzeri" kuralinin BILINEN SERVIS genislemesi (ayri trie,
+//     BenzeriBilinenDomainleri -- bkz. o alanin yorumu, (a) ile ASLA
+//     ayni anahtara yazilmaz)
+//     c. "benzeri" (marka kelimesi) kurali, alt dize aramasi (otomat)
+//     d. servis kurali
+//     e. kategori kurali
+//     Bir ust katmanda eslesme varsa alt katmanlar HIC denenmez.
+//
+//  2. KAPSAM SIRASI (kapsamSirasi), katman sirasindan BAGIMSIZ, DAHA
+//     ONCE uygulanir: cihaza ozel kurallar (kapsam_tipi=cihaz) -> cihazin
+//     grubuna ait kurallar (varsa) -> global. Her kapsamin KENDI icinde
+//     yukaridaki 4 katman sirasiyla denenir; bir kapsamda HICBIR katmanda
+//     eslesme yoksa bir SONRAKI (daha genel) kapsama gecilir.
+//
+//  3. ESLEME MODU (yalniz domain kurallari, esleme alani):
+//     - "tam": sorgu hedefle BIREBIR ayniysa uygulanir. Sorgu bir alt
+//     alan adiysa BU KURAL O SORGUYA HIC UYGULANMAZ -- ama trie'deki
+//     DAHA GENEL bir kural (varsa) hala denenir (bkz. domainmatch.BulUygun).
+//     Yani "ornek.com bloklu, cdn.ornek.com'a tam/allow istisnasi" kurulumunda
+//     "a.cdn.ornek.com" istisnanin ALTINDA kalir ve YINE ENGELLIDIR --
+//     istisna yalnizca KENDI tam adini acar, altindaki her seyi degil.
+//     - "alt_alan_adlari" (varsayilan): hedef VE tum alt alan adlari.
+//     - "benzeri": hedef bir ALAN ADI degil bir MARKA KELIMESI'dir; o
+//     kelime PSL kimlik etiketinde (kayitli-alan etiketi) GECEN her
+//     sorguyu kapsar -- hangi uzantida olursa olsun. Marka BILINEN bir
+//     servisse (katalogda kendi domainleri varsa) o domainler AYRICA
+//     (ek olarak, YERINE DEGIL) trie'ye eklenir; bu yalnizca bilinen
+//     domainler icin daha ozgul/hizli bir yol saglar, alt dize aramasini
+//     ASLA DEVRE DISI BIRAKMAZ. Kapsam boylece yalnizca BUYUYEBILIR --
+//     bir katalog guncellemesi kullanicinin koydugu bir engeli KISMEN
+//     dahi KALDIRAMAZ (bkz. TestBenzeriKuralininKapsamiKatalogGuncellemesiyleKuculmez).
+//
+//  4. CNAME ZINCIRI (cevabiZincirIleGonder, cname.go): yalnizca SORGUNUN
+//     KENDI karari KESIN DEGILKEN devreye girer. "Kesin" = block/deny
+//     (ServeDNS zaten bu fonksiyona hic girmeden doner) VEYA kullanicinin
+//     BU SORGU icin yazdigi acik bir kuralla varilan "allow" (KuralID
+//     dolu) -- boyle bir istisna zincir taramasindan MUAFTIR, aksi halde
+//     Allow'un siddeti (0) her zincir eslesmesinden dusuk kalip acik
+//     istisnayi ezerdi (bkz. TestDenetimCnameZinciriAcikIstisnayiEziyorMu).
+//     Geriye kalan KARARSIZ durumlarda (kural yok/varsayilan izin, ya da
+//     watch) TUM zincir taranir ve EN KISITLAYICI (Block > Deny > Watch >
+//     Allow, bkz. internal/karar.Siddet) sonucu bulunur; bu sonuc
+//     sorgunun kendi karariNI YALNIZCA DAHA KISITLAYICIYSA degistirir.
+//     Aksiyon degisse BILE siniflandirma (kategori/servis) SORGUNUN
+//     KENDISINDEN gelmeye devam eder -- sorgu zaten siniflandirilmissa bu
+//     bilgi zincir hedefinin (cogu zaman siniflandirilmamis bir ara
+//     halka) BOS degeriyle SESSIZCE SILINMEZ; yalnizca sorgu hic
+//     siniflandirilmamissa zincir hedefinin siniflandirmasina dusulur
+//     (bkz. TestDenetimZincirKarariSiniflandirmayiSiliyorMu).
+//
+//  5. ONCELIK ALANI (storage.Kural.Oncelik) KARAR MOTORUNU ETKILEMEZ.
+//     Panelde surukle-birak yalnizca GORSEL/liste sirasidir. BilinclI
+//     bir tercih: (a) ayni (hedef_tipi, hedef, kapsam_tipi, kapsam)
+//     ikilisi icin veritabaninda BENZERSIZLIK KISITI var (idx_kural_hedef),
+//     yani DOGRUDAN yazilan iki FARKLI kural asla ayni trie anahtarina
+//     carpismaz -- bir "eskisi mi yenisi mi kazanir" sorusu hic OLUSMAZ.
+//     Bu kisit "benzeri" kuralinin KENDI hedefini (orn. "instagram")
+//     kapsar, o kuralin URETTIGI katalog genislemesini (orn.
+//     "instagram.com") DEGIL -- o yuzden genisleme AYRI bir trie'de
+//     tutulur (bkz. BenzeriBilinenDomainleri yorumu); aksi halde
+//     store.Kurallar()'in ORDER BY oncelik siralamasi trie yukleme
+//     sirasini degistirir, "son yuklenen kazanir" yoluyla Oncelik'i
+//     ARKA KAPIDAN karar motoruna sizdirirdi (bkz.
+//     TestDenetimOncelikKararMotorunuEtkiliyorMu -- bu sizinti bulunup
+//     KAPATILDI). (b) FARKLI hedefler arasindaki oncelik zaten yukaridaki
+//     1-5 numarali kurallarla TAM ve TUTARLI sekilde belirleniyor.
+//     Oncelik'i AYRICA bir karar ekseni yapmak sozlesmeyi
+//     BASITLESTIRMEK yerine KARMASIKLASTIRIRDI.
 package dnsfilter
 
 import (
 	"context"
 	"net"
 	"strconv"
-	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/coredns/coredns/plugin"
 	clog "github.com/coredns/coredns/plugin/pkg/log"
@@ -31,6 +110,11 @@ import (
 	"github.com/aydemirbrkay/coredns-lab/internal/karar"
 	"github.com/aydemirbrkay/coredns-lab/storage"
 )
+
+// simdiIcinde, "su an" icin gosterge -- testler Europe/Istanbul disinda
+// sabit bir zamana ihtiyac duydugunda degistirir (bkz.
+// dnsfilter/zamanplani_test.go). Uretimde time.Now.
+var simdiIcinde = time.Now
 
 var log = clog.NewWithPlugin("dnsfilter")
 
@@ -64,6 +148,38 @@ type DNSFilter struct {
 	// birakmak olurdu.
 	UyariIP   net.IP
 	UyariIPv6 net.IP
+
+	// IpucuSiyir, HTTPS/SVCB (tip 65/64) cevaplarindaki ipv4hint/ipv6hint
+	// parametrelerini cevap istemciye gitmeden CIKARIR (bkz. cname.go
+	// ipucuSiyir). VARSAYILAN ACIK.
+	//
+	// NEDEN: bu ipuclari istemcinin (tarayici/isletim sistemi) o alan adi
+	// icin AYRI bir A/AAAA sorgusu YAPMADAN dogrudan bir IP'ye
+	// baglanmasina izin verir (RFC 9460, tam da bu performans icin
+	// tasarlandi). IKI sonucu var: (1) o baglanti bizim
+	// gorunurlugumuzun/kurallarimizin DISINDA kalir -- kanit tabanli
+	// denetimde bulundu (bkz. docs/denetim-2026-09-02.md §6.0): gercek
+	// trafikte sorgularin %41'i HTTPS tipiydi ve bunlarin HICBIRINDE
+	// cevap IP'si kayda gecmedi (querylog yalniz A/AAAA topluyor); (2)
+	// ipucu siyrilinca istemci GERCEK bir A/AAAA sorgusu yapmak ZORUNDA
+	// kalir -- bu sorgu hem kurallarimizdan GECER hem normal sekilde
+	// KAYDA GECER, yani ayni degisiklik hem gorunurluk kor noktasini hem
+	// bu spesifik atlatma yolunu KAPATIR.
+	IpucuSiyir bool
+
+	// EchSiyir, HTTPS/SVCB cevaplarindaki "ech" (Encrypted Client Hello,
+	// RFC 9460 SvcParam key=5) parametresini cevap istemciye gitmeden
+	// CIKARIR (bkz. cname.go ipucuSiyir). VARSAYILAN ACIK.
+	//
+	// NEDEN: ECH, TLS 1.3'un SNI'ı (baglanilan sunucu adini) bile
+	// SIFRELEYEN bir uzantisi -- yalnizca DNS seviyesinde engelleme
+	// atlatmasi degil, gelecekteki M8'in (paket dinleyerek SNI dogrulama)
+	// temel varsayimini da kirar: ECH acikken paket dinleyerek "gercekten
+	// hangi siteye baglanildi" GORULEMEZ. Bu parametre cevaptan
+	// cikarilirsa istemci ECH'i ETKINLESTIREMEZ, TLS ClientHello'daki SNI
+	// DUZ METIN kalir -- orijinal proje planinin M7 Adim 3'u tam olarak
+	// buydu (bkz. proje-kilavuzu.md), simdiye kadar hic uygulanmamisti.
+	EchSiyir bool
 
 	// durum, kurallar ve siniflandirmalarin DEGISMEZ anlik goruntusu.
 	// Salt okunur kabul edilir; guncelleme yeni bir kume insa edip
@@ -110,33 +226,56 @@ type FiltreDurumu struct {
 	KategoriKurallari map[string]map[string]storage.Kural
 
 	// BenzeriOtomatlari, "benzeri" (marka kelimesi) kurallari icin kapsam
-	// basina Aho-Corasick otomati. YALNIZCA token BILINEN BIR SERVISE
-	// KARSILIK GELMIYORSA buraya girer (bkz. kurallariYukle) -- bilinen
-	// markalar (instagram, twitch, x...) icin servisin KENDI alan adlari
-	// dogrudan Kurallar trie'sine eklenir, boylece "x" gibi kisa bir
-	// marka rastgele alan adlarini alt dize olarak yakalamaz (bkz.
-	// proje raporu, "bilinen marka kisayolu").
+	// basina Aho-Corasick otomati -- ALT DIZE aramasi, token BILINEN bir
+	// servise karsilik gelsin ya da gelmesin HER ZAMAN buraya girer (bkz.
+	// kurallariYukle, TestBenzeriKuralininKapsamiKatalogGuncellemesiyleKuculmez).
 	//
 	// Aranan metin sorgunun TAMAMI DEGIL, PSL ile cikarilan KIMLIK
 	// ETIKETIDIR (bkz. pslOrnegi, cozumleKapsamda) -- "mail.google.com"
 	// sorgusunda "mail" tokeni aranmiyor, yalniz "google" aranan alan.
 	BenzeriOtomatlari map[string]*domainmatch.Otomat[storage.Kural]
 
+	// BenzeriBilinenDomainleri, "benzeri" token'i BILINEN bir servis
+	// kimligiyle BIREBIR ayniysa (orn. "instagram") o servisin KENDI
+	// katalog alan adlari icin kapsam basina AYRI bir trie. Yalnizca
+	// bilinen domainler icin BenzeriOtomatlari'na ek, daha ozgul/hizli bir
+	// eslesme yolu -- otomati ASLA devre disi birakmaz.
+	//
+	// NEDEN Kurallar TRIE'SINDEN AYRI (kanit tabanli denetimde bulundu,
+	// bkz. TestDenetimBenzeriTrieCarpismasiIstisnayiYutuyorMu): ayni trie'ye
+	// yazilsaydi, kullanicinin AYNI alan adi icin yazdigi GERCEK bir kural
+	// (orn. "instagram.com'a acik istisna") ile bu OTOMATIK katalog
+	// genislemesi AYNI anahtara carpisir, "son yuklenen kazanir" olurdu --
+	// depo (storage.KuralEkle) iki FARKLI DB satirinin ayni hedefe
+	// carpismasini engeller (idx_kural_hedef) ama bu ikisi FARKLI DB
+	// satirlaridir (biri hedef="instagram" biri hedef="instagram.com"),
+	// o kisit burada devreye girmez. Ayri trie bu carpismayi YAPISAL olarak
+	// imkansiz kilar: cozumleKapsamda ONCE Kurallar'a (kullanicinin KENDI
+	// yazdigi kural) bakar, yalnizca orada eslesme yoksa buraya duser.
+	BenzeriBilinenDomainleri map[string]*domainmatch.Trie[storage.Kural]
+
 	// CihazGruplari, client_ip -> grup. Cihazin grubu yoksa (haritada
 	// yoksa) eslesme dogrudan global'e duser.
 	CihazGruplari map[string]string
+
+	// ZamanPlanlari, zaman planlarinin GLOBAL (kapsamdan bagimsiz)
+	// haritasi -- bir plan tanimi hangi kapsamdan sorgulanirsa
+	// sorgulansin AYNI. bkz. kuralZamanAktif.
+	ZamanPlanlari map[int64]storage.ZamanPlani
 }
 
 // bosGlobalDurum, yalnizca global kapsamda bos koleksiyonlarla baslayan
 // bir FiltreDurumu kurar. Ilk acilis (setup.go) VE testler bunu kullanir.
 func bosGlobalDurum() *FiltreDurumu {
 	return &FiltreDurumu{
-		Kurallar:          map[string]*domainmatch.Trie[storage.Kural]{kapsamGlobal: domainmatch.Yeni[storage.Kural]()},
-		Siniflandirmalar:  domainmatch.Yeni[Siniflandirma](),
-		ServisKurallari:   map[string]map[string]storage.Kural{kapsamGlobal: {}},
-		KategoriKurallari: map[string]map[string]storage.Kural{kapsamGlobal: {}},
-		BenzeriOtomatlari: map[string]*domainmatch.Otomat[storage.Kural]{kapsamGlobal: domainmatch.YeniOtomat[storage.Kural]()},
-		CihazGruplari:     map[string]string{},
+		Kurallar:                 map[string]*domainmatch.Trie[storage.Kural]{kapsamGlobal: domainmatch.Yeni[storage.Kural]()},
+		Siniflandirmalar:         domainmatch.Yeni[Siniflandirma](),
+		ServisKurallari:          map[string]map[string]storage.Kural{kapsamGlobal: {}},
+		KategoriKurallari:        map[string]map[string]storage.Kural{kapsamGlobal: {}},
+		BenzeriOtomatlari:        map[string]*domainmatch.Otomat[storage.Kural]{kapsamGlobal: domainmatch.YeniOtomat[storage.Kural]()},
+		BenzeriBilinenDomainleri: map[string]*domainmatch.Trie[storage.Kural]{kapsamGlobal: domainmatch.Yeni[storage.Kural]()},
+		CihazGruplari:            map[string]string{},
+		ZamanPlanlari:            map[int64]storage.ZamanPlani{},
 	}
 }
 
@@ -195,23 +334,24 @@ func (f *DNSFilter) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 		// adi bastan engelli degil" -- engelleme YALNIZCA kullanici
 		// kararidir. Yine de cevaba (CNAME zincirine) bakmadan gecemeyiz --
 		// bkz. cevabiZincirIleGonder.
-		f.karariYaz(ctx, karar.Allow, storage.Kural{}, sinif)
-		return f.cevabiZincirIleGonder(ctx, w, r, st, d)
+		sorgununKarari := f.karariYaz(ctx, karar.Allow, storage.Kural{}, sinif)
+		return f.cevabiZincirIleGonder(ctx, w, r, st, d, sorgununKarari)
 	}
 
+	var sorgununKarari karar.Karar
 	switch kural.Aksiyon {
 	case karar.Block:
 		f.karariYaz(ctx, karar.Block, kural, sinif)
-		return f.nxdomain(w, r)
+		return f.nxdomain(st)
 
 	case karar.Deny:
 		f.karariYaz(ctx, karar.Deny, kural, sinif)
-		return f.yonlendir(w, r, st.QType())
+		return f.yonlendir(st)
 
 	case karar.Watch:
 		// Aksiyon YOK: yalnizca kayitta etiketlenir. Gorunurluk amacli --
 		// "bu alan adini izliyorum" demenin sorguyu bozmadan yolu.
-		f.karariYaz(ctx, karar.Watch, kural, sinif)
+		sorgununKarari = f.karariYaz(ctx, karar.Watch, kural, sinif)
 
 	default:
 		// "allow" (istisna kurali) ve bilinmeyen degerler. Bilinmeyen bir
@@ -222,13 +362,13 @@ func (f *DNSFilter) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			log.Warningf("bilinmeyen aksiyon %q (kural id=%d, hedef=%q); izin verildi",
 				kural.Aksiyon, kural.ID, kural.Hedef)
 		}
-		f.karariYaz(ctx, karar.Allow, kural, sinif)
+		sorgununKarari = f.karariYaz(ctx, karar.Allow, kural, sinif)
 	}
 
 	// Block/Deny disindaki her yolda (kural yok / watch / allow) cevap
 	// bize ulasacak -- CNAME zincirini de kontrol etmeden istemciye
 	// gecirmeyelim (bkz. cevabiZincirIleGonder).
-	return f.cevabiZincirIleGonder(ctx, w, r, st, d)
+	return f.cevabiZincirIleGonder(ctx, w, r, st, d, sorgununKarari)
 }
 
 // cozumle, bir sorgu icin gecerli kurali bulur.
@@ -277,18 +417,36 @@ func (d *FiltreDurumu) kapsamSirasi(clientIP string) []string {
 }
 
 func (d *FiltreDurumu) cozumleKapsamda(qname string, sinif Siniflandirma, kapsam string) (storage.Kural, bool) {
-	if trie := d.Kurallar[kapsam]; trie != nil {
-		if k, ok := trie.Bul(qname); ok {
-			if k.Esleme != "tam" || qnameTamEslesiyor(qname, k.Hedef) {
-				return k, true
-			}
-		}
+	// BulUygun (Bul DEGIL): "tam" eslemeli bir kural sorguyla birebir
+	// tutmuyorsa o kayit ATLANIP daha genel kuralla devam edilmeli.
+	// Duz Bul yalnizca en ozgul kaydi donduruyordu; sonucta "ornek.com
+	// engelli, cdn.ornek.com istisna (tam)" kurulumunda
+	// "a.cdn.ornek.com" hicbir kurala carpmadan SERBEST kaliyordu.
+	//
+	// Kurallar (kullanicinin KENDI yazdigi) ile BenzeriBilinenDomainleri
+	// (benzeri kuralinin katalog genislemesi) AYRI trie'ler (carpisma
+	// onlemi, bkz. BenzeriBilinenDomainleri yorumu) -- ama "en uzun sonek
+	// kazanir" ilkesi bu ikisi ARASINDA da gecerli olmali, yoksa
+	// kullanicinin DAHA GENEL bir kurali (orn. "akamai.net" allow)
+	// genislemenin DAHA OZGUL bir kaydini (orn. "instagram-cdn.akamai.net"
+	// block) HER ZAMAN ezer, ozgulluk sirasi TERSINE doner (kanit tabanli
+	// denetimde bulundu, bkz. TestHakemDahaGenelKullaniciKuraliBenzeriGenislemesiniEziyorMu).
+	// Derinlikler ESITSE (ayni TAM alan adi -- DENETIM-1 senaryosu)
+	// kullanicinin KENDI kurali kazanir: asagidaki ">" (">=" DEGIL) bunu
+	// saglar.
+	kOzel, dOzel, okOzel := d.Kurallar[kapsam].BulUygunDerinlik(qname, kuralUygulanabilir)
+	if kGenisleme, dGenisleme, okGenisleme := d.BenzeriBilinenDomainleri[kapsam].BulUygunDerinlik(qname, nil); okGenisleme && (!okOzel || dGenisleme > dOzel) {
+		kOzel, okOzel = kGenisleme, true
 	}
-	// "benzeri" katmani: trie'den DAHA GENEL ama servis/kategoriden DAHA
-	// OZGUL. Aranan metin sorgunun TAMAMI degil PSL ile cikarilan KIMLIK
-	// ETIKETI -- "mail.google.com" icin "google", "video-edge.twitch.qql"
-	// icin "twitch". Boylece "mail" gibi bir token yanlislikla her mail.*
-	// alt alan adini yakalamaz (bkz. filter.go BenzeriOtomatlari yorumu).
+	if okOzel {
+		return kOzel, true
+	}
+	// "benzeri" alt dize katmani: bilinen-domain trie'sinden DAHA GENEL
+	// ama servis/kategoriden DAHA OZGUL. Aranan metin sorgunun TAMAMI
+	// degil PSL ile cikarilan KIMLIK ETIKETI -- "mail.google.com" icin
+	// "google", "video-edge.twitch.qql" icin "twitch". Boylece "mail" gibi
+	// bir token yanlislikla her mail.* alt alan adini yakalamaz (bkz.
+	// filter.go BenzeriOtomatlari yorumu).
 	if otomat := d.BenzeriOtomatlari[kapsam]; otomat != nil {
 		if etiket := pslOrnegi.KimlikEtiketi(qname); etiket != "" {
 			if k, ok := otomat.Bul(etiket); ok {
@@ -297,47 +455,83 @@ func (d *FiltreDurumu) cozumleKapsamda(qname string, sinif Siniflandirma, kapsam
 		}
 	}
 	if sinif.ServisID != "" {
-		if k, ok := d.ServisKurallari[kapsam][sinif.ServisID]; ok {
+		if k, ok := d.ServisKurallari[kapsam][sinif.ServisID]; ok && d.kuralZamanAktif(k) {
 			return k, true
 		}
 	}
 	if sinif.Kategori != "" {
-		if k, ok := d.KategoriKurallari[kapsam][sinif.Kategori]; ok {
+		if k, ok := d.KategoriKurallari[kapsam][sinif.Kategori]; ok && d.kuralZamanAktif(k) {
 			return k, true
 		}
 	}
 	return storage.Kural{}, false
 }
 
-// qnameTamEslesiyor, normallestirilmis sorgunun kural hedefiyle BIREBIR
-// ayni olup olmadigini soyler ("tam" esleme icin). hedef zaten
-// storage.hedefiNormallestir ile normallestirilmis halde saklaniyor
-// (kucuk harf, sondaki nokta atilmis); sorgu ayni kurallarla burada
-// normallestirilip karsilastiriliyor.
-func qnameTamEslesiyor(qname, hedef string) bool {
-	ad := strings.ToLower(strings.TrimSpace(qname))
-	ad = strings.TrimSuffix(ad, ".")
-	return ad == hedef
+// kuralZamanAktif, verilen kuralin SU AN aktif olup olmadigini soyler.
+// ZamanPlaniID nil ise (cogu kural) HER ZAMAN true -- mevcut davranis
+// degismedi. Plan cozulemezse (pratikte erisilemez, bkz.
+// storage.ZamanPlaniSil'in kullanim kontrolu) fail-safe PASIF sayilir --
+// "bilinmeyen zaman plani = kisitlama uygulanamaz" ilkesi.
+func (d *FiltreDurumu) kuralZamanAktif(k storage.Kural) bool {
+	if k.ZamanPlaniID == nil {
+		return true
+	}
+	plan, ok := d.ZamanPlanlari[*k.ZamanPlaniID]
+	if !ok {
+		return false
+	}
+	return plan.AktifMi(simdiIcinde())
 }
 
-// karariYaz, karari ctx tasiyicisina isler. Tasiyici yoksa (querylog
-// zincirde degil) sessizce gecer -- filtreleme yine calisir.
+// kuralUygulanabilir, trie'den gelen bir kaydin bu sorguya GERCEKTEN
+// uygulanip uygulanamayacagini soyler ("tam" esleme icin). hedef zaten
+// storage.hedefiNormallestir ile normallestirilmis halde saklaniyor
+// (kucuk harf, sondaki nokta atilmis). domainmatch.BulUygun'a PAKET
+// DUZEYINDE fonksiyon olarak geciliyor (kapanis degil) -- sicak yolda
+// ek ayirma olmasin diye.
+//
+// ad, BulUygun tarafindan zaten domainmatch.Normalize ile normallestirilmis
+// qname'dir -- storage.hedefiNormallestir ile AYNI sonucu uretir (bkz.
+// domainmatch/normalize.go yorumu), yani burada AYRICA bir karsilastirma
+// duzeltmesi gerekmez.
+func kuralUygulanabilir(k storage.Kural, ad string) bool {
+	return k.Esleme != "tam" || ad == k.Hedef
+}
+
+// karariYaz, karari ctx tasiyicisina isler (varsa) VE HER ZAMAN ayni
+// degeri DONER -- tasiyici yoksa (querylog zincirde degil) yazma
+// sessizce gecer, filtreleme yine calisir, ama DONUS DEGERI degismez.
+//
+// NEDEN DONUS DEGERI DE VAR (kanit tabanli denetimde bulundu, bkz.
+// TestHakemQuerylogYokkenAcikIstisnaEziliyorMu): cevabiZincirIleGonder
+// sorgunun KENDI kararini bilmesi gerekiyor (acik bir "allow" istisnasi
+// zincir taramasindan MUAF, bkz. cname.go). Onceki surum bunu
+// karar.Oku(ctx) ile GERI OKUYORDU -- ama ctx'teki tasiyici SADECE
+// LOGLAMA icin var olan, OPSIYONEL bir yan kanal (bkz. internal/karar
+// paket yorumu: "sifir degeri karar verilmedi demektir"). Sonuc: querylog
+// zincirde degilken (ya da dnsfilter tek basina kullanilirken) AYNI kural
+// + AYNI sorgu FARKLI bir DNS cevabi doner hale geliyordu -- filtreleme
+// KARARI, loglama icin var olan opsiyonel bir mekanizmaya BAGIMLI
+// olmustu. Artik ServeDNS bu donus degerini DOGRUDAN (ctx'e gitmeden)
+// cevabiZincirIleGonder'e aktariyor; ctx yalniz LOGLAMA icin yaziliyor.
 //
 // CTX UZERINDEN, w UZERINDEN DEGIL (bkz. internal/karar paket yorumu,
 // Grup 7.1): coredns'in kendi plugin.NextOrFailure'i w'yi HER hopta
 // kendi pluginWriter'iyla sarmaladigi icin w'ye tur dogrulamasi
 // GUVENILMEZ -- yalnizca ctx katmanlardan DEGISMEDEN gecer.
-func (f *DNSFilter) karariYaz(ctx context.Context, aksiyon string, kural storage.Kural, sinif Siniflandirma) {
-	k := karar.Oku(ctx)
-	if k == nil {
-		return
-	}
-	k.Aksiyon = aksiyon
-	k.Kategori = sinif.Kategori
-	k.Servis = sinif.ServisID
+func (f *DNSFilter) karariYaz(ctx context.Context, aksiyon string, kural storage.Kural, sinif Siniflandirma) karar.Karar {
+	sonuc := karar.Karar{Aksiyon: aksiyon, Kategori: sinif.Kategori, Servis: sinif.ServisID}
 	if kural.ID != 0 {
-		k.KuralID = strconv.FormatInt(kural.ID, 10)
+		sonuc.KuralID = strconv.FormatInt(kural.ID, 10)
 	}
+
+	if k := karar.Oku(ctx); k != nil {
+		k.Aksiyon = sonuc.Aksiyon
+		k.Kategori = sonuc.Kategori
+		k.Servis = sonuc.Servis
+		k.KuralID = sonuc.KuralID
+	}
+	return sonuc
 }
 
 // nxdomain, "bu alan adi yok" cevabi yazar.
@@ -346,7 +540,8 @@ func (f *DNSFilter) karariYaz(ctx context.Context, aksiyon string, kural storage
 // WriteMsg'i sarmaliyor; ham yazimda kayit rcode ve cevap alanlari eksik
 // kalirdi (bkz. querylog/querylog.go:recorder.Write yorumu -- o yorum tam
 // da bu eklentiyi ongorerek yazilmisti).
-func (f *DNSFilter) nxdomain(w dns.ResponseWriter, r *dns.Msg) (int, error) {
+func (f *DNSFilter) nxdomain(st request.Request) (int, error) {
+	r := st.Req
 	m := new(dns.Msg)
 	m.SetRcode(r, dns.RcodeNameError)
 	m.Authoritative = true
@@ -361,7 +556,14 @@ func (f *DNSFilter) nxdomain(w dns.ResponseWriter, r *dns.Msg) (int, error) {
 	// block ve deny AYNI hizda geri donsun.
 	m.Ns = []dns.RR{engellemeSOA(r.Question[0].Name)}
 
-	if err := w.WriteMsg(m); err != nil {
+	// EDNS0: istemci OPT kaydi gonderdiyse cevaba da EKLENMELI (RFC 6891) --
+	// eklenmezse katı bir cozumleyici cevabimizi "beklenmedik" bulup
+	// yanlis islerdi (bkz. CoreDNS'in kendi eklentilerinin AYNI deseni,
+	// orn. core/plugin/template). Istemci EDNS0 gondermediyse SizeAndDo
+	// hicbir sey yapmadan false doner -- davranis degismez.
+	st.SizeAndDo(m)
+
+	if err := st.W.WriteMsg(m); err != nil {
 		return dns.RcodeServerFailure, err
 	}
 	return dns.RcodeNameError, nil
@@ -400,12 +602,14 @@ func engellemeSOA(ad string) *dns.SOA {
 // protokol ihlali olur ve bazi cozumleyicilerde cevap yok sayilir.
 // Istenen tip icin adres yapilandirilmamissa BOS NOERROR donuyoruz --
 // istemci diger tipi dener, sorgu yine yukari akmaz.
-func (f *DNSFilter) yonlendir(w dns.ResponseWriter, r *dns.Msg, qtype uint16) (int, error) {
+func (f *DNSFilter) yonlendir(st request.Request) (int, error) {
 	if f.UyariIP == nil && f.UyariIPv6 == nil {
 		// Uyari adresi hic yapilandirilmamis. Sessizce izin vermek,
 		// "engelledim" denen bir kurali fiilen etkisiz birakmak olurdu.
-		return f.nxdomain(w, r)
+		return f.nxdomain(st)
 	}
+	r := st.Req
+	qtype := st.QType()
 
 	m := new(dns.Msg)
 	m.SetReply(r)
@@ -433,7 +637,10 @@ func (f *DNSFilter) yonlendir(w dns.ResponseWriter, r *dns.Msg, qtype uint16) (i
 	// Diger tipler (HTTPS/tip-65, TXT, MX...): bos NOERROR. Adres
 	// dondurulecek bir tip degil ama sorgu da yukari akmamali.
 
-	if err := w.WriteMsg(m); err != nil {
+	// EDNS0: nxdomain ile AYNI gerekce (bkz. o fonksiyonun yorumu).
+	st.SizeAndDo(m)
+
+	if err := st.W.WriteMsg(m); err != nil {
 		return dns.RcodeServerFailure, err
 	}
 	return dns.RcodeSuccess, nil
