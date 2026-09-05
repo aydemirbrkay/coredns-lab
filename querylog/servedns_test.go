@@ -29,6 +29,16 @@ func (h cevapVeren) ServeDNS(_ context.Context, w dns.ResponseWriter, r *dns.Msg
 	return dns.RcodeSuccess, nil
 }
 
+// panikliNext, alt zincirde (dnsfilter, cache, forward gibi bir eklentide)
+// olusabilecek beklenmedik bir cokmeyi taklit eder.
+type panikliNext struct{}
+
+func (panikliNext) Name() string { return "panikliNext" }
+
+func (panikliNext) ServeDNS(context.Context, dns.ResponseWriter, *dns.Msg) (int, error) {
+	panic("beklenmedik cokme (test)")
+}
+
 // sorgulaVeYakala, bir sorguyu zincirden gecirip sink'e dusen HAM kaydi
 // doner (Start CAGRILMIYOR: kanaldan elle okunuyor). GRUP 7.3'TEN SONRA
 // bu HAM kayit CountryCode'u HENUZ TASIMAZ -- ulke cozumu artik Sink'in
@@ -261,6 +271,46 @@ func TestServeDNSHavuzdanGeriKazanilanRecorderOncekiKarariTasimaz(t *testing.T) 
 // netip.Addr'a donusum dogru calismali: net.IP -> netip.Addr -> String()
 // zincirinin, cevap adresini KAYIPSIZ ve BEKLENEN metin bicimiyle
 // tasidigini kanitlar (Grup 7.1'in netip.Addr degisikligi).
+// K4 (denetim 2026-09-02): alt halkada panik olursa CoreDNS'in kendi
+// ust-seviye kurtarmasi (core/dnsserver/server.go, Server.ServeDNS)
+// SERVFAIL donuyordu ama q.Sink.Push'a hic sira gelmiyordu -- sorgu
+// hicbir kayitta/sayacta gorunmeden kayboluyordu. Bu test ServeDNS'in
+// (1) kaydi panik ONCESINDE Sink'e ittigini, (2) panik sayacini
+// artirdigini, (3) panigi OLDUGU GIBI YENIDEN FIRLATTIGINI (CoreDNS'in
+// SERVFAIL davranisi bozulmadi) kanitlar.
+func TestServeDNSPanikYakalanirKaydedilirVeYenidenFirlatilir(t *testing.T) {
+	eski := panikSayisi()
+
+	q := QueryLog{Next: panikliNext{}}
+	sink := NewSink(nil, nil, nil, 8, 4, time.Second)
+	q.Sink = sink
+
+	r := new(dns.Msg)
+	r.SetQuestion("panik.example.", dns.TypeA)
+
+	yakalanan := func() (p any) {
+		defer func() { p = recover() }()
+		_, _ = q.ServeDNS(context.Background(), &test.ResponseWriter{}, r)
+		return nil
+	}()
+
+	if yakalanan == nil {
+		t.Fatal("ServeDNS panigi yutmus olmamali -- CoreDNS'in SERVFAIL kurtarmasi buna dayaniyor")
+	}
+
+	e := testSinkOlayiOku(t, sink)
+	if e.QName != "panik.example" {
+		t.Errorf("qname = %q, panik.example olmaliydi", e.QName)
+	}
+	if e.Decision != panikKarari {
+		t.Errorf("decision = %q, %q olmaliydi", e.Decision, panikKarari)
+	}
+
+	if got := panikSayisi(); got != eski+1 {
+		t.Errorf("panikSayisi() = %d, %d olmaliydi", got, eski+1)
+	}
+}
+
 func TestNetipAddrDonusumuIPv4VeIPv6ForDogru(t *testing.T) {
 	ipv4 := net.ParseIP("192.0.2.1").To4()
 	a4, ok := netip.AddrFromSlice(ipv4)

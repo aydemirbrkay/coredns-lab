@@ -41,6 +41,26 @@ func TestHealthTahliyeDusenAlaniDoner(t *testing.T) {
 	}
 }
 
+// K4 (denetim 2026-09-02): alt eklentide panik olursa CoreDNS SERVFAIL
+// donuyordu ama kayit hicbir sayacta gorunmuyordu.
+func TestHealthPanikAlaniDoner(t *testing.T) {
+	t.Cleanup(func() { state.PanikSayaclariAyarla(func() uint64 { return 0 }) })
+	state.PanikSayaclariAyarla(func() uint64 { return 2 })
+
+	rec := istek(t, handleHealth, "/api/health")
+	var govde map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &govde); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	kayit, ok := govde["kayit"].(map[string]any)
+	if !ok {
+		t.Fatalf("govdede kayit alani yok: %v", govde)
+	}
+	if kayit["panik"] != float64(2) {
+		t.Errorf("kayit.panik = %v, 2 olmaliydi", kayit["panik"])
+	}
+}
+
 func TestHealthKuyrukDurumuVeSaklamaDoner(t *testing.T) {
 	t.Cleanup(func() { state.SaklamaAyarla(0) })
 	state.SaklamaAyarla(168 * time.Hour)

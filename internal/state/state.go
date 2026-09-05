@@ -111,6 +111,25 @@ func TahliyeSayaclari() uint64 {
 	return 0
 }
 
+// ------------------------------------------------------------ panik sayaci
+
+// PanikSayaclariFn, ServeDNS zincirinde alt bir eklentide olusup buraya
+// kadar yukselen panik sayisinin BIRIKIMLI toplamini donen fonksiyon.
+type PanikSayaclariFn func() uint64
+
+var panikSayaclari atomic.Pointer[PanikSayaclariFn]
+
+// PanikSayaclariAyarla, querylog tarafindan setup sirasinda cagrilir.
+func PanikSayaclariAyarla(f PanikSayaclariFn) { panikSayaclari.Store(&f) }
+
+// PanikSayaclari, hic ayarlanmadiysa sifir doner.
+func PanikSayaclari() uint64 {
+	if f := panikSayaclari.Load(); f != nil {
+		return (*f)()
+	}
+	return 0
+}
+
 // OpenObserveBaglaTekSefer, store'a OpenObserve baglantisini SADECE hic
 // kurulmamissa baglar.
 //

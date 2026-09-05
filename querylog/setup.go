@@ -119,6 +119,10 @@ func setup(c *caddy.Controller) error {
 	// SinkSayaclariAyarla ile ayni kopru gerekcesi.
 	state.TahliyeSayaclariAyarla(tahliyeDusenSayisi)
 
+	// K4: alt eklentide panik olup buraya kadar yukselen sorgu sayisi da
+	// panele acilsin -- ayni kopru gerekcesi.
+	state.PanikSayaclariAyarla(panikSayisi)
+
 	// Saklama suresi de panele acilsin: kaydi tutulan kisinin ilk sordugu
 	// sey "verim ne kadar duruyor". Ayar burada (Corefile'da "sakla"), ama
 	// controlpanel bu paketi import etmiyor -- kopru state uzerinden.

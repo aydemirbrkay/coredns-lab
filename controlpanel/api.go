@@ -610,6 +610,9 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 			// K2: kuyruk tahliyesinde 3 basarisiz denemeden sonra kalici
 			// silinen dosya sayisi -- GERCEK kayip, once yalnizca logdaydi.
 			"tahliye_dusen": state.TahliyeSayaclari(),
+			// K4: alt eklentide panik olup buraya kadar yukselen sorgu
+			// sayisi -- GERCEK kayip, once hicbir sayacta yoktu.
+			"panik": state.PanikSayaclari(),
 		},
 		"canli_akis": map[string]int{
 			"acik_baglanti": akisSayisi,
