@@ -1448,6 +1448,8 @@ async function yukleSistem() {
     ["Düşen",       sayi(k.dusen),       "tampon dolu olduğu için hiç yazılamayan kayıt — GERÇEK kayıp"],
     ["Başarısız",   sayi(k.basarisiz),   "kuyruğa dahi yazılamadı (disk dolu gibi) — GERÇEK kayıp"],
     ["Kuyruklanan", sayi(k.kuyruklanan), "OpenObserve'e ulaşılamadığı için diske kuyruklanan kayıt — KAYIP DEĞİL, servis dönünce gönderilir"],
+    ["Tahliyede düşen", sayi(k.tahliye_dusen),
+                    "OpenObserve'e gönderilemeyip 3 başarısız denemeden sonra KALICI OLARAK silinen dosya — GERÇEK kayıp"],
     ["Kuyruk",      kuyrukDeger, "OpenObserve'e gönderilmeyi bekleyen disk kuyruğunun güncel boyutu"],
     ["Budanan",     budananDeger,
                     `kuyruk üst sınırı (${sinir}) aşıldığı için silinen en eski dosyalar — GERÇEK kayıp`],
@@ -1466,7 +1468,8 @@ async function yukleSistem() {
 
   // Kayip varsa sessiz gecme. "Kuyruklanan" BILEREK sayilmiyor: kayip
   // degil, ertelenmis bir durum -- veri diskte guvende.
-  const kayip = Number(k.dusen ?? 0) + Number(k.basarisiz ?? 0) + Number(q.budanan_dosya ?? 0);
+  const kayip = Number(k.dusen ?? 0) + Number(k.basarisiz ?? 0) + Number(q.budanan_dosya ?? 0) +
+    Number(k.tahliye_dusen ?? 0);
   const uyari = $('sistem-uyari');
 
   if (kuyrukHatasi) {
@@ -1476,7 +1479,8 @@ async function yukleSistem() {
   } else if (kayip > 0) {
     uyari.hidden = false;
     uyari.textContent = 'Kayıt kaybı var: ' +
-      `${sayi(k.dusen)} düşen, ${sayi(k.basarisiz)} başarısız, ${sayi(q.budanan_dosya)} budanan dosya. ` +
+      `${sayi(k.dusen)} düşen, ${sayi(k.basarisiz)} başarısız, ${sayi(q.budanan_dosya)} budanan, ` +
+      `${sayi(k.tahliye_dusen)} tahliyede düşen dosya. ` +
       "Düşen sayısı artıyorsa Corefile'da querylog buffer değerini artır.";
   } else {
     uyari.hidden = true;

@@ -411,8 +411,15 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 			return
 
 		case <-dogrula.C:
-			if !oturumHalaGecerli(r) {
+			tazeKullanici, gecerli, tazeVar := oturumHalaGecerli(r)
+			if !gecerli {
 				return
+			}
+			// Kapsami da TAZELE: yonetici bir izleyicinin gorebilecegi
+			// cihazlari daralttiginda, acik kalan akis eski genis
+			// kapsamla yayin yapmaya devam etmemeli.
+			if tazeVar {
+				kapsam = tazeKullanici.GorebilecegiCihazlar
 			}
 			// Hata olursa eski listeyle devam: akisi kesmek gizlemeyi
 			// tazeleyememekten daha kotu bir sonuc olurdu. Bir sonraki
@@ -443,7 +450,17 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			sonTarih()
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			// id: alani SSE'nin standart yeniden-baglanma alani (bkz.
+			// https://html.spec.whatwg.org/#server-sent-events). Bu akis
+			// Last-Event-ID'yi henuz OKUMUYOR (EventBus kalici bir GUNLUK
+			// degil, yalniz o an abone olanlara yayin yapan bellek-ici bir
+			// dagitici -- kopan bir baglantinin kacirdigi olaylari GERI
+			// OYNATACAK bir kaynak yok). id yine de yaziliyor ki istemci
+			// TARAYICININ KENDI otomatik yeniden baglanmasinda gonderecegi
+			// Last-Event-ID en azindan DOGRU ve ARTAN kalsin -- ileride
+			// (bkz. M8/M11 sonrasi) gercek bir olay gunlugu eklenirse
+			// kaldigi yerden devam etme buradan baslar.
+			if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.TS.UnixNano(), b); err != nil {
 				return
 			}
 			flusher.Flush()
@@ -514,10 +531,18 @@ func handleHiddenDevices(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	if gizli == nil {
-		gizli = []string{}
+	// Kapsam SUNUCU TARAFINDA uygulaniyor -- Stats/Devices/Query ile AYNI
+	// ilke (bkz. kullaniciKapsami yorumu). Onceden bu uc tum gizli cihaz
+	// IP'lerini kapsami daraltilmis bir yoneticiye de gosteriyordu; gizli
+	// IP listesi basli basina hassas oldugu icin bu bir sizinti.
+	kapsam := kullaniciKapsami(r)
+	out := make([]string, 0, len(gizli))
+	for _, ip := range gizli {
+		if kapsamdaMi(kapsam, ip) {
+			out = append(out, ip)
+		}
 	}
-	writeJSON(w, map[string]any{"cihazlar": gizli})
+	writeJSON(w, map[string]any{"cihazlar": out})
 }
 
 // handleUnhideDevice, CihaziGizle ile gorunurlukten kaldirilmis bir cihazi
@@ -582,6 +607,9 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 			"dusen":       dusen, // kuyruk dolu oldugu icin atilan
 			"basarisiz":   basarisiz,
 			"kuyruklanan": kuyruklanan, // openobserve'e ulasilamadi, diskte bekliyor -- kayip degil
+			// K2: kuyruk tahliyesinde 3 basarisiz denemeden sonra kalici
+			// silinen dosya sayisi -- GERCEK kayip, once yalnizca logdaydi.
+			"tahliye_dusen": state.TahliyeSayaclari(),
 		},
 		"canli_akis": map[string]int{
 			"acik_baglanti": akisSayisi,
@@ -706,20 +734,30 @@ func AkisSayilari() (toplam, hesapSayisi int) {
 
 // OturumDogrulayici, uzun omurlu baglantilarin oturumu yeniden
 // dogrulamasi icin setup asamasinda baglanir.
-type OturumDogrulayici func(r *http.Request) bool
+//
+// Kullaniciyi da DONDURUYOR: yalnizca "gecerli mi" bilgisi yetmiyordu.
+// Canli akis, kullanicinin gorebilecegi cihaz kapsamini baglanti
+// KURULURKEN bir kez okuyor; kapsam sonradan daraltilirsa acik kalan
+// akis eski (genis) kapsamla yayin yapmaya devam ediyordu. Sira disi
+// istekler kapsami her istekte veritabanindan okuyor (bkz. auth.Oturum),
+// yani kisit "aninda etkili" sayiliyor -- akisin bu garantiyi bozmamasi
+// icin taze kullaniciyi buradan alip kapsami tazeliyoruz.
+type OturumDogrulayici func(r *http.Request) (auth.User, bool)
 
 var oturumDogrulayici atomic.Pointer[OturumDogrulayici]
 
 // OturumDogrulayiciAyarla, dogrulama fonksiyonunu baglar.
 func OturumDogrulayiciAyarla(f OturumDogrulayici) { oturumDogrulayici.Store(&f) }
 
-// oturumHalaGecerli, baglanmamissa (testlerde) true doner.
-func oturumHalaGecerli(r *http.Request) bool {
+// oturumHalaGecerli, baglanmamissa (testlerde) gecerli sayar ve ikinci
+// donus degeriyle "taze kullanici okunamadi" der.
+func oturumHalaGecerli(r *http.Request) (auth.User, bool, bool) {
 	f := oturumDogrulayici.Load()
 	if f == nil {
-		return true
+		return auth.User{}, true, false
 	}
-	return (*f)(r)
+	u, ok := (*f)(r)
+	return u, ok, ok
 }
 
 // ------------------------------------------------------------- veri bicimi

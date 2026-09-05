@@ -19,6 +19,28 @@ import (
 // dosyalar SILINIR -- bunun sayaci hic yoktu. Ayrica kullanicinin "verim ne
 // kadar duruyor" sorusunun cevabi (saklama suresi) de hicbir uctan
 // okunamiyordu.
+// K2 (denetim 2026-09-02): kuyruk tahliyesinde 3 basarisiz denemeden
+// sonra KALICI OLARAK dusurulen dosya sayisi ne /api/health'te ne
+// panelde gorunuyordu -- sistemin en buyuk kayip yolu, kaybi gostermek
+// icin var olan yerde gorunmuyordu.
+func TestHealthTahliyeDusenAlaniDoner(t *testing.T) {
+	t.Cleanup(func() { state.TahliyeSayaclariAyarla(func() uint64 { return 0 }) })
+	state.TahliyeSayaclariAyarla(func() uint64 { return 3 })
+
+	rec := istek(t, handleHealth, "/api/health")
+	var govde map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &govde); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+	kayit, ok := govde["kayit"].(map[string]any)
+	if !ok {
+		t.Fatalf("govdede kayit alani yok: %v", govde)
+	}
+	if kayit["tahliye_dusen"] != float64(3) {
+		t.Errorf("kayit.tahliye_dusen = %v, 3 olmaliydi", kayit["tahliye_dusen"])
+	}
+}
+
 func TestHealthKuyrukDurumuVeSaklamaDoner(t *testing.T) {
 	t.Cleanup(func() { state.SaklamaAyarla(0) })
 	state.SaklamaAyarla(168 * time.Hour)

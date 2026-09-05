@@ -91,6 +91,26 @@ func SinkSayaclari() (yazilan, dusen, basarisiz, kuyruklanan uint64) {
 	return 0, 0, 0, 0
 }
 
+// -------------------------------------------------- kuyruk tahliyesi sayaci
+
+// TahliyeSayaclariFn, kuyruk tahliyesinde 3 basarisiz denemeden sonra
+// KALICI OLARAK dusurulen (silinen) dosyalarin BIRIKIMLI toplamini donen
+// fonksiyon. SinkSayaclariFn ile ayni kopru gerekcesi.
+type TahliyeSayaclariFn func() uint64
+
+var tahliyeSayaclari atomic.Pointer[TahliyeSayaclariFn]
+
+// TahliyeSayaclariAyarla, querylog tarafindan setup sirasinda cagrilir.
+func TahliyeSayaclariAyarla(f TahliyeSayaclariFn) { tahliyeSayaclari.Store(&f) }
+
+// TahliyeSayaclari, hic ayarlanmadiysa sifir doner.
+func TahliyeSayaclari() uint64 {
+	if f := tahliyeSayaclari.Load(); f != nil {
+		return (*f)()
+	}
+	return 0
+}
+
 // OpenObserveBaglaTekSefer, store'a OpenObserve baglantisini SADECE hic
 // kurulmamissa baglar.
 //

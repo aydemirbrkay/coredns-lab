@@ -96,3 +96,29 @@ func TestTahliyeDongusuKapaninceHizliCikar(t *testing.T) {
 		t.Fatal("tahliyeDongusu dur kapatildiktan sonra donmedi")
 	}
 }
+
+// tahliyeDusenSayaciEkle, tahliyeTur'un okudugu "dusurulen" sayisini
+// birikimli sayaca ekler -- gercek bir store/ag hatasi olusturmadan TEK
+// BASINA sinanabilsin diye ayri bir fonksiyon (bkz. denetim K2).
+func TestTahliyeDusenSayaciEkleBirikir(t *testing.T) {
+	eski := tahliyeDusenToplam.Load()
+	t.Cleanup(func() { tahliyeDusenToplam.Store(eski) })
+
+	tahliyeDusenSayaciEkle(2)
+	tahliyeDusenSayaciEkle(3)
+
+	if got := tahliyeDusenSayisi(); got != eski+5 {
+		t.Errorf("tahliyeDusenSayisi() = %d, %d olmaliydi", got, eski+5)
+	}
+}
+
+func TestTahliyeDusenSayaciEkleSifiriYoksaymaz(t *testing.T) {
+	eski := tahliyeDusenToplam.Load()
+	t.Cleanup(func() { tahliyeDusenToplam.Store(eski) })
+
+	tahliyeDusenSayaciEkle(0)
+
+	if got := tahliyeDusenSayisi(); got != eski {
+		t.Errorf("tahliyeDusenSayisi() = %d, degismemeliydi (baslangic %d)", got, eski)
+	}
+}

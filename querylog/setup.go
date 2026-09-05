@@ -3,6 +3,7 @@ package querylog
 import (
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/coredns/caddy"
@@ -113,6 +114,10 @@ func setup(c *caddy.Controller) error {
 	// Sayaclari panele acalim: onceden written/dropped/failed hicbir HTTP
 	// ucundan gorunmuyordu, yani operator kac kayit dustugunu goremiyordu.
 	state.SinkSayaclariAyarla(sink.Stats)
+
+	// K2: kuyruk tahliyesinde dusurulen dosya sayisi da panele acilsin --
+	// SinkSayaclariAyarla ile ayni kopru gerekcesi.
+	state.TahliyeSayaclariAyarla(tahliyeDusenSayisi)
 
 	// Saklama suresi de panele acilsin: kaydi tutulan kisinin ilk sordugu
 	// sey "verim ne kadar duruyor". Ayar burada (Corefile'da "sakla"), ama
@@ -290,6 +295,27 @@ const (
 	tahliyeAzamiAralik     = 10 * time.Minute
 )
 
+// tahliyeDusenToplam, kuyruk tahliyesinde 3 basarisiz denemeden sonra
+// KALICI OLARAK dusurulen (silinen) dosyalarin BIRIKIMLI toplami --
+// Denetim K2: bu deger daha once yalnizca log.Errorf ile goruluyordu,
+// hicbir sayacta/ucta yoktu -- sistemin en buyuk GERCEK kayip yolu,
+// kaybi gostermek icin var olan /api/health'te gorunmuyordu.
+var tahliyeDusenToplam atomic.Uint64
+
+// tahliyeDusenSayaciEkle, tahliyeTur'un okudugu dusurulen sayisini
+// birikimli sayaca ekler. Ayri bir fonksiyon: tahliyeTur gercek
+// veritabani/aga bagli (guvenliCalistir icinde calisir), bu ekleme
+// mantigi TEK BASINA (sahte bir store kurmadan) sinanabilsin diye.
+func tahliyeDusenSayaciEkle(dusurulen int) {
+	if dusurulen > 0 {
+		tahliyeDusenToplam.Add(uint64(dusurulen))
+	}
+}
+
+// tahliyeDusenSayisi, controlpanel'in /api/health ucunun okudugu kopru
+// fonksiyonu (bkz. setup()'taki state.TahliyeSayaclariAyarla cagrisi).
+func tahliyeDusenSayisi() uint64 { return tahliyeDusenToplam.Load() }
+
 // tahliyeDongusu, kuyruktaki dosyalari periyodik olarak tahliye etmeyi
 // dener. temizlikDongusu ile AYNI DESENI izler (timer + dur kanali) ama
 // farkli olarak ustel geri cekilme kullanir: sabit bir aralikta OpenObserve
@@ -349,6 +375,7 @@ func tahliyeTur() int {
 			return
 		}
 		if d > 0 {
+			tahliyeDusenSayaciEkle(d)
 			// Gurultulu logluyoruz: bu GERCEK veri kaybi -- 3 kez
 			// belirsiz hataya ugramis bir dosya dusuruldu.
 			log.Errorf("kuyruk tahliyesi: %d dosya 3 basarisiz denemeden sonra DUSURULDU (veri kaybi)", d)
