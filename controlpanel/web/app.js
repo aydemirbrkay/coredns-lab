@@ -397,8 +397,9 @@ async function yukleKategoriler() {
   $('kat-servisler').innerHTML = servisler.length
     ? servisler.map((s) => `<tr>
         <td>${esc(s.ad)}</td>
+        <td>${katPolitikaSecici('servis', s.id)}</td>
       </tr>`).join('')
-    : '<tr class="bos"><td colspan="1">Bu kategoride platform yok.</td></tr>';
+    : '<tr class="bos"><td colspan="2">Bu kategoride platform yok.</td></tr>';
 
   // Girdiler YALNIZCA secili kategori icin geliyor: katalog indirildiginde
   // ya da kesif onerileri onaylandikca binlerce satir olabilir. Ilk sayfayi

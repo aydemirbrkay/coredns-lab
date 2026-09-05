@@ -21,6 +21,9 @@ func kuralIstegi(t *testing.T, yontem, yol, govde string) *httptest.ResponseReco
 		handleKurallar(rec, r)
 	case yontem == http.MethodPost:
 		handleKuralEkle(rec, r)
+	case yontem == http.MethodPut:
+		r.SetPathValue("id", yol[len("/api/kurallar/"):])
+		handleKuralGuncelle(rec, r)
 	default:
 		r.SetPathValue("id", yol[len("/api/kurallar/"):])
 		handleKuralSil(rec, r)
@@ -61,6 +64,44 @@ func TestKuralEkleVeListele(t *testing.T) {
 	}
 	if len(kurallar) != 1 || kurallar[0].Hedef != "instagram.com" {
 		t.Errorf("kural listesi yanlis: %+v", kurallar)
+	}
+}
+
+// Platformlar ekranindaki servis-kurali secicisi (bkz. app.js
+// katPolitikaSecici('servis', ...)) POST /api/kurallar'a hedef_tipi=servis
+// gonderir. Bu test o TAM sozlesmeyi kanitlar: kayit olusuyor VE
+// GET /api/kurallar'da hedef_tipi=servis olarak geri geliyor -- denetim
+// bulgusu "backend destekliyor ama arayuzden hic olusturulamiyordu"
+// (Platformlar, madde 6) artik gecersiz, cunku arayuz de ayni bu istegi
+// gonderiyor.
+func TestKuralEkleServisHedefTipiKaydedilirVeListelenir(t *testing.T) {
+	kurallariTemizle(t)
+	t.Cleanup(func() { kurallariTemizle(t) })
+
+	rec := kuralIstegi(t, http.MethodPost, "/api/kurallar",
+		`{"hedef_tipi":"servis","hedef":"spotify","aksiyon":"block"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ekleme %d dondu: %s", rec.Code, rec.Body)
+	}
+
+	rec = kuralIstegi(t, http.MethodGet, "/api/kurallar", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("listeleme %d dondu: %s", rec.Code, rec.Body)
+	}
+
+	var kurallar []storage.Kural
+	if err := json.Unmarshal(rec.Body.Bytes(), &kurallar); err != nil {
+		t.Fatalf("json cozulemedi: %v", err)
+	}
+
+	bulundu := false
+	for _, k := range kurallar {
+		if k.HedefTipi == "servis" && k.Hedef == "spotify" && k.Aksiyon == "block" {
+			bulundu = true
+		}
+	}
+	if !bulundu {
+		t.Errorf("hedef_tipi=servis kurali listede bulunamadi: %+v", kurallar)
 	}
 }
 
@@ -178,5 +219,104 @@ func TestKuralYazmaFiltreyiUyandirir(t *testing.T) {
 	}
 	if bildirim != 2 {
 		t.Errorf("silme sonrasi bildirim sayisi %d, 2 olmaliydi", bildirim)
+	}
+}
+
+// ------------------------------------------------------- kural guncelleme
+
+// tekKural, tabloda tek kural oldugunu varsayip onu doner.
+func tekKural(t *testing.T) storage.Kural {
+	t.Helper()
+	kurallar, err := state.Store().Kurallar()
+	if err != nil {
+		t.Fatalf("Kurallar: %v", err)
+	}
+	if len(kurallar) != 1 {
+		t.Fatalf("%d kural var, 1 bekleniyordu: %+v", len(kurallar), kurallar)
+	}
+	return kurallar[0]
+}
+
+// Panelde bir kurala tiklayip adini/eslemesini/aksiyonunu degistirmek,
+// kurali silip yeniden yazmadan calismali. POST bunu yapamaz: ustune
+// yazmasi hedef adina bakiyor, ad degisince eskisi oldugu yerde kalirdi.
+func TestKuralGuncelleUcuKuraliYerindeDegistirir(t *testing.T) {
+	kurallariTemizle(t)
+	t.Cleanup(func() { kurallariTemizle(t) })
+
+	if rec := kuralIstegi(t, http.MethodPost, "/api/kurallar",
+		`{"hedef":"instagram.com","aksiyon":"block"}`); rec.Code != http.StatusOK {
+		t.Fatalf("ekleme %d dondu: %s", rec.Code, rec.Body)
+	}
+	once := tekKural(t)
+
+	rec := kuralIstegi(t, http.MethodPut, "/api/kurallar/"+itoa(once.ID),
+		`{"hedef":"twitter.com","aksiyon":"deny","esleme":"tam"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("guncelleme %d dondu: %s", rec.Code, rec.Body)
+	}
+
+	sonra := tekKural(t)
+	if sonra.ID != once.ID {
+		t.Errorf("id = %d, %d olmaliydi", sonra.ID, once.ID)
+	}
+	if sonra.Hedef != "twitter.com" || sonra.Aksiyon != "deny" || sonra.Esleme != "tam" {
+		t.Errorf("kural guncellenmemis: %+v", sonra)
+	}
+}
+
+// Silinmis (ya da hic olmayan) bir kural duzenlenirken kaydedilirse
+// 404 donmeli -- panel "kaydedildi" deyip hicbir sey degismemis olmamali.
+func TestKuralGuncelleOlmayanKurala404Doner(t *testing.T) {
+	kurallariTemizle(t)
+	t.Cleanup(func() { kurallariTemizle(t) })
+
+	rec := kuralIstegi(t, http.MethodPut, "/api/kurallar/4242",
+		`{"hedef":"instagram.com","aksiyon":"block"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("%d dondu, 404 bekleniyordu: %s", rec.Code, rec.Body)
+	}
+}
+
+// Var olan baska bir kuralin hedefine tasima 409 donmeli: istemci bunu
+// "gecersiz girdi"den ayirt edebilmeli.
+func TestKuralGuncelleCakismada409Doner(t *testing.T) {
+	kurallariTemizle(t)
+	t.Cleanup(func() { kurallariTemizle(t) })
+
+	kuralIstegi(t, http.MethodPost, "/api/kurallar", `{"hedef":"instagram.com","aksiyon":"block"}`)
+	kuralIstegi(t, http.MethodPost, "/api/kurallar", `{"hedef":"twitter.com","aksiyon":"block"}`)
+
+	kurallar, _ := state.Store().Kurallar()
+	var hedefID int64
+	for _, k := range kurallar {
+		if k.Hedef == "instagram.com" {
+			hedefID = k.ID
+		}
+	}
+	if hedefID == 0 {
+		t.Fatal("instagram.com kurali bulunamadi")
+	}
+
+	rec := kuralIstegi(t, http.MethodPut, "/api/kurallar/"+itoa(hedefID),
+		`{"hedef":"twitter.com","aksiyon":"block"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("%d dondu, 409 bekleniyordu: %s", rec.Code, rec.Body)
+	}
+}
+
+// Gecersiz girdi 400 donmeli (409/404 degil): dogrulama KuralEkle ile
+// ayni yoldan geciyor.
+func TestKuralGuncelleGecersizAksiyonda400Doner(t *testing.T) {
+	kurallariTemizle(t)
+	t.Cleanup(func() { kurallariTemizle(t) })
+
+	kuralIstegi(t, http.MethodPost, "/api/kurallar", `{"hedef":"instagram.com","aksiyon":"block"}`)
+	k := tekKural(t)
+
+	rec := kuralIstegi(t, http.MethodPut, "/api/kurallar/"+itoa(k.ID),
+		`{"hedef":"instagram.com","aksiyon":"sallama"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("%d dondu, 400 bekleniyordu: %s", rec.Code, rec.Body)
 	}
 }
