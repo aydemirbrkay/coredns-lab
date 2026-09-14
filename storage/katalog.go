@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -214,114 +213,36 @@ func AdblockGovdesiniAyristir(govde []byte, kategori string) []KategoriGirdisi {
 // doner.
 var ErrKatalogBos = errors.New("katalog bos")
 
-// KatalogIceAktar, indirilen katalogu veritabanina yazar.
+// MetaOnbellek, kosullu indirme (If-None-Match / If-Modified-Since)
+// icin ETag ve Last-Modified degerlerini saklayan arayuz.
 //
-// BOS KATALOGU REDDEDER: sunucu gecici olarak bos donerse ya da bicim
-// degisirse, sessizce hicbir sey yapmak yerine hata donuyoruz. Cagiran
-// boylece kullaniciya "katalog guncellenemedi" diyebilir; mevcut
-// siniflandirma dokunulmadan kalir.
+// NEDEN ARAYUZ, NEDEN DOGRUDAN DEPOLAMA DEGIL (14 Eylul 2026): bu
+// dosyadaki katalog indiricileri eskiden SQLite'a BAGLIYDI --
+// *Store uzerinden katalog_meta tablosuna yaziyorlardi. SQLite
+// kaldirilinca (bkz. docs/superpowers/specs/2026-09-14-lmdb-gecis-design.md)
+// indirme mantiginin depolama teknolojisini BILMEMESI gerektigi
+// netlesti: kaynaklar HTTP'yi bilir, nereye yazildigini bilmez.
 //
-// Kaynak "katalog" onceliginde yaziliyor: kullanicinin ELLE koydugu
-// duzeltmeler EZILMEZ (bkz. KategoriYaz).
-func (s *Store) KatalogIceAktar(servisler []Servis, girdiler []KategoriGirdisi) (int, error) {
-	if s == nil || s.db == nil {
-		return 0, ErrVeritabaniYok
-	}
-	if len(girdiler) == 0 {
-		return 0, ErrKatalogBos
-	}
-
-	if err := s.ServisYaz(servisler, KaynakKatalogAdGuard); err != nil {
-		return 0, fmt.Errorf("katalog servisleri yazilamadi: %w", err)
-	}
-	if err := s.KategoriYaz(girdiler, KaynakKatalogAdGuard); err != nil {
-		return 0, fmt.Errorf("katalog siniflandirmalari yazilamadi: %w", err)
-	}
-	return len(girdiler), nil
-}
-
-// --------------------------------------------------------------------
-// katalogmeta.go
-// --------------------------------------------------------------------
-
-// Katalog kaynaklarinin (AdGuard/HaGeZi/meta-rules-dat) HTTP ETag/
-// Last-Modified onbellegi -- kosullu indirme (If-None-Match/
-// If-Modified-Since) icin. Burada saklanan "adres" DNS'te filtrelenen
-// bir alan adi DEGIL, panelin katalog verisini indirdigi HTTP kaynagi
-// (bir GitHub raw dosya adresi) -- salt HTTP fetch-onbellek muhasebesi,
-// dnsfilter'in domain-esleme motoruna hic girmiyor (bkz. schema.sql
-// katalog_meta yorumu).
-//
-// v2fly BILEREK KAPSAM DISI: servis basina ayri bir dosya cekiyor
-// (KullanimdakiServisler() ile yuzlerce URL olabilir), buraya
-// eklenirse katalog_meta tablosu orantisiz buyur ve paralel
-// fetch'lerin (v2flyEsZamanliSinir) es zamanli yazimlari ek
-// senkronizasyon gerektirirdi -- v2fly zaten kendi maliyet kontrolune
-// sahip (KullanimdakiServisler daraltmasi + eszamanli sinir), bu
-// oturumda ETag'siz kaliyor.
-
-// katalogMetaOku, verilen adresin kayitli ETag/Last-Modified bilgisini
-// okur. Kayit yoksa bulundu=false doner (hata degil).
-func (s *Store) katalogMetaOku(kaynakAdresi string) (etag, sonDegisim string, bulundu bool, err error) {
-	if s == nil || s.db == nil {
-		return "", "", false, ErrVeritabaniYok
-	}
-	err = s.db.QueryRow(
-		`SELECT etag, son_degisim FROM katalog_meta WHERE kaynak_adresi = ?`, kaynakAdresi,
-	).Scan(&etag, &sonDegisim)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, nil
-	}
-	if err != nil {
-		return "", "", false, fmt.Errorf("katalog_meta okunamadi: %w", err)
-	}
-	return etag, sonDegisim, true, nil
-}
-
-// katalogMetaYaz, basarili (200) bir indirmeden sonra ETag/Last-Modified'i
-// UPSERT'ler.
-func (s *Store) katalogMetaYaz(kaynakAdresi, kaynak, etag, sonDegisim string) error {
-	_, err := s.db.Exec(`
-		INSERT INTO katalog_meta (kaynak_adresi, kaynak, etag, son_degisim, son_kontrol)
-		VALUES (?,?,?,?,?)
-		ON CONFLICT(kaynak_adresi) DO UPDATE SET
-			kaynak      = excluded.kaynak,
-			etag        = excluded.etag,
-			son_degisim = excluded.son_degisim,
-			son_kontrol = excluded.son_kontrol`,
-		kaynakAdresi, kaynak, etag, sonDegisim, time.Now())
-	if err != nil {
-		return fmt.Errorf("katalog_meta yazilamadi: %w", err)
-	}
-	return nil
-}
-
-// katalogMetaSonKontroluGuncelle, bir 304 sonrasi yalniz son_kontrol'u
-// gunceller -- ETag/son_degisim KORUNUR (304 yaniti genelde bu
-// basliklari tekrar etmez; korumazsak bir sonraki istek kosulsuz
-// indirmeye doner).
-func (s *Store) katalogMetaSonKontroluGuncelle(kaynakAdresi string, simdi time.Time) error {
-	_, err := s.db.Exec(
-		`UPDATE katalog_meta SET son_kontrol = ? WHERE kaynak_adresi = ?`, simdi, kaynakAdresi)
-	return err
+// Uygulamasi LMDB uzerinde gelecek ("kaynak_meta" DBI). Testler sahte
+// bir uygulama verebilir; nil verilirse onbellek devre disi kalir ve
+// her cagri KOSULSUZ indirir (dogru ama savurgan davranis).
+type MetaOnbellek interface {
+	Oku(kaynakAdresi string) (etag, sonDegisim string, bulundu bool, err error)
+	Yaz(kaynakAdresi, kaynak, etag, sonDegisim string) error
+	SonKontroluGuncelle(kaynakAdresi string, simdi time.Time) error
 }
 
 // ConditionalGet, kaynakAdresi'ni HTTP ile ceker.
 //
-// force=false ise ONCE katalog_meta'daki ETag/Last-Modified,
-// If-None-Match/If-Modified-Since olarak gonderilir -- sunucu 304
-// donerse govde INDIRILMEZ, degisti=false + bos govde doner (parse
-// adimi cagiran tarafindan atlanmali). force=true KOSULSUZ indirir
-// (kosullu basliklar hic eklenmez, katalog_meta'daki kayit yine de
-// basarili indirmeden sonra GUNCELLENIR).
+// Onbellekte ETag/Last-Modified varsa If-None-Match/If-Modified-Since
+// olarak gonderilir -- sunucu 304 donerse govde INDIRILMEZ ve
+// degisti=false doner (bu bir HATA DEGIL: icerik degismemis demektir,
+// cagiran o kaynak icin yeniden yazma yapmaz).
 //
-// Basarili (200) bir indirimden sonra yeni ETag/Last-Modified
-// katalog_meta'ya yazilir -- bir SONRAKI cagrinin (force olmadan)
-// kosullu istek gonderebilmesi icin.
-func (s *Store) ConditionalGet(ctx context.Context, istemci *http.Client, kaynakAdresi, kaynak string, azamiBoyut int64, force bool) (govde []byte, degisti bool, err error) {
-	if s == nil || s.db == nil {
-		return nil, false, ErrVeritabaniYok
-	}
+// force=true onbellegi yoksayip kosulsuz indirir -- olcum/test yolu.
+//
+// onbellek nil ise onbellekleme yapilmaz.
+func ConditionalGet(ctx context.Context, onbellek MetaOnbellek, istemci *http.Client, kaynakAdresi, kaynak string, azamiBoyut int64, force bool) (govde []byte, degisti bool, err error) {
 	if istemci == nil {
 		istemci = http.DefaultClient
 	}
@@ -331,8 +252,8 @@ func (s *Store) ConditionalGet(ctx context.Context, istemci *http.Client, kaynak
 		return nil, false, fmt.Errorf("istek olusturulamadi: %w", err)
 	}
 
-	if !force {
-		if etag, sonDegisim, bulundu, merr := s.katalogMetaOku(kaynakAdresi); merr == nil && bulundu {
+	if !force && onbellek != nil {
+		if etag, sonDegisim, bulundu, merr := onbellek.Oku(kaynakAdresi); merr == nil && bulundu {
 			if etag != "" {
 				istek.Header.Set("If-None-Match", etag)
 			}
@@ -349,7 +270,9 @@ func (s *Store) ConditionalGet(ctx context.Context, istemci *http.Client, kaynak
 	defer cevap.Body.Close()
 
 	if cevap.StatusCode == http.StatusNotModified {
-		_ = s.katalogMetaSonKontroluGuncelle(kaynakAdresi, time.Now())
+		if onbellek != nil {
+			_ = onbellek.SonKontroluGuncelle(kaynakAdresi, time.Now())
+		}
 		return nil, false, nil
 	}
 	if cevap.StatusCode != http.StatusOK {
@@ -365,7 +288,9 @@ func (s *Store) ConditionalGet(ctx context.Context, istemci *http.Client, kaynak
 	// yutuluyor: bir SONRAKI cagri kosulsuz indirir (ETag kayitli
 	// olmadigi icin), bu bir veri kaybi degil yalniz bir verimlilik
 	// kaybi.
-	_ = s.katalogMetaYaz(kaynakAdresi, kaynak, cevap.Header.Get("ETag"), cevap.Header.Get("Last-Modified"))
+	if onbellek != nil {
+		_ = onbellek.Yaz(kaynakAdresi, kaynak, cevap.Header.Get("ETag"), cevap.Header.Get("Last-Modified"))
+	}
 	return b, true, nil
 }
 
