@@ -1,0 +1,11 @@
+# Satir sonlari LF olarak SABIT.
+#
+# Neden gerekli (14 Eylul 2026): depo Windows'ta olusturuldu ve git'in
+# core.autocrlf varsayilani calisma kopyasindaki tum .go dosyalarini
+# CRLF'e cevirdi. gofmt LF bekledigi icin CI'in "Bicimlendirme" adimi
+# ILGISIZ bir sebeple kirilir hale geldi. Bu dosya, ayarin makineden
+# makineye degismesini engelliyor.
+* text=auto eol=lf
+*.png binary
+*.mmdb binary
+*.exe binary

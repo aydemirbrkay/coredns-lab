@@ -27,7 +27,7 @@ type mibUDPStats struct {
 // hemen yuklemek, bu sayaci hic okumayan bir calistirmada (testler,
 // tools/) gereksiz bir DLL yuklemesi demek olurdu.
 var (
-	iphlpapi            = syscall.NewLazyDLL("iphlpapi.dll")
+	iphlpapi             = syscall.NewLazyDLL("iphlpapi.dll")
 	procGetUdpStatistics = iphlpapi.NewProc("GetUdpStatistics")
 
 	// udpDestekYok, API bir kez basarisiz olduysa TEKRAR TEKRAR
