@@ -3,6 +3,7 @@ module github.com/aydemirbrkay/coredns-lab
 go 1.26.6
 
 require (
+	github.com/PowerDNS/lmdb-go v1.9.4
 	github.com/coredns/caddy v1.1.4-0.20250930002214-15135a999495
 	github.com/coredns/coredns v1.14.6
 	github.com/miekg/dns v1.1.72
