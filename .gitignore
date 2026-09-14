@@ -1,0 +1,50 @@
+# Derleme ciktisi
+coredns.exe
+*.exe
+# Windows, hedef .exe calisir durumdayken derlemede bu gecici dosyayi birakir.
+# 109 MB oldugu icin GitHub'in 100 MB sinirina takilip push'u reddettirmisti.
+*.exe~
+
+# Veritabani ve WAL dosyalari
+*.db
+*.db-wal
+*.db-shm
+# Denetim kaydinin yalnizca-ekleme kopyasi: kisisel veri icerir.
+*.denetim.log
+
+# TUM calisma gunlukleri. "console on" ayariyla querylog her sorguyu
+# stdout'a da basiyor: istemci IP'si + alan adi + donen adresler. Bu
+# dosyalar yonlendirildikleri yerde (orn. coredns-kosum.log) kisisel
+# verinin saklama suresi, erisim denetimi ve silme yolu OLMAYAN bir
+# kopyasi oluyor. Bir kez commit edilirse git gecmisinden temizlemek
+# neredeyse imkansiz -- bu yuzden desen dar degil GENIS tutuluyor.
+*.log
+
+# Paket yakalama
+*.pcap
+*.pcapng
+
+# SDD calisma alani (defter, brief, rapor) -- git disi
+.superpowers/
+
+# OpenObserve kimlik bilgisi: kok kullanici parolasi duz metin tutuyor.
+# tools/openobserve-baslat.ps1 olusturur ve izinlerini sikilastirir --
+# ASLA commit edilmemeli.
+openobserve.env
+
+# OpenObserve'e ulasilamadiginda kayitlarin diskte biriktigi kuyruk
+# dizini (bkz. storage/kuyruk.go). Kisisel veri icerir, gecicidir.
+spool/
+
+# MaxMind lisans anahtari: geoflag guncelleyicisinin kimlik bilgisi.
+# openobserve.env ile ayni kural -- ASLA commit edilmemeli.
+geoip.env
+
+# GeoLite2 veritabani dosyasi: ~9 MB ikili, MaxMind lisansina tabi ve
+# haftalik degisiyor. Kaynak agacinda tutulmaz, calisma aninda indirilir.
+*.mmdb
+# ISTISNA: MaxMind'in resmi test fixture'i (Apache-2.0, ~19 KB). Testler
+# bunu kullaniyor ki .mmdb bulunmayan ortamlarda (CI) da kossunlar.
+!geoflag/testdata/*.mmdb
+# Guncelleme sirasindaki gecici dosya (os.CreateTemp deseni).
+*.yeni
