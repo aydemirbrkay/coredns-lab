@@ -9,6 +9,12 @@ coredns.exe
 *.db
 *.db-wal
 *.db-shm
+
+# LMDB calisma-zamani dizinleri (data.mdb + lock.mdb). Corefile
+# varsayilanlari data/katalog.lmdb (canlipanel) kullanir; yerel
+# dogrulama Corefile.test icin test-data/ kullanir.
+data/
+test-data/
 # Denetim kaydinin yalnizca-ekleme kopyasi: kisisel veri icerir.
 *.denetim.log
 

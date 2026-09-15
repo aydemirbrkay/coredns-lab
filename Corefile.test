@@ -1,20 +1,15 @@
 # Yerel dogrulama icin: port 53 yerine 15353 dinler.
-# Port 53 doluysa veya Faz 0 henuz bitmediyse bununla test et:
 #
 #   coredns.exe -conf Corefile.test
-#   nslookup -port=15353 example.com 127.0.0.1
+#   go run ./tools/dnsprobe -server 127.0.0.1:15353 instagram.com
 #
-# Kayitlar ayri bir dosyaya (test.db) gider, gercek olculeri kirletmez.
+# Katalog ayri bir dizine (test-data/) gider, gercek veriyi kirletmez.
 
 .:15353 {
     bind 127.0.0.1
 
-    querylog {
-        dsn     test.db
-        buffer  8192
-        batch   256
-        flush   500ms
-        console on
+    canlipanel {
+        db test-data/katalog.lmdb
     }
 
     forward . 1.1.1.1 8.8.8.8

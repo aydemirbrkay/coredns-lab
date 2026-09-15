@@ -7,14 +7,8 @@ intersys.local:53 {
     }
     bind Wi-Fi 127.0.0.1
 
-    querylog {
-        dsn data/querylog.db
-        openobserve {
-            kuyruk data/spool
-        }
-    }
-    dnsfilter {
-        uyari_ip 10.38.0.13
+    canlipanel {
+        db data/katalog.lmdb
     }
 
     template ANY ANY use-application-dns.net resolver.arpa {
@@ -32,64 +26,13 @@ intersys.local:53 {
     # adi (IP degil) kullaniliyor: DHCP ile IP degisse de calisir.
     bind Wi-Fi 127.0.0.1
 
-    querylog {
+    canlipanel {
         # Calisma-zamani verisi data/ altinda (kaynak koddan ayri).
-        # Corefile + openobserve.env/geoip.env KOK dizinde kalmali --
-        # kuyruk yolu Corefile'a GORELI cozuluyor (bkz. querylog/openobserve.go).
-        dsn data/querylog.db
-        openobserve {
-            kuyruk data/spool
-        }
-
-        # 8 paralel shard'a bolunuyor; buffer/batch SHARD BASINA (bkz. querylog/sink.go).
-        buffer 32768
-        batch  2048
-        flush  250ms
-
-        # Her sorgu konsola da basilir -- erisim denetimsiz ikinci kopya,
-        # uretimde 'off' onerilir.
-        console on
-
-        # Bu sureden eski kayitlar gunde bir silinir (bkz. docs/gizlilik-notu.md).
-        sakla 168h
-
-        # Cevaptaki ilk IP'nin ulkesini kayda ekler (panelde bayrak).
-        # Dosya/kimlik yoksa ulke alani bos kalir, DNS etkilenmez.
-        geoip {
-            dosya    GeoLite2-Country.mmdb
-            guncelle 168h
-        }
-    }
-
-    # Panelden yazilan watch/block/deny kurallarini uygular -- kural
-    # tablosu boskken hicbir sey engellenmez.
-    dnsfilter {
-        # "deny" aksiyonunun dondurdugu uyari sayfasi adresi (80/443).
-        # ADANMIS ikincil bir IP onerilir (yonetici: New-NetIPAddress
-        # -InterfaceAlias "Wi-Fi" -IPAddress <ip> -PrefixLength 24) ki
-        # baska hicbir servisle (IIS, panel) CAKISMASIN. Bos birakilirsa
-        # deny NXDOMAIN'e duser.
-        uyari_ip 10.38.0.13
-
-        # HTTPS/SVCB cevaplarindan ipv4hint/ipv6hint ve ech parametrelerini
-        # cikarir -- biri istemciyi gercek bir A/AAAA sorgusuna zorlar
-        # (gorunurluk + atlatma kapanir), digeri SNI'in ECH ile
-        # sifrelenmesini engeller. Ikisi de varsayilan acik (bkz.
-        # dnsfilter/filter.go).
-        ipucu_siyir on
-        ech_siyir   on
+        db data/katalog.lmdb
     }
 
     # CoreDNS'in yerlesik metrik eklentisi, localhost:9153/metrics.
     prometheus 127.0.0.1:9153
-
-    # DNS zincirine girmez, yalnizca panel HTTP sunucusunu baslatir.
-    # Sadece bu makineden erisilebilir; duz HTTP (aga acmadan once TLS gerekir).
-    controlpanel {
-        addr     127.0.0.1:8080
-        dsn      data/querylog.db
-        auth_dsn data/auth.db
-    }
 
     # DoH/DDR kanaryalari: bu adlara NXDOMAIN donmek istemciye "bu agda
     # sifreli cozumleyiciye gecme" demenin resmi yolu (Firefox TRR +
@@ -101,8 +44,8 @@ intersys.local:53 {
 
     # Onbellek: gecikmeyi dusurur (tekrar sorulan adlar ust akisa gitmez)
     # ve ust akis kesildiginde TTL suresince cevap vermeye devam eder.
-    # querylog cache'ten ONCE zincirde oldugu icin onbellekten karsilanan
-    # sorgular da kaydediliyor.
+    # canlipanel cache'ten ONCE zincirde oldugu icin onbellekten
+    # karsilanan sorgular da panelde gozukuyor.
     cache 300 {
         success 100000 300 30
         denial  20000  30  5
