@@ -22,14 +22,14 @@ func TestParseVarsayilanDbYolu(t *testing.T) {
 // "db" ile verilen yol varsayilanin yerine gecmeli.
 func TestParseDbYoluOkunur(t *testing.T) {
 	c := caddy.NewTestController("dns", `canlipanel {
-		db veri/katalog.lmdb
+		db veri/sorgu.lmdb
 	}`)
 	cfg, err := parse(c)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if cfg.db != "veri/katalog.lmdb" {
-		t.Errorf("db = %q, beklenen veri/katalog.lmdb", cfg.db)
+	if cfg.db != "veri/sorgu.lmdb" {
+		t.Errorf("db = %q, beklenen veri/sorgu.lmdb", cfg.db)
 	}
 }
 

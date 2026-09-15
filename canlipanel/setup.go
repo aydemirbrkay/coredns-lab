@@ -6,13 +6,13 @@ import (
 	"github.com/coredns/coredns/plugin"
 	clog "github.com/coredns/coredns/plugin/pkg/log"
 
-	"github.com/aydemirbrkay/coredns-lab/internal/katalogdepo"
+	"github.com/aydemirbrkay/coredns-lab/internal/sorgudepo"
 )
 
 var log = clog.NewWithPlugin("canlipanel")
 
 // varsayilanDb, "db" verilmezse kullanilan LMDB dizini.
-const varsayilanDb = "data/katalog.lmdb"
+const varsayilanDb = "data/sorgu.lmdb"
 
 func init() { plugin.Register("canlipanel", setup) }
 
@@ -46,26 +46,20 @@ func parse(c *caddy.Controller) (config, error) {
 
 // setup, Corefile'da "canlipanel" satiri gorulunce cagrilir.
 //
-// KATALOG ACILAMAZSA DNS BASLAMAZ: eldeki mevcut eklentilerin aksine
-// (querylog/setup.go'daki gibi "kayit tutulamasa da DNS calissin"
-// felsefesi) bu eklentinin BUTUN ISI katalogu okumak -- katalog yoksa
-// eklentinin kendisi anlamsiz, sessizce yarim calismasindansa acikca
-// hata vermesi dogru.
+// DEPO ACILAMAZSA DNS BASLAMAZ: bu eklentinin butun isi sorguyu LMDB'ye
+// yazip gostermek -- depo yoksa eklentinin kendisi anlamsiz, sessizce
+// yarim calismasindansa acikca hata vermesi dogru.
 func setup(c *caddy.Controller) error {
 	cfg, err := parse(c)
 	if err != nil {
 		return plugin.Error("canlipanel", err)
 	}
 
-	depo, err := katalogdepo.Ac(cfg.db, 0)
+	depo, err := sorgudepo.Ac(cfg.db, 0)
 	if err != nil {
 		return plugin.Error("canlipanel", err)
 	}
-	yazilan, err := depo.Tohumla()
-	if err != nil {
-		return plugin.Error("canlipanel", err)
-	}
-	log.Infof("katalog hazir (%s): %d alan adi tohumlandi/dogrulandi", cfg.db, yazilan)
+	log.Infof("sorgu deposu hazir: %s", cfg.db)
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
 		return CanliPanel{Next: next, Depo: depo}

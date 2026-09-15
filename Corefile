@@ -8,7 +8,7 @@ intersys.local:53 {
     bind Wi-Fi 127.0.0.1
 
     canlipanel {
-        db data/katalog.lmdb
+        db data/sorgu.lmdb
     }
 
     template ANY ANY use-application-dns.net resolver.arpa {
@@ -28,7 +28,7 @@ intersys.local:53 {
 
     canlipanel {
         # Calisma-zamani verisi data/ altinda (kaynak koddan ayri).
-        db data/katalog.lmdb
+        db data/sorgu.lmdb
     }
 
     # CoreDNS'in yerlesik metrik eklentisi, localhost:9153/metrics.

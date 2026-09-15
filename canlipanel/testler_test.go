@@ -10,7 +10,7 @@ import (
 	"github.com/coredns/coredns/plugin/test"
 	"github.com/miekg/dns"
 
-	"github.com/aydemirbrkay/coredns-lab/internal/katalogdepo"
+	"github.com/aydemirbrkay/coredns-lab/internal/sorgudepo"
 )
 
 // --------------------------------------------------------------------
@@ -58,27 +58,27 @@ func TestAnswerIPlerNilMesajPanikAtmaz(t *testing.T) {
 // satirYaz
 // --------------------------------------------------------------------
 
-// Bir satirda cihaz, alan adi, kategori, platform ve adresler HEPSI
-// okunabilir olmali -- panelin butun amaci bu.
-func TestSatirYazTumAlanlariBasar(t *testing.T) {
+// Bir satirda cihaz, alan adi ve adresler okunabilir olmali --
+// panelin butun amaci bu. Kategori/platform YOK -- basit tasarim.
+func TestSatirYazCihazAlanVeAdresleriBasar(t *testing.T) {
 	var buf bytes.Buffer
 	zaman := time.Date(2026, 9, 15, 14, 30, 0, 0, time.UTC)
 
-	satirYaz(&buf, zaman, "10.38.0.5", "instagram.com", "sosyal_medya", "Instagram", answerIPler(cevapMsg()))
+	satirYaz(&buf, zaman, "10.38.0.5", "instagram.com", answerIPler(cevapMsg()))
 
 	cikti := buf.String()
-	for _, beklenen := range []string{"10.38.0.5", "instagram.com", "sosyal_medya", "Instagram", "157.240.221.174"} {
+	for _, beklenen := range []string{"10.38.0.5", "instagram.com", "157.240.221.174"} {
 		if !strings.Contains(cikti, beklenen) {
 			t.Errorf("cikti %q icermeliydi: %q", cikti, beklenen)
 		}
 	}
 }
 
-// Katalogda olmayan bir alan adi icin kategori/platform bos olabilir;
-// satir yine de yazilmali, cikti bozulmamali.
-func TestSatirYazBosKategoriPlatformPanikAtmaz(t *testing.T) {
+// Adres cozulmemis (bos) sorgu icin panik atmamali, satir yine
+// yazilmali.
+func TestSatirYazBosAdresPanikAtmaz(t *testing.T) {
 	var buf bytes.Buffer
-	satirYaz(&buf, time.Now(), "10.38.0.5", "bilinmeyen.example", "", "", nil)
+	satirYaz(&buf, time.Now(), "10.38.0.5", "bilinmeyen.example", nil)
 	if !strings.Contains(buf.String(), "bilinmeyen.example") {
 		t.Errorf("cikti alan adini icermiyor: %q", buf.String())
 	}
@@ -94,17 +94,13 @@ func cevapMsg() *dns.Msg {
 // ServeDNS
 // --------------------------------------------------------------------
 
-// testDepo, gecici dizinde tohumlanmis bir katalog deposu acar.
-func testDepo(t *testing.T) *katalogdepo.Depo {
+func testDepo(t *testing.T) *sorgudepo.Depo {
 	t.Helper()
-	d, err := katalogdepo.Ac(t.TempDir(), 16<<20)
+	d, err := sorgudepo.Ac(t.TempDir(), 16<<20)
 	if err != nil {
 		t.Fatalf("Ac: %v", err)
 	}
 	t.Cleanup(func() { d.Kapat() })
-	if _, err := d.Tohumla(); err != nil {
-		t.Fatalf("Tohumla: %v", err)
-	}
 	return d
 }
 
@@ -131,9 +127,8 @@ func TestServeDNSNextiDegistirmedenIletir(t *testing.T) {
 	}
 }
 
-// Gomulu listedeki bir alan adi sorgulandiginda satirda kategori ve
-// platform GORUNMELI -- panelin butun amaci bu.
-func TestServeDNSKatalogdakiAlanAdiKategoriYazar(t *testing.T) {
+// Sorgu geldiginde satirda cihaz + alan adi + adresler GORUNMELI.
+func TestServeDNSSorguSatirYazar(t *testing.T) {
 	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
 		return dns.RcodeSuccess, w.WriteMsg(cevapMsg())
 	})
@@ -148,16 +143,47 @@ func TestServeDNSKatalogdakiAlanAdiKategoriYazar(t *testing.T) {
 	}
 
 	cikti := buf.String()
-	for _, beklenen := range []string{"instagram.com", "sosyal_medya", "Instagram", "157.240.221.174", "10.240.0.1"} {
+	for _, beklenen := range []string{"instagram.com", "157.240.221.174", "10.240.0.1"} {
 		if !strings.Contains(cikti, beklenen) {
 			t.Errorf("cikti %q icermeliydi: %q", cikti, beklenen)
 		}
 	}
 }
 
-// Katalogda olmayan bir alan adi da SATIR OLARAK gorunmeli --
-// kullanicinin "gelen sorgularin hepsi gozukecek" istegi.
-func TestServeDNSKatalogDisiAlanAdiDaSatirYazar(t *testing.T) {
+// ServeDNS SONRASI, sorgu LMDB'ye de yazilmis olmali -- "LMDB ile
+// gorunturleme" gereksinimi bu.
+func TestServeDNSSorguyuLMDByeYazar(t *testing.T) {
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		return dns.RcodeSuccess, w.WriteMsg(cevapMsg())
+	})
+
+	depo := testDepo(t)
+	p := CanliPanel{Next: next, Depo: depo, Cikti: &bytes.Buffer{}}
+
+	r := new(dns.Msg)
+	r.SetQuestion("instagram.com.", dns.TypeA)
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	s, bulundu, err := depo.Getir("instagram.com")
+	if err != nil {
+		t.Fatalf("Getir: %v", err)
+	}
+	if !bulundu {
+		t.Fatal("sorgu LMDB'ye yazilmamis")
+	}
+	if s.Cihaz != "10.240.0.1" {
+		t.Errorf("Cihaz = %q, beklenen 10.240.0.1", s.Cihaz)
+	}
+	if len(s.IPler) != 1 || s.IPler[0] != "157.240.221.174" {
+		t.Errorf("IPler = %v", s.IPler)
+	}
+}
+
+// Cevapsiz sorgu (adres yok) da satir olarak gorunmeli -- kullanicinin
+// "gelen sorgularin hepsi gozukecek" istegi.
+func TestServeDNSAdressizSorguDaSatirYazar(t *testing.T) {
 	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
 		m := new(dns.Msg)
 		m.SetReply(r)
@@ -174,6 +200,6 @@ func TestServeDNSKatalogDisiAlanAdiDaSatirYazar(t *testing.T) {
 	}
 
 	if !strings.Contains(buf.String(), "bilinmeyen-alan-adi-12345.example") {
-		t.Errorf("katalog disi alan adi satir olarak yazilmadi: %q", buf.String())
+		t.Errorf("adressiz sorgu satir olarak yazilmadi: %q", buf.String())
 	}
 }

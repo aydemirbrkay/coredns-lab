@@ -9,7 +9,7 @@
     bind 127.0.0.1
 
     canlipanel {
-        db test-data/katalog.lmdb
+        db test-data/sorgu.lmdb
     }
 
     forward . 1.1.1.1 8.8.8.8
