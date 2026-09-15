@@ -1,12 +1,16 @@
-package storage
-
-// Referans metinleri: qtype ve rcode kisaltmalarinin acikamalari.
+// Package dnsref, DNS sorgu tipi (qtype) ve yanit kodu (rcode)
+// kisaltmalarinin insan-okunur aciklamalarini tutar.
 //
-// Neden veritabaninda degil: bu STATIK veri. Kullanici degistirmiyor,
-// surum yukseltmesi disinda hic degismiyor. Veritabaninda tutmak, her
-// kurulumda ayni satirlari yeniden yazmak ve okumak icin bir tablo
-// tasimak demekti.
-var referansQType = map[string]string{
+// SQLite'A BAGIMLI DEGIL -- bu STATIK veri, kullanici degistirmiyor,
+// surum yukseltmesi disinda hic degismiyor. Eskiden storage paketinde
+// (SQLite'in yerlesik oldugu paket) duruyordu; storage tamamen
+// silinirken bu dosyanin SQLite ile hicbir ilgisi olmadigi icin
+// buraya tasindi (bkz. commit gecmisi -- storage/referans.go).
+package dnsref
+
+// QType, DNS sorgu tipi kisaltmasindan (A, AAAA, HTTPS...) insan
+// okunur aciklamaya eslenir.
+var QType = map[string]string{
 	"A":     "Tip 1 - alan adinin IPv4 adresi",
 	"AAAA":  "Tip 28 - alan adinin IPv6 adresi",
 	"HTTPS": "Tip 65 - baglanti oncesi yetenek sorgusu: HTTP/3 destegi, ECH yapilandirmasi, IP ipucu. A/AAAA kaydi tasimaz",
@@ -22,7 +26,9 @@ var referansQType = map[string]string{
 	"ANY":   "Tip 255 - elindeki tum kayitlar. Cogu sunucu artik reddeder",
 }
 
-var referansRcode = map[string]string{
+// Rcode, DNS yanit kodu kisaltmasindan (NOERROR, NXDOMAIN...) insan
+// okunur aciklamaya eslenir.
+var Rcode = map[string]string{
 	"NOERROR":  "Kod 0 - basarili. Cevap listesi bos olabilir (NODATA: isim var ama o tipte kayit yok)",
 	"FORMERR":  "Kod 1 - sorgu bicimi bozuk, sunucu ayristiramadi",
 	"SERVFAIL": "Kod 2 - cozumleme basarisiz. Bu projede sebebi genelde ust sunucu zaman asimi",
