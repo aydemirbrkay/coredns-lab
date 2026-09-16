@@ -1,14 +1,3 @@
-// Package canlipanel, CoreDNS zincirinden gecen HER sorguyu bir CLI
-// akisina basan pasif bir eklentidir: alan adi, cihaz (istemci IP'si)
-// ve gercek cevaptaki adresler. Kayit ayrica LMDB'ye de yazilir (bkz.
-// internal/sorgudepo).
-//
-// PASIF -- KARAR VERMEZ: bu eklenti hicbir sorguyu engellemiyor,
-// hicbir kural uygulamiyor. Next'i degistirmeden cagirir, cevabi
-// oldugu gibi dondurur; yalnizca IZLER ve BASAR.
-//
-// KATEGORI/PLATFORM YOK: bilerek disarida. Basit tasarim -- kural
-// motoru ve siniflandirma sonraki bir asamanin isi.
 package canlipanel
 
 import (
@@ -23,17 +12,26 @@ import (
 	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 
-	"github.com/aydemirbrkay/coredns-lab/internal/sorgudepo"
+	"github.com/aydemirbrkay/coredns-lab/internal/redisdepo"
 )
 
 // CanliPanel eklentinin kendisi. Next alani zincirdeki bir sonraki halka.
+//
+// Eklenti hicbir yere KAYIT TUTMUYOR: gordugu her sorguyu Cikti'ya bir
+// satir olarak basip gecer. Kalici/gecici depolama LMDB ile denendi ve
+// kaldirildi; canli sorgu akisi artik Redis uzerinden zenginlestiriliyor
+// (bkz. Redis alani).
+//
+// Redis alani NIL OLABILIR: dogrudan struct kurulumunda (testlerde
+// oldugu gibi) bos kalir. setup.go Corefile'dan kuruldugunda "redis"
+// alt direktifi verilmese bile varsayilan adrese bagli bir istemci
+// atar. Her iki durumda da katalog aramasi basarisiz olursa (baglanti
+// yok, kayit yok) sutunlar "-" basilir, DNS davranisi degismez
+// (fail-open, bkz. redisdepo.Ara).
 type CanliPanel struct {
-	Next plugin.Handler
-	Depo *sorgudepo.Depo
-
-	// Cikti, satirlarin yazildigi yer. nil ise os.Stdout kullanilir --
-	// testler kendi tamponunu verir.
-	Cikti io.Writer
+	Next  plugin.Handler
+	Cikti io.Writer // logların yazılacağı yer
+	Redis redisdepo.Istemci
 }
 
 func (p CanliPanel) Name() string { return "canlipanel" }
@@ -42,38 +40,34 @@ func (p CanliPanel) cikti() io.Writer {
 	if p.Cikti != nil {
 		return p.Cikti
 	}
-	return os.Stdout
+	return os.Stdout // terminale
 }
 
-// ServeDNS, sorguyu OLDUGU GIBI Next'e iletir, gercek cevabi yakalar,
-// LMDB'ye kaydeder ve bir satir basar.
 func (p CanliPanel) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
-	st := request.Request{W: w, Req: r}
-	qname := strings.TrimSuffix(st.Name(), ".")
+	state := request.Request{W: w, Req: r}         //cihaz ipsi
+	qname := strings.TrimSuffix(state.Name(), ".") // alan adının sonu nokta ise sil
 
-	rec := &recorder{ResponseWriter: w}
-	rcode, err := plugin.NextOrFailure(p.Name(), p.Next, ctx, rec, r)
+	rec := &recorder{ResponseWriter: w}                               // cevabi yakalamak icin ResponseWriter sarmaliyoruz
+	rcode, err := plugin.NextOrFailure(p.Name(), p.Next, ctx, rec, r) // ürettiği yanıt kodunu (NOERROR, NXDOMAIN...) ve hatayı alıyoruz
 
-	ipler := answerIPler(rec.msg)
-	if p.Depo != nil {
-		zaman := time.Now()
-		if hataKaydet := p.Depo.Kaydet(st.IP(), qname, ipler, zaman); hataKaydet != nil {
-			log.Warningf("sorgu LMDB'ye kaydedilemedi (%s): %v", qname, hataKaydet)
+	var kategori, platform, aksiyon string
+	if p.Redis != nil {
+		if kayit, bulundu := p.Redis.Ara(ctx, qname); bulundu {
+			kategori, platform, aksiyon = kayit.Kategori, kayit.Platform, kayit.Aksiyon
 		}
-		satirYaz(p.cikti(), zaman, st.IP(), qname, ipler)
 	}
+
+	satirYaz(p.cikti(), time.Now(), state.IP(), qname, answerIPler(rec.msg), kategori, platform, aksiyon)
 
 	return rcode, err
 }
 
-// answerIPler, cevaptaki A/AAAA kayitlarinin adreslerini sirayla
-// dondurur. CNAME satirlari BILEREK atlanir -- onlar adres degil,
-// yonlendirme.
 func answerIPler(m *dns.Msg) []net.IP {
 	if m == nil {
 		return nil
 	}
-	var ipler []net.IP
+
+	ipler := make([]net.IP, 0, len(m.Answer))
 	for _, rr := range m.Answer {
 		switch v := rr.(type) {
 		case *dns.A:

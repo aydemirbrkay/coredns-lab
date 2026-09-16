@@ -6,40 +6,44 @@ import (
 	"github.com/coredns/caddy"
 )
 
-// Blok bossa varsayilan db yolu kullanilmali -- kurulum tek satirla
-// calisabilsin diye.
-func TestParseVarsayilanDbYolu(t *testing.T) {
+func TestParseVarsayilanRedisAdresi(t *testing.T) {
 	c := caddy.NewTestController("dns", `canlipanel`)
-	cfg, err := parse(c)
+	adres, err := parse(c)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if cfg.db != varsayilanDb {
-		t.Errorf("db = %q, beklenen %q", cfg.db, varsayilanDb)
+	if adres != varsayilanRedisAdresi {
+		t.Errorf("adres = %q, beklenen %q", adres, varsayilanRedisAdresi)
 	}
 }
 
-// "db" ile verilen yol varsayilanin yerine gecmeli.
-func TestParseDbYoluOkunur(t *testing.T) {
+func TestParseRedisAdresiOkunur(t *testing.T) {
 	c := caddy.NewTestController("dns", `canlipanel {
-		db veri/sorgu.lmdb
+		redis 10.0.0.5:6379
 	}`)
-	cfg, err := parse(c)
+	adres, err := parse(c)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if cfg.db != "veri/sorgu.lmdb" {
-		t.Errorf("db = %q, beklenen veri/sorgu.lmdb", cfg.db)
+	if adres != "10.0.0.5:6379" {
+		t.Errorf("adres = %q, beklenen 10.0.0.5:6379", adres)
 	}
 }
 
-// Bilinmeyen bir alt direktif SESSIZCE yutulmamali -- yazim hatasi
-// kullanicinin fark etmeden yanlis ayarla calismasina yol acar.
 func TestParseBilinmeyenAltDirektifHataVerir(t *testing.T) {
 	c := caddy.NewTestController("dns", `canlipanel {
 		bilinmeyen deger
 	}`)
 	if _, err := parse(c); err == nil {
 		t.Fatal("bilinmeyen alt direktif icin hata bekleniyordu, nil dondu")
+	}
+}
+
+func TestParseFazlaArgumanHataVerir(t *testing.T) {
+	c := caddy.NewTestController("dns", `canlipanel {
+		redis 10.0.0.5:6379 fazladan
+	}`)
+	if _, err := parse(c); err == nil {
+		t.Fatal("fazla arguman icin hata bekleniyordu, nil dondu")
 	}
 }

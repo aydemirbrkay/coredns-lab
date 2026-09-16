@@ -4,65 +4,59 @@ import (
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
-	clog "github.com/coredns/coredns/plugin/pkg/log"
 
-	"github.com/aydemirbrkay/coredns-lab/internal/sorgudepo"
+	"github.com/aydemirbrkay/coredns-lab/internal/redisdepo"
 )
-
-var log = clog.NewWithPlugin("canlipanel")
-
-// varsayilanDb, "db" verilmezse kullanilan LMDB dizini.
-const varsayilanDb = "data/sorgu.lmdb"
 
 func init() { plugin.Register("canlipanel", setup) }
 
-type config struct {
-	db string
-}
+// varsayilanRedisAdresi, "redis" alt direktifi verilmezse kullanilan
+// adres (yerel Memurai/Redis, varsayilan port).
+const varsayilanRedisAdresi = "127.0.0.1:6379"
 
-func defaultConfig() config { return config{db: varsayilanDb} }
-
-// parse, Corefile'daki "canlipanel { ... }" blogunu okur.
-func parse(c *caddy.Controller) (config, error) {
-	cfg := defaultConfig()
+// parse, Corefile'daki "canlipanel" satirini/blogunu okur:
+//
+//	canlipanel
+//	canlipanel {
+//	    redis 127.0.0.1:6379
+//	}
+//
+// "redis" verilmezse varsayilanRedisAdresi kullanilir -- eski, bloksuz
+// Corefile'lar (bkz. Corefile.test) hala calisir.
+func parse(c *caddy.Controller) (redisAdresi string, err error) {
+	redisAdresi = varsayilanRedisAdresi
 	for c.Next() {
 		if len(c.RemainingArgs()) > 0 {
-			return cfg, c.ArgErr()
+			return "", c.ArgErr()
 		}
 		for c.NextBlock() {
 			switch c.Val() {
-			case "db":
+			case "redis":
 				if !c.NextArg() {
-					return cfg, c.ArgErr()
+					return "", c.ArgErr()
 				}
-				cfg.db = c.Val()
+				redisAdresi = c.Val()
+				if c.NextArg() {
+					return "", c.ArgErr()
+				}
 			default:
-				return cfg, c.ArgErr()
+				return "", c.Errf("bilinmeyen canlipanel ayari %q", c.Val())
 			}
 		}
 	}
-	return cfg, nil
+	return redisAdresi, nil
 }
 
-// setup, Corefile'da "canlipanel" satiri gorulunce cagrilir.
-//
-// DEPO ACILAMAZSA DNS BASLAMAZ: bu eklentinin butun isi sorguyu LMDB'ye
-// yazip gostermek -- depo yoksa eklentinin kendisi anlamsiz, sessizce
-// yarim calismasindansa acikca hata vermesi dogru.
 func setup(c *caddy.Controller) error {
-	cfg, err := parse(c)
+	redisAdresi, err := parse(c)
 	if err != nil {
 		return plugin.Error("canlipanel", err)
 	}
 
-	depo, err := sorgudepo.Ac(cfg.db, 0)
-	if err != nil {
-		return plugin.Error("canlipanel", err)
-	}
-	log.Infof("sorgu deposu hazir: %s", cfg.db)
+	istemci := redisdepo.Yeni(redisAdresi)
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
-		return CanliPanel{Next: next, Depo: depo}
+		return CanliPanel{Next: next, Redis: istemci}
 	})
 	return nil
 }
