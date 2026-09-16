@@ -1,15 +1,18 @@
-// Package redisdepo, "bu alan adı ne?" sorusunu Redis'teki dns:rules
+// Package redis, "bu alan adı ne?" sorusunu Redis'teki dns:rules
 // hash'ine sorar. CoreDNS'e veya caddy'ye HİÇ bağımlı değil -- yalnızca
 // Redis + stdlib. Bkz. tasarım belgesi:
 // docs/superpowers/specs/2026-09-16-redis-katalog-gozlem-design.md
-package redisdepo
+package redis
 
 import (
 	"context"
 	"encoding/json"
 	"time"
 
-	"github.com/redis/go-redis/v9"
+	// goredis takma adi bilerek: bu paketin kendisi de "redis" -- ayni
+	// dosyada iki farkli "redis" gorunmesin diye disaridan gelen istemci
+	// acikca ayirt ediliyor.
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // KatalogAnahtari, tüm kayıtların tutulduğu Redis Hash'inin adı.
@@ -39,7 +42,7 @@ type Istemci interface {
 
 // Client, gerçek Redis bağlantısını saran Istemci implementasyonu.
 type Client struct {
-	rdb *redis.Client
+	rdb *goredis.Client
 }
 
 var _ Istemci = (*Client)(nil)
@@ -49,7 +52,7 @@ var _ Istemci = (*Client)(nil)
 // gerçek komutta (Ara) başarısız olursa fail-open davranır.
 func Yeni(adres string) *Client {
 	return &Client{
-		rdb: redis.NewClient(&redis.Options{
+		rdb: goredis.NewClient(&goredis.Options{
 			Addr:         adres,
 			DialTimeout:  kisaZamanAsimi,
 			ReadTimeout:  kisaZamanAsimi,

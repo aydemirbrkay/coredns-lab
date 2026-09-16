@@ -1,5 +1,15 @@
 # Redis Katalog Gözlem Dilimi Implementation Plan
 
+> **Sonradan not (16 Eylül 2026, uygulama sonrası):** Bu planda geçen
+> `internal/redisdepo` paketi, kullanıcı isteğiyle uygulamadan hemen sonra
+> köke `redis/` olarak taşındı (paket adı `redisdepo` olarak kaldı, go-redis
+> importu `goredis` takma adıyla ayrıldı -- iki "redis" kelimesi
+> karışmasın diye). `tools/gecici-tohum` de kaldırıldı: kurulu Memurai'nin
+> kendi `memurai-cli.exe`'si aynı işi (elle HSET/HGET) zaten görüyor. Bu
+> belge aşağıda **o değişiklikten önceki** haliyle duruyor -- yürütme
+> sırasında gerçekten yazılan kod budur, güncel dosya yolları için
+> `redis/` dizinine bakın.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `canlipanel` eklentisine, her DNS sorgusunda Redis'teki `dns:rules`

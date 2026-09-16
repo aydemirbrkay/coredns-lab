@@ -12,7 +12,7 @@ import (
 	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 
-	"github.com/aydemirbrkay/coredns-lab/internal/redisdepo"
+	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
 // CanliPanel eklentinin kendisi. Next alani zincirdeki bir sonraki halka.
@@ -27,11 +27,11 @@ import (
 // alt direktifi verilmese bile varsayilan adrese bagli bir istemci
 // atar. Her iki durumda da katalog aramasi basarisiz olursa (baglanti
 // yok, kayit yok) sutunlar "-" basilir, DNS davranisi degismez
-// (fail-open, bkz. redisdepo.Ara).
+// (fail-open, bkz. redis.Ara).
 type CanliPanel struct {
 	Next  plugin.Handler
 	Cikti io.Writer // logların yazılacağı yer
-	Redis redisdepo.Istemci
+	Redis redis.Istemci
 }
 
 func (p CanliPanel) Name() string { return "canlipanel" }

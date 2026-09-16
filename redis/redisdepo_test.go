@@ -1,4 +1,4 @@
-package redisdepo
+package redis
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 func miniredisSunucusu(t *testing.T) *miniredis.Miniredis {
@@ -24,7 +24,7 @@ func miniredisSunucusu(t *testing.T) *miniredis.Miniredis {
 // boylece Ara() ile ayni yoldan dogrulanmis olur.
 func tohumla(t *testing.T, adres, alanAdi, deger string) {
 	t.Helper()
-	c := redis.NewClient(&redis.Options{Addr: adres})
+	c := goredis.NewClient(&goredis.Options{Addr: adres})
 	defer c.Close()
 	if err := c.HSet(context.Background(), KatalogAnahtari, alanAdi, deger).Err(); err != nil {
 		t.Fatalf("tohumlama basarisiz: %v", err)

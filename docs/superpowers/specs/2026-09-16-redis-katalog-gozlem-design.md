@@ -94,13 +94,13 @@ basılır.
 ## 4. Paket yerleşimi
 
 ```
-internal/redisdepo/
-    istemci.go   go-redis/v9, TCP 127.0.0.1:6379 (Memurai, Bölüm 7)
-    ara.go       Ara(ctx, alanAdi) (Kayit, bool) -- tek HGET + json.Unmarshal
+redis/
+    redisdepo.go       go-redis/v9, TCP 127.0.0.1:6379 (Memurai, Bölüm 7);
+                       Ara(ctx, alanAdi) (Kayit, bool) -- tek HGET + json.Unmarshal
     ara_test.go  miniredis ile
 
 canlipanel/
-    canlipanel.go   ServeDNS içinde redisdepo.Ara çağrısı
+    canlipanel.go   ServeDNS içinde redis.Ara çağrısı
     setup.go        Corefile: "redis <adres>" alt direktifi
     yaz.go          terminal satırına kategori/platform/aksiyon sütunları
 ```
@@ -174,7 +174,7 @@ ekliyor. Elle kurulum, otomatik betik bu dilimde yok.
 
 ## 8. Test stratejisi
 
-`internal/redisdepo`: `github.com/alicebob/miniredis/v2` (saf Go, cgo yok)
+`redis`: `github.com/alicebob/miniredis/v2` (saf Go, cgo yok)
 ile `Ara`'nın JSON çözme + bulunamadı davranışı test edilir. `canlipanel`
 tarafında fail-open yolu (Redis yokken DNS yanıtının etkilenmediği)
 doğrulanır. `go test -race` şartı korunuyor.

@@ -5,7 +5,7 @@ import (
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
 
-	"github.com/aydemirbrkay/coredns-lab/internal/redisdepo"
+	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
 func init() { plugin.Register("canlipanel", setup) }
@@ -53,7 +53,7 @@ func setup(c *caddy.Controller) error {
 		return plugin.Error("canlipanel", err)
 	}
 
-	istemci := redisdepo.Yeni(redisAdresi)
+	istemci := redis.Yeni(redisAdresi)
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
 		return CanliPanel{Next: next, Redis: istemci}

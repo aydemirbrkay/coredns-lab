@@ -10,7 +10,7 @@ import (
 	"github.com/coredns/coredns/plugin/test"
 	"github.com/miekg/dns"
 
-	"github.com/aydemirbrkay/coredns-lab/internal/redisdepo"
+	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
 func cevapMsg() *dns.Msg {
@@ -60,11 +60,11 @@ func TestSatirYazBosKatalogTireBasar(t *testing.T) {
 // --------------------------------------------------------------------
 
 type sahteIstemci struct {
-	kayit   redisdepo.Kayit
+	kayit   redis.Kayit
 	bulundu bool
 }
 
-func (s sahteIstemci) Ara(ctx context.Context, alanAdi string) (redisdepo.Kayit, bool) {
+func (s sahteIstemci) Ara(ctx context.Context, alanAdi string) (redis.Kayit, bool) {
 	return s.kayit, s.bulundu
 }
 
@@ -106,7 +106,7 @@ func TestServeDNSRedisKaydiBulunursaSatiraGecer(t *testing.T) {
 		Next:  next,
 		Cikti: &buf,
 		Redis: sahteIstemci{
-			kayit:   redisdepo.Kayit{Kategori: "sosyal_medya", Platform: "instagram", Aksiyon: "block"},
+			kayit:   redis.Kayit{Kategori: "sosyal_medya", Platform: "instagram", Aksiyon: "block"},
 			bulundu: true,
 		},
 	}
