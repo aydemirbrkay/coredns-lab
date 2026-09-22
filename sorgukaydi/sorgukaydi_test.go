@@ -270,3 +270,32 @@ func TestServeDNSCanliKaydiKararAlaniniDolduruyor(t *testing.T) {
 		t.Errorf("kayit.Karar = %q, beklenen block", kayit.Karar)
 	}
 }
+
+// Hicbir kural eslesmediginde (alt eklenti karar.Oku(ctx)'e hic
+// yazmaz -- siradan izin verilen trafigin yolu budur) k.Aksiyon Go
+// sifir degerinde ("") kalir. internal/karar.Karar'in kendi
+// dokumantasyonu bu durumda querylog'un Allow'a cevirmesi gerektigini
+// soyluyor; bu test CanliKayit.Karar'in gercekten boyle doldugunu
+// dogrular.
+func TestServeDNSCanliKaydiKararBosKaldiysaAllowaCevrilir(t *testing.T) {
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		// karar.Oku(ctx)'e KASITLI OLARAK yazilmiyor -- "kural eslesmedi"
+		// yolunun simulasyonu.
+		return dns.RcodeSuccess, w.WriteMsg(cevapMsg())
+	})
+
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+
+	r := new(dns.Msg)
+	r.SetQuestion("instagram.com.", dns.TypeA)
+
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	kayit := birKayitBekle(t, yazici.geldi)
+	if kayit.Karar != karar.Allow {
+		t.Errorf("kayit.Karar = %q, beklenen %q", kayit.Karar, karar.Allow)
+	}
+}

@@ -68,6 +68,16 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 	satirYaz(p.cikti(), time.Now(), state.IP(), qname, ipler, qc.Kategori, qc.Platform)
 
 	if p.CanliYazici != nil {
+		// k.Aksiyon'un sifir degeri "karar verilmedi" demektir (bkz.
+		// internal/karar.Karar dokumantasyonu); bu, hicbir kuralin
+		// eslesmedigi sıradan izin verilen trafikte olagandir. querylog
+		// BU DONUSUMU yapmakla yukumlu paket oldugu icin burada Allow'a
+		// cevriliyor -- internal/karar donmuyor, sadece burada okunuyor.
+		kararDegeri := k.Aksiyon
+		if kararDegeri == "" {
+			kararDegeri = karar.Allow
+		}
+
 		kayit := redis.CanliKayit{
 			Zaman:    time.Now(),
 			Cihaz:    state.IP(),
@@ -79,7 +89,7 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			// yazan bir eklenti CoreDNS gelenegince RcodeSuccess doner,
 			// gercek rcode dnstest.Recorder.WriteMsg'de yakalanan budur.
 			Sonuc: dns.RcodeToString[rec.Rcode],
-			Karar: k.Aksiyon,
+			Karar: kararDegeri,
 			Ipler: ipStrings(ipler),
 		}
 		go p.CanliYazici.KaydiYaz(context.WithoutCancel(ctx), kayit)
