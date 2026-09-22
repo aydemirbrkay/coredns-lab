@@ -1,0 +1,67 @@
+package kural
+
+import (
+	"context"
+
+	"github.com/coredns/caddy"
+	"github.com/coredns/coredns/core/dnsserver"
+	"github.com/coredns/coredns/plugin"
+
+	"github.com/aydemirbrkay/coredns-lab/redis"
+)
+
+func init() { plugin.Register("kural", setup) }
+
+// varsayilanRedisAdresi, "redis" alt direktifi verilmezse kullanilir.
+const varsayilanRedisAdresi = redis.VarsayilanAdres
+
+// parse, Corefile'daki "kural" satirini/blogunu okur --
+// sorgukaydi/setup.go ile AYNI desen:
+//
+//	kural
+//	kural {
+//	    redis 127.0.0.1:6379
+//	}
+func parse(c *caddy.Controller) (redisAdresi string, err error) {
+	redisAdresi = varsayilanRedisAdresi
+	for c.Next() {
+		if len(c.RemainingArgs()) > 0 {
+			return "", c.ArgErr()
+		}
+		for c.NextBlock() {
+			switch c.Val() {
+			case "redis":
+				if !c.NextArg() {
+					return "", c.ArgErr()
+				}
+				redisAdresi = c.Val()
+				if c.NextArg() {
+					return "", c.ArgErr()
+				}
+			default:
+				return "", c.Errf("bilinmeyen kural ayari %q", c.Val())
+			}
+		}
+	}
+	return redisAdresi, nil
+}
+
+func setup(c *caddy.Controller) error {
+	redisAdresi, err := parse(c)
+	if err != nil {
+		return plugin.Error("kural", err)
+	}
+
+	depo := redis.Yeni(redisAdresi)
+	// YuklePolitika Redis erisilemese bile HATA DONMEZ (bos profille
+	// devam eder, spec S10) -- yalnizca profil JSON'u BOZUKSA hata
+	// doner ve CoreDNS acilisi durur.
+	if err := YuklePolitika(context.Background(), depo); err != nil {
+		return plugin.Error("kural", err)
+	}
+
+	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
+		return Handler{Next: next}
+	})
+	return nil
+}
