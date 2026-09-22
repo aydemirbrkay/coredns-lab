@@ -17,6 +17,8 @@ import (
 	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 
+	"github.com/aydemirbrkay/coredns-lab/internal/karar"
+	"github.com/aydemirbrkay/coredns-lab/internal/sorgubaglam"
 	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
@@ -33,21 +35,37 @@ func (p SorguKaydi) cikti() io.Writer {
 	if p.Cikti != nil {
 		return p.Cikti
 	}
-	return os.Stdout // terminale
+	return os.Stdout
 }
 
 func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
-	state := request.Request{W: w, Req: r}         //cihaz ipsi
-	qname := strings.TrimSuffix(state.Name(), ".") // alan adının sonu nokta ise sil
+	state := request.Request{W: w, Req: r}
+	qname := strings.TrimSuffix(state.Name(), ".")
 
-	// Yaniti yakalamak icin ResponseWriter'i sarmaliyoruz. CoreDNS'in kendi
-	// Recorder'i: log, metrics ve trace eklentileri de bunu kullaniyor.
+	// Katalog aramasi -- kural.Handler'in QueryContext'i okuyabilmesi
+	// icin NextOrFailure'dan ONCE yapiliyor (spec S8.1 madde 3). Ayni
+	// arama, sadece daha erken -- toplam is DEGISMEDI.
+	kayitliKategori, kayitliPlatform := "", ""
+	if p.Redis != nil {
+		if kayit, bulundu := p.Redis.Ara(ctx, qname); bulundu {
+			kayitliKategori = kayit.Kategori
+			kayitliPlatform = kayit.Platform
+		}
+	}
+	qc := sorgubaglam.YeniQueryContext(qname, net.ParseIP(state.IP()), kayitliKategori, kayitliPlatform)
+	ctx = sorgubaglam.Ekle(ctx, &qc)
+
+	// *karar.Karar tasiyicisi NextOrFailure'dan ONCE ctx'e konur --
+	// ASAGIDAKI kural.Handler buraya yazar, biz geri donunce okuruz.
+	k := &karar.Karar{}
+	ctx = karar.Ekle(ctx, k)
+
+	// Yaniti yakalamak icin ResponseWriter'i sarmaliyoruz.
 	rec := dnstest.NewRecorder(w)
-	rcode, err := plugin.NextOrFailure(p.Name(), p.Next, ctx, rec, r) // ürettiği yanıt kodunu (NOERROR, NXDOMAIN...) ve hatayı alıyoruz
+	rcode, err := plugin.NextOrFailure(p.Name(), p.Next, ctx, rec, r)
 
-	queryctx := CreateQueryContext(ctx, p.Redis, qname, state.IP())
 	ipler := answerIPler(rec.Msg)
-	satirYaz(p.cikti(), time.Now(), state.IP(), qname, ipler, queryctx.kategori, queryctx.platform)
+	satirYaz(p.cikti(), time.Now(), state.IP(), qname, ipler, qc.Kategori, qc.Platform)
 
 	if p.CanliYazici != nil {
 		kayit := redis.CanliKayit{
@@ -55,14 +73,15 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			Cihaz:    state.IP(),
 			Tip:      dns.TypeToString[state.QType()],
 			Alan:     qname,
-			Kategori: queryctx.kategori,
-			Platform: queryctx.platform,
-			Sonuc:    dns.RcodeToString[rcode],
-			Ipler:    ipStrings(ipler),
+			Kategori: qc.Kategori,
+			Platform: qc.Platform,
+			// rec.Rcode KULLANILIR, rcode DEGISKENI DEGIL: kendi yanitini
+			// yazan bir eklenti CoreDNS gelenegince RcodeSuccess doner,
+			// gercek rcode dnstest.Recorder.WriteMsg'de yakalanan budur.
+			Sonuc: dns.RcodeToString[rec.Rcode],
+			Karar: k.Aksiyon,
+			Ipler: ipStrings(ipler),
 		}
-		// Goroutine: yanıt istemciye zaten gönderildi, Redis'in yavaşlığı
-		// DNS yolunu etkilemesin. WithoutCancel, ServeDNS dönünce
-		// context iptal edilse de yazımın tamamlanmasını sağlıyor.
 		go p.CanliYazici.KaydiYaz(context.WithoutCancel(ctx), kayit)
 	}
 

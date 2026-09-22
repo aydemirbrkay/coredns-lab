@@ -76,6 +76,7 @@ type CanliKayit struct {
 	Kategori string    `json:"kategori"`
 	Platform string    `json:"platform"`
 	Sonuc    string    `json:"sonuc"`
+	Karar    string    `json:"karar"`
 	Ipler    []string  `json:"ipler"`
 }
 

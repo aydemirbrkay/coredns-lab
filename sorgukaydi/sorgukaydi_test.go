@@ -10,6 +10,7 @@ import (
 	"github.com/coredns/coredns/plugin/test"
 	"github.com/miekg/dns"
 
+	"github.com/aydemirbrkay/coredns-lab/internal/karar"
 	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
@@ -211,5 +212,61 @@ func TestServeDNSRedisKaydiBulunursaSatiraGecer(t *testing.T) {
 		if !strings.Contains(cikti, beklenen) {
 			t.Errorf("cikti %q icermeliydi: %q", cikti, beklenen)
 		}
+	}
+}
+
+// KRITIK REGRESYON TESTI: alt eklenti NXDOMAIN yazip RcodeSuccess
+// DONDUGUNDE (CoreDNS gelenegi -- kendi yanitini yazan eklenti boyle
+// yapar) log rec.Rcode'u kullanmali, NextOrFailure'in DONUS degerini
+// DEGIL. Duzeltme oncesi bu sessizce "NOERROR" yazardi.
+func TestServeDNSCanliKaydiRecRcodeKullanirDonusDegeriniDegil(t *testing.T) {
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		m := new(dns.Msg)
+		m.SetRcode(r, dns.RcodeNameError)
+		w.WriteMsg(m)
+		return dns.RcodeSuccess, nil // DONUS degeri RcodeSuccess -- eski hata buradaydi
+	})
+
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+
+	r := new(dns.Msg)
+	r.SetQuestion("engellenen.com.", dns.TypeA)
+
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	kayit := birKayitBekle(t, yazici.geldi)
+	if kayit.Sonuc != "NXDOMAIN" {
+		t.Errorf("Sonuc = %q, beklenen NXDOMAIN (rec.Rcode kullanilmali)", kayit.Sonuc)
+	}
+}
+
+// *Karar tasiyicisi NextOrFailure'dan ONCE ctx'e konmali ki ASAGIDAKI
+// bir eklenti (gercekte: kural.Handler) ona yazabilsin ve sorgukaydi
+// geri dondugunde bunu kayda tasiyabilsin.
+func TestServeDNSCanliKaydiKararAlaniniDolduruyor(t *testing.T) {
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		if k := karar.Oku(ctx); k != nil {
+			k.Aksiyon = "block"
+			k.KuralID = "7"
+		}
+		return dns.RcodeSuccess, w.WriteMsg(cevapMsg())
+	})
+
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+
+	r := new(dns.Msg)
+	r.SetQuestion("instagram.com.", dns.TypeA)
+
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	kayit := birKayitBekle(t, yazici.geldi)
+	if kayit.Karar != "block" {
+		t.Errorf("kayit.Karar = %q, beklenen block", kayit.Karar)
 	}
 }
