@@ -1,0 +1,86 @@
+import { useEffect, useRef } from 'react'
+
+// KosulDegerKutusu, react-querybuilder'in OZEL deger duzenleyicisi
+// (controlElements.valueEditor). Eski KuralKutusu.jsx'teki degerKutusu
+// fonksiyonunun AYNI davranisi, RQB'ye tasinmis hali: kategori/platform
+// katalogdan acilir liste, istemci_ip operatore gore CIDR/duz-IP,
+// digerleri serbest metin.
+export default function KosulDegerKutusu({ field, operator, value, handleOnChange, kategoriler, platformlar }) {
+  const oncekiOperatorRef = useRef(operator)
+
+  // Operator degisince eski deger yeni operatorle BICIMSEL olarak
+  // GECERSIZSE temizlenir -- DONUSTURULMEZ (spec S12.1, S5.2.3):
+  // kullanicinin yazmadigi bir degeri sessizce kabul ettirmemek icin.
+  useEffect(() => {
+    if (oncekiOperatorRef.current === operator) return
+    if (field === 'istemci_ip') {
+      const yeniCIDRBekliyor = operator === 'inCIDR'
+      const eskiDegerCIDRGibi = String(value ?? '').includes('/')
+      if (yeniCIDRBekliyor !== eskiDegerCIDRGibi && value) {
+        handleOnChange('')
+      }
+    }
+    oncekiOperatorRef.current = operator
+  }, [operator, field, value, handleOnChange])
+
+  if (field === 'kategori' || field === 'platform') {
+    const secenekler = field === 'kategori' ? kategoriler : platformlar
+    return (
+      <span className="kosul-deger-kutusu">
+        <select
+          value={value ?? ''}
+          aria-label="Değer"
+          onChange={(e) => handleOnChange(e.target.value)}
+        >
+          {/* Katalog bossa (Redis kapali) liste bos gelir -- kullanici
+              bunu bos bir acilir kutu olarak gormesin. */}
+          {secenekler.length === 0 && <option value="">(katalog boş)</option>}
+          {secenekler.map((d) => <option key={d} value={d}>{d}</option>)}
+        </select>
+        {/* != tuzagi: katalogda kaydi OLMAYAN alan adlari da yakalanir
+            (spec S5.2.2) -- engelleyici degil, yalnizca uyari. */}
+        {operator === '!=' && (
+          <span
+            className="kova kosul-uyari"
+            data-ne="Bu koşul, katalogda kaydı olmayan alan adlarını da yakalar. Tek başına kullanma; bir 'eşittir' ya da 'alan adı' koşuluyla birlikte kullan."
+          >⚠</span>
+        )}
+      </span>
+    )
+  }
+
+  if (field === 'istemci_ip') {
+    const yerTutucu = operator === 'inCIDR' ? 'örn. 10.38.0.0/24' : 'örn. 10.38.0.14'
+    return (
+      <input
+        type="text"
+        value={value ?? ''}
+        placeholder={yerTutucu}
+        aria-label="Değer"
+        onChange={(e) => handleOnChange(e.target.value)}
+      />
+    )
+  }
+
+  // domain (varsayilan alan)
+  return (
+    <span className="kosul-deger-kutusu">
+      <input
+        type="text"
+        value={value ?? ''}
+        placeholder="örn. instagram.com"
+        aria-label="Değer"
+        onChange={(e) => handleOnChange(e.target.value)}
+      />
+      {/* Akilli Hibrit Esleme ipucu (spec S0.6, S5.2.1.1): davranisi
+          ACIKLAYAN bir bilgi notu, hata mesaji DEGIL -- POST hicbir
+          degeri bu operator icin reddetmez. */}
+      {operator === 'subdomainOf' && (
+        <span
+          className="kova"
+          data-ne="Alan adı yazarsanız (instagram.com), yalnızca bu ad ve alt alanları engellenir. Yalnızca kelime yazarsanız (instagram), bu kelimenin geçtiği TÜM alan adları — uzantısı ne olursa olsun — engellenir."
+        >ⓘ</span>
+      )}
+    </span>
+  )
+}
