@@ -2,8 +2,10 @@ package webpanel
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 
+	"github.com/aydemirbrkay/coredns-lab/kural"
 	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
@@ -91,12 +93,61 @@ func handleKatalog(listeleyici redis.KatalogListeleyici) http.HandlerFunc {
 	}
 }
 
+// bosProfilJSON, hic profil yazilmamisken /api/kurallar GET'inin
+// dondurdugu govde -- kural.Profil{}'in sifir degeriyle AYNI bicim.
+const bosProfilJSON = `{"ad":"varsayilan","yonlendirmeler":[],"kurallar":[]}`
+
+// handleKurallar, /api/kurallar uc noktasini uretir. depo nil olabilir
+// (Redis kapali) -- GET bos profil doner, POST 503 ile basarisiz olur.
+//
+// Diger handle* fonksiyonlarinin aksine POST bir HATA KODU dondurebilir
+// (400/503): buradaki "hata" panelin degil KULLANICININ girdisinin
+// gecersizligi -- panelin gostermesi gereken bir mesaj.
+func handleKurallar(depo kural.Depo) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			if depo == nil {
+				w.Write([]byte(bosProfilJSON))
+				return
+			}
+			ham, tamam := depo.ProfilJSON(r.Context())
+			if !tamam {
+				w.Write([]byte(bosProfilJSON))
+				return
+			}
+			w.Write(ham)
+
+		case http.MethodPost:
+			if depo == nil {
+				http.Error(w, "redis baglantisi yok", http.StatusServiceUnavailable)
+				return
+			}
+			ham, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "govde okunamadi", http.StatusBadRequest)
+				return
+			}
+			if err := kural.ProfilKaydet(r.Context(), depo, ham); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}
+}
+
 // uclariBagla, tum HTTP yollarini tek yerde toplar. Yeni bir uc eklerken
 // (orn. /api/kurallar) yalnizca burasi ve yukaridaki desen degisir.
 func uclariBagla(mux *http.ServeMux, istemci *redis.Client, panel http.Handler) {
 	mux.HandleFunc("/api/sorgular", handleSorgular(istemci))
 	mux.HandleFunc("/api/sorgular/temizle", handleTemizle(istemci))
 	mux.HandleFunc("/api/katalog", handleKatalog(istemci))
+	mux.HandleFunc("/api/kurallar", handleKurallar(istemci))
 
 	// Kok EN SONA baglanir: ServeMux en uzun eslesen deseni sectigi icin
 	// sira aslinda onemli degil, ama okurken "once API, sonra statik"
