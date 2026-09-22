@@ -1,0 +1,269 @@
+package kural
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"strings"
+
+	clog "github.com/coredns/coredns/plugin/pkg/log"
+
+	"github.com/aydemirbrkay/coredns-lab/internal/sorgubaglam"
+)
+
+var log = clog.NewWithPlugin("kural")
+
+// Dugum, kural agacinin tek bir dugumu: ya bir grup (VE/VEYA) ya bir
+// yaprak kosul. RQB'nin cok bicimli "rules" dizisi UnmarshalJSON ile
+// BIR KEZ cozulur, sicak yolda yalnizca bu yapi gezilir.
+//
+// NOT: Bu tur, spec S3.1'deki tam modelin TRIMLENMIS hali -- Grubu/Plan
+// alanlari (grup/zaman kosullari) bu turde YOK, kullanicinin acik
+// karariyla ertelendi (Dilim 4).
+type Dugum struct {
+	YaprakMi bool
+
+	// --- grup alanlari ---
+	Combinator string
+	Not        bool
+	Cocuklar   []Dugum
+
+	// --- yaprak alanlari ---
+	Alan     string
+	Operator string
+	Deger    string // ACILISTA kucuk harfe cevrilmis
+
+	// Noktasiz/NoktaDeger -- YALNIZCA subdomainOf icin, Akilli Hibrit
+	// Esleme (spec S0.6, S5.2.1.1). Bagla() icinde hesaplanir.
+	Noktasiz   bool
+	NoktaDeger string
+
+	// Agi -- inCIDR VE "esittir" (tek IP /32 veya /128 olarak) icin,
+	// Bagla() icinde ACILISTA derlenir.
+	Agi *net.IPNet
+}
+
+// UnmarshalJSON, RQB'nin urettigi JSON'u COZER (yalnizca bicimi).
+// Bagla, dis baglari (Agi, Noktasiz) ayri bir geciste kurar -- JSON
+// paketi UnmarshalJSON'un imzasini sabitledigi icin ek parametre
+// gecirilemez.
+func (d *Dugum) UnmarshalJSON(b []byte) error {
+	// Tip ayrimi "rules" ANAHTARININ VARLIGINA gore. Ham baytlarda dizi
+	// aramak yanlis pozitif verirdi: degeri tam olarak "rules" olan bir
+	// yaprak kural grup sanilirdi.
+	var ham map[string]json.RawMessage
+	if err := json.Unmarshal(b, &ham); err != nil {
+		return err
+	}
+
+	if rulesHam, grupMu := ham["rules"]; grupMu {
+		var govde struct {
+			Combinator string `json:"combinator"`
+			Not        bool   `json:"not"`
+		}
+		if err := json.Unmarshal(b, &govde); err != nil {
+			return err
+		}
+		var cocukHamlari []json.RawMessage
+		if err := json.Unmarshal(rulesHam, &cocukHamlari); err != nil {
+			return fmt.Errorf("rules dizisi cozulemedi: %w", err)
+		}
+		cocuklar := make([]Dugum, len(cocukHamlari))
+		for i, ch := range cocukHamlari {
+			if err := json.Unmarshal(ch, &cocuklar[i]); err != nil {
+				return fmt.Errorf("rules[%d] cozulemedi: %w", i, err)
+			}
+		}
+		d.YaprakMi = false
+		d.Combinator = strings.ToLower(strings.TrimSpace(govde.Combinator))
+		d.Not = govde.Not
+		d.Cocuklar = cocuklar
+		return nil
+	}
+
+	var yaprak struct {
+		Field    string `json:"field"`
+		Operator string `json:"operator"`
+		Value    string `json:"value"`
+		Not      bool   `json:"not"`
+	}
+	if err := json.Unmarshal(b, &yaprak); err != nil {
+		return err
+	}
+	d.YaprakMi = true
+	d.Alan = yaprak.Field
+	d.Operator = yaprak.Operator
+	d.Deger = strings.ToLower(strings.TrimSpace(yaprak.Value))
+	d.Not = yaprak.Not
+	return nil
+}
+
+// Bagla, agactaki yapraklarin dis baglarini (CIDR, IP, subdomainOf
+// modu) cozer. Bozuk deger HATA dondurur, yutulmaz -- yukleme aninda
+// gurultulu, sorgu aninda sessiz ilkesi (spec S10).
+func (d *Dugum) Bagla() error {
+	if !d.YaprakMi {
+		for i := range d.Cocuklar {
+			if err := d.Cocuklar[i].Bagla(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	switch d.Alan {
+	case "domain":
+		if strings.TrimSpace(d.Deger) == "" {
+			return fmt.Errorf("domain yapragi bos deger tasiyamaz")
+		}
+		switch d.Operator {
+		case "subdomainOf", "=", "!=", "contains", "doesNotContain", "beginsWith", "endsWith":
+		default:
+			log.Warningf("bilinmeyen domain operatoru: %q", d.Operator)
+		}
+		if d.Operator == "subdomainOf" {
+			if strings.ContainsRune(d.Deger, '.') {
+				d.Noktasiz = false
+				d.NoktaDeger = "." + d.Deger
+			} else {
+				d.Noktasiz = true
+			}
+		}
+
+	case "kategori", "platform":
+		if strings.TrimSpace(d.Deger) == "" {
+			return fmt.Errorf("%s yapragi bos deger tasiyamaz", d.Alan)
+		}
+		if d.Operator != "=" && d.Operator != "!=" {
+			log.Warningf("bilinmeyen %s operatoru: %q", d.Alan, d.Operator)
+		}
+
+	case "istemci_ip":
+		if strings.TrimSpace(d.Deger) == "" {
+			return fmt.Errorf("istemci_ip yapragi bos deger tasiyamaz")
+		}
+		switch d.Operator {
+		case "inCIDR":
+			_, agi, err := net.ParseCIDR(d.Deger)
+			if err != nil {
+				return fmt.Errorf("gecersiz CIDR (%s): %w", d.Deger, err)
+			}
+			d.Agi = agi
+		case "=", "!=":
+			ip := net.ParseIP(d.Deger)
+			if ip == nil {
+				return fmt.Errorf("gecersiz IP adresi: %s", d.Deger)
+			}
+			if ip4 := ip.To4(); ip4 != nil {
+				d.Agi = &net.IPNet{IP: ip4, Mask: net.CIDRMask(32, 32)}
+			} else {
+				d.Agi = &net.IPNet{IP: ip, Mask: net.CIDRMask(128, 128)}
+			}
+		default:
+			log.Warningf("bilinmeyen istemci_ip operatoru: %q", d.Operator)
+		}
+
+	default:
+		log.Warningf("bilinmeyen alan: %q", d.Alan)
+	}
+
+	return nil
+}
+
+// Degerlendir, sicak yol yurutucusu. SIFIR AYIRMA: JSON ayrıştırma yok,
+// strings.ToLower yok (sabitler onceden kucultulmus), net.ParseCIDR yok
+// (ag onceden derlenmis).
+func (d *Dugum) Degerlendir(qc *sorgubaglam.QueryContext) bool {
+	if d.YaprakMi {
+		res := d.yapragiDegerlendir(qc)
+		if d.Not {
+			return !res
+		}
+		return res
+	}
+
+	// Bos grup -> false, Not UYGULANMAZ. NOT(bos)=true olsaydi yarim/
+	// bozuk bir agac HER sorguyla eslesen bir kurala donusurdu --
+	// fail-safe ilkesiyle (spec S1) dogrudan celisirdi.
+	if len(d.Cocuklar) == 0 {
+		return false
+	}
+
+	var sonuc bool
+	if d.Combinator == "or" {
+		for i := range d.Cocuklar {
+			if d.Cocuklar[i].Degerlendir(qc) {
+				sonuc = true
+				break
+			}
+		}
+	} else { // "and" varsayilan
+		sonuc = true
+		for i := range d.Cocuklar {
+			if !d.Cocuklar[i].Degerlendir(qc) {
+				sonuc = false
+				break
+			}
+		}
+	}
+
+	if d.Not {
+		return !sonuc
+	}
+	return sonuc
+}
+
+func (d *Dugum) yapragiDegerlendir(qc *sorgubaglam.QueryContext) bool {
+	switch d.Alan {
+
+	case "domain":
+		switch d.Operator {
+		case "subdomainOf":
+			// AKILLI HIBRIT ESLEME (spec S0.6, S5.2.1.1).
+			if d.Noktasiz {
+				return strings.Contains(qc.Domain, d.Deger)
+			}
+			return qc.Domain == d.Deger || strings.HasSuffix(qc.Domain, d.NoktaDeger)
+		case "=":
+			return qc.Domain == d.Deger
+		case "!=":
+			return qc.Domain != d.Deger
+		case "contains":
+			return strings.Contains(qc.Domain, d.Deger)
+		case "doesNotContain":
+			return !strings.Contains(qc.Domain, d.Deger)
+		case "beginsWith":
+			return strings.HasPrefix(qc.Domain, d.Deger)
+		case "endsWith":
+			return strings.HasSuffix(qc.Domain, d.Deger)
+		}
+
+	case "kategori":
+		switch d.Operator {
+		case "=":
+			return qc.Kategori == d.Deger
+		case "!=":
+			return qc.Kategori != d.Deger
+		}
+
+	case "platform":
+		switch d.Operator {
+		case "=":
+			return qc.Platform == d.Deger
+		case "!=":
+			return qc.Platform != d.Deger
+		}
+
+	case "istemci_ip":
+		if d.Agi == nil {
+			return false
+		}
+		eslesme := d.Agi.Contains(qc.IstemciIP)
+		if d.Operator == "!=" {
+			return !eslesme
+		}
+		return eslesme
+	}
+
+	return false // taninmayan alan/operator -- yuklemede uyari verildi (Bagla)
+}
