@@ -1,7 +1,5 @@
-// Package redis, "bu alan adı ne?" sorusunu Redis'teki dns:rules
-// hash'ine sorar. CoreDNS'e veya caddy'ye HİÇ bağımlı değil -- yalnızca
-// Redis + stdlib. Bkz. tasarım belgesi:
-// docs/superpowers/specs/2026-09-16-redis-katalog-gozlem-design.md
+// Package redis, alan adı katalogunu ve canlı sorgu akışını Redis üzerinde
+// tutar. CoreDNS'e bağımlı değil -- yalnızca Redis + stdlib.
 package redis
 
 import (
@@ -9,33 +7,29 @@ import (
 	"encoding/json"
 	"time"
 
-	// goredis takma adi bilerek: bu paketin kendisi de "redis" -- ayni
-	// dosyada iki farkli "redis" gorunmesin diye disaridan gelen istemci
-	// acikca ayirt ediliyor.
+	// goredis takma adi: bu paketin kendisi de "redis".
 	goredis "github.com/redis/go-redis/v9"
 )
 
 // KatalogAnahtari, tüm kayıtların tutulduğu Redis Hash'inin adı.
-const KatalogAnahtari = "dns:rules"
+const KatalogAnahtari = "dns_veritabani"
 
-// kisaZamanAsimi, DNS sıcak yolunun Redis erişilemezken uzun süre
-// beklememesi için bağlantı/okuma zaman aşımı. Fail-open ilkesi bu
-// sürenin kısa kalmasına bağlı.
+// VarsayilanAdres, adres verilmediğinde kullanılan Redis adresi. sorgukaydi
+// ve webpanel aynı sunucuya bağlanır, ikisi de bunu kullanır.
+const VarsayilanAdres = "127.0.0.1:6379"
+
+// kisaZamanAsimi, bağlantı/okuma zaman aşımı -- DNS sıcak yolu Redis
+// erişilemezken uzun süre beklemesin.
 const kisaZamanAsimi = 100 * time.Millisecond
 
-// Kayit, dns:rules hash'indeki bir alan adı kaydının JSON karşılığı.
-//
-// Bilerek YOK: "kaynak" alanı (henüz tek kaynak var, çakışma çözümü
-// gerekmiyor) ve gerçek bir kural motoru (aksiyon burada sadece
-// GÖZLEMLENIYOR, hiçbir yerde uygulanmıyor).
+// Kayit, dns_veritabani hash'indeki bir alan adı kaydının JSON karşılığı.
 type Kayit struct {
 	Kategori string `json:"kategori"`
 	Platform string `json:"platform"`
-	Aksiyon  string `json:"aksiyon"`
 }
 
-// Istemci, katalog araması yapan herhangi bir tür. canlipanel bunu
-// kullanır; testlerde sahte bir implementasyonla değiştirilebilir.
+// Istemci, katalog araması yapan tür. Testlerde sahte bir
+// implementasyonla değiştirilebilir.
 type Istemci interface {
 	Ara(ctx context.Context, alanAdi string) (Kayit, bool)
 }
@@ -47,9 +41,8 @@ type Client struct {
 
 var _ Istemci = (*Client)(nil)
 
-// Yeni, verilen adrese (örn. "127.0.0.1:6379") bağlanan bir Client
-// oluşturur. Bağlantı tembel kurulur -- Yeni asla hata döndürmez, ilk
-// gerçek komutta (Ara) başarısız olursa fail-open davranır.
+// Yeni, verilen adrese bağlanan bir Client oluşturur. Bağlantı tembel
+// kurulur, bu yüzden hata döndürmez.
 func Yeni(adres string) *Client {
 	return &Client{
 		rdb: goredis.NewClient(&goredis.Options{
@@ -57,32 +50,127 @@ func Yeni(adres string) *Client {
 			DialTimeout:  kisaZamanAsimi,
 			ReadTimeout:  kisaZamanAsimi,
 			WriteTimeout: kisaZamanAsimi,
-			// go-redis'in kendi baglanti havuzu DialTimeout'a ragmen
-			// dahili olarak tekrar tekrar dial dener (olculdu: 5 deneme,
-			// toplamda ~1.8 saniye) -- fail-open ilkesini tek basina
-			// DialTimeout garanti edemiyor. Asagidaki Ara()'daki context
-			// zaman asimi asil garantiyi veriyor; MaxRetries burada
-			// yalnizca gereksiz komut-seviyesi tekrarlari onluyor.
+			// go-redis havuzu DialTimeout'a ragmen kendi icinde tekrar
+			// dial dener (~1.8 sn); komut tekrarlarini kapatiyoruz, asil
+			// zaman sinirini asagidaki context veriyor.
 			MaxRetries: -1,
 		}),
 	}
 }
 
-// Ara, alanAdi için dns:rules hash'inden tek bir HGET yapar (bu dilimde
-// TAM eşleşme -- sonek yürüyüşü yok).
-//
-// FAIL-OPEN: bağlantı hatası, zaman aşımı, kayıt yok, bozuk JSON --
-// hepsi aynı şekilde "bulunamadı" (false) olarak dönüyor. DNS
-// çözümlemesi hiçbir zaman bu fonksiyonun başarısızlığı yüzünden
-// etkilenmemeli.
+// CanliAnahtari, canlı sorgu akışının tutulduğu Redis LIST'inin adı.
+const CanliAnahtari = "dns:canli"
+
+// canliKapasite, listenin LTRIM ile sınırlandığı azami kayıt sayısı.
+// Kalıcı bir log değil, panelin beslendiği dönen pencere -- eski kayıtların
+// düşmesi beklenen davranış.
+const canliKapasite = 5000
+
+// CanliKayit, "Canlı akış" panelinin tek bir satırı. Kategori/Platform
+// yalnızca katalogda bu alan adı için kayıt varsa dolar, yoksa boş kalır.
+type CanliKayit struct {
+	Zaman    time.Time `json:"zaman"`
+	Cihaz    string    `json:"cihaz"`
+	Tip      string    `json:"tip"`
+	Alan     string    `json:"alan"`
+	Kategori string    `json:"kategori"`
+	Platform string    `json:"platform"`
+	Sonuc    string    `json:"sonuc"`
+	Ipler    []string  `json:"ipler"`
+}
+
+// CanliYazici, canlı sorgu satırı yazan tür. KaydiYaz senkron çalışır --
+// çağıran taraf kendi goroutine'i içinde çağırmaktan sorumlu.
+type CanliYazici interface {
+	KaydiYaz(ctx context.Context, kayit CanliKayit)
+}
+
+// CanliOkuyucu, en son yazılan canlı sorgu satırlarını okuyan tür.
+type CanliOkuyucu interface {
+	SonKayitlar(ctx context.Context, n int) ([]CanliKayit, bool)
+}
+
+// CanliTemizleyici, canlı sorgu akışını sıfırlayan tür ("Temizle" butonu).
+type CanliTemizleyici interface {
+	Temizle(ctx context.Context) bool
+}
+
+var (
+	_ CanliYazici        = (*Client)(nil)
+	_ CanliOkuyucu       = (*Client)(nil)
+	_ CanliTemizleyici   = (*Client)(nil)
+	_ KatalogListeleyici = (*Client)(nil)
+)
+
+// KaydiYaz, kaydı listenin başına ekler (LPUSH) ve listeyi canliKapasite
+// ile sınırlar (LTRIM). Hata/zaman aşımı sessizce yutulur (fail-open).
+func (c *Client) KaydiYaz(ctx context.Context, kayit CanliKayit) {
+	if c == nil || c.rdb == nil {
+		return
+	}
+
+	veri, err := json.Marshal(kayit)
+	if err != nil {
+		return
+	}
+
+	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
+	defer iptal()
+
+	pipe := c.rdb.TxPipeline()
+	pipe.LPush(ctx, CanliAnahtari, veri)
+	pipe.LTrim(ctx, CanliAnahtari, 0, canliKapasite-1)
+	pipe.Exec(ctx)
+}
+
+// SonKayitlar, listedeki en yeni n kaydı (en yeni ilk sırada) döner.
+// Hatada (nil, false) döner; bozuk JSON içeren kayıt atlanır.
+func (c *Client) SonKayitlar(ctx context.Context, n int) ([]CanliKayit, bool) {
+	if c == nil || c.rdb == nil {
+		return nil, false
+	}
+
+	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
+	defer iptal()
+
+	degerler, err := c.rdb.LRange(ctx, CanliAnahtari, 0, int64(n-1)).Result()
+	if err != nil {
+		return nil, false
+	}
+
+	kayitlar := make([]CanliKayit, 0, len(degerler))
+	for _, deger := range degerler {
+		var kayit CanliKayit
+		if err := json.Unmarshal([]byte(deger), &kayit); err != nil {
+			continue
+		}
+		kayitlar = append(kayitlar, kayit)
+	}
+	return kayitlar, true
+}
+
+// Temizle, canlı akış listesini tamamen siler. Hatada false döner.
+func (c *Client) Temizle(ctx context.Context) bool {
+	if c == nil || c.rdb == nil {
+		return false
+	}
+
+	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
+	defer iptal()
+
+	return c.rdb.Del(ctx, CanliAnahtari).Err() == nil
+}
+
+// Ara, alanAdi için katalogdan tek bir HGET yapar (tam eşleşme, sonek
+// yürüyüşü yok). Hata, kayıt yok, bozuk JSON -- hepsi "bulunamadı"
+// döner, DNS çözümlemesi bundan etkilenmez.
 func (c *Client) Ara(ctx context.Context, alanAdi string) (Kayit, bool) {
 	if c == nil || c.rdb == nil {
 		return Kayit{}, false
 	}
 
-	// Sert zaman siniri: go-redis'in ic tekrar deneme davranisindan
-	// bagimsiz olarak Ara()'nin DNS sicak yolunu kisaZamanAsimi'ndan
-	// fazla bloklamamasini GARANTI eder (bkz. Yeni() yorumu).
+	// Sert zaman siniri: go-redis kendi icinde tekrar dial dense de Ara
+	// DNS yolunu kisaZamanAsimi'ndan fazla bloklamaz.
 	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
 	defer iptal()
 
@@ -96,4 +184,43 @@ func (c *Client) Ara(ctx context.Context, alanAdi string) (Kayit, bool) {
 		return Kayit{}, false
 	}
 	return kayit, true
+}
+
+// KatalogGirdi, /api/katalog uç noktasının tek bir satırı. Alan, hash'in
+// anahtarı -- Kayit'in kendisinde yok, bu yüzden ayrı bir tür.
+type KatalogGirdi struct {
+	Alan     string `json:"alan"`
+	Kategori string `json:"kategori"`
+	Platform string `json:"platform"`
+}
+
+// KatalogListeleyici, katalogun tamamını okuyan tür.
+type KatalogListeleyici interface {
+	TumKatalog(ctx context.Context) ([]KatalogGirdi, bool)
+}
+
+// TumKatalog, katalogdaki tüm kayıtları döner. Hatada (nil, false) döner;
+// bozuk JSON içeren kayıt atlanır.
+func (c *Client) TumKatalog(ctx context.Context) ([]KatalogGirdi, bool) {
+	if c == nil || c.rdb == nil {
+		return nil, false
+	}
+
+	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
+	defer iptal()
+
+	degerler, err := c.rdb.HGetAll(ctx, KatalogAnahtari).Result()
+	if err != nil {
+		return nil, false
+	}
+
+	girdiler := make([]KatalogGirdi, 0, len(degerler))
+	for alan, deger := range degerler {
+		var kayit Kayit
+		if err := json.Unmarshal([]byte(deger), &kayit); err != nil {
+			continue
+		}
+		girdiler = append(girdiler, KatalogGirdi{Alan: alan, Kategori: kayit.Kategori, Platform: kayit.Platform})
+	}
+	return girdiler, true
 }

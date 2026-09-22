@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coredns-lab</title>
+<!-- style.css'e <link> YOK: Vite, main.jsx'teki import'tan panel.css'i
+     uretip bu dosyaya kendisi enjekte ediyor. Favicon da yok -- eski
+     panelde de yoktu, birebir kalsin diye eklenmedi. -->
+</head>
+<body>
+<!-- Eski panelde header/nav/main dogrudan <body>'nin cocuguydu; React bir
+     kok dugume mount oldugu icin araya bu div giriyor. Layout'u
+     etkilemiyor: body'de flex/grid yok, "body > *" secicisi yok, tek
+     sticky kullanimi .tablewrap icindeki tablo basliklarinda ve
+     .ipucu'nun position:fixed'ini bozacak bir ata transform'u yok. -->
+<div id="kok"></div>
+<script type="module" src="/src/main.jsx"></script>
+</body>
+</html>

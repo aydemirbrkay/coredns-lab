@@ -5,49 +5,25 @@
     paket kaybi riskini azaltir.
 
 .DESCRIPTION
-    Bu depodaki hicbir Go kodu (CoreDNS'in kendisi de dahil) UDP soketi
-    acarken SetReadBuffer/SO_RCVBUF cagirmiyor -- coredns@v1.14.6 ve
-    miekg/dns@v1.1.72 kutuphanelerinde de boyle bir cagri yok, ve bu
-    depodaki hicbir eklentinin ham net.PacketConn'a erisimi de yok (bkz.
-    docs/2026-09-10-yuk-bellek-dogruluk-test-plani.md, madde 4a). Yani
-    "SO_RCVBUF'u koddan ayarla" secenegi YOK -- Go/CoreDNS'i fork etmeden
-    bu proje icinden duzeltilemez.
+    Ne CoreDNS ne de bu depodaki kod UDP soketinde SO_RCVBUF ayarliyor,
+    yani arabellek koddan buyutulemiyor. Kalan tek yol Windows'un
+    varsayilan soket arabellegini (AFD\DefaultReceiveWindow) buyutmek --
+    Linux'taki net.core.rmem_default'un karsiligi.
 
-    Geriye kalan tek lever: Windows'un, uygulama SO_RCVBUF cagirmadiginda
-    kullandigi VARSAYILAN soket arabellek boyutunu (AFD parametresi
-    DefaultReceiveWindow) buyutmek. Bu, Linux'taki
-    "sysctl net.core.rmem_default" ile ES DEGER bir ayar -- Windows'ta
-    Linux'un net.core.rmem_max'ina birebir karsilik gelen tek bir sysctl
-    YOK, ama AFD'nin varsayilan pencere boyutu ayni rolu oynar.
+    Betik varsayilan olarak sadece raporlar; -Apply verilirse eski degeri
+    basip onay ister. Degisiklik ancak yeniden baslatmadan sonra etkili
+    olur (AFD parametreleri surucu yuklenirken okunuyor).
 
-    Bu betik VARSAYILAN OLARAK SADECE RAPORLAR (hicbir sey degistirmez).
-    Degisiklik yapmak icin ACIKCA -Apply gecmek gerekir; o zaman da
-    kayit defteri yazmadan once ESKI degeri ekrana basar (elle geri
-    almak icin) ve bir onay ister.
-
-    ETKI ICIN YENIDEN BASLATMA GEREKIR: AFD parametreleri surucu
-    yuklenirken okunur, calisirken degil -- degisiklik ancak bir sonraki
-    yeniden baslatmadan sonra etkili olur.
-
-    DOGRULAMA: bu betik kaybi SIFIRLAMAZ, yalnizca arabellegi buyutur.
-    Gercek etkiyi olcmek icin yuk testi ONCESI/SONRASI
-    GET /api/health'teki "udp.giris_hatasi" sayacinin FARKINA (mutlak
-    degerine degil -- bu sayac SISTEM GENELIDIR, yalniz bizim soketimiz
-    degil, bkz. querylog/udpsayac_windows.go) bakilmali. Windows'un kendi
-    "netstat -s -p udp" ciktisindaki "Receive Errors" ayni sayacin ham
-    halidir.
+    Etkiyi olcmek icin yuk testi oncesi/sonrasi UDP "Receive Errors"
+    sayacinin farkina bakilmali; sayac sistem geneli, mutlak degeri
+    yaniltir.
 
 .PARAMETER Apply
-    Verilmezse SADECE mevcut degeri ve onerilen degeri raporlar.
-    Verilirse kayit defterine yazar (onay ister) -- YENIDEN BASLATMA
-    GEREKTIRIR.
+    Verilmezse sadece raporlar; verilirse onay alip kayit defterine yazar.
 
 .PARAMETER YeniBoyutBayt
-    Yeni DefaultReceiveWindow degeri (bayt). Varsayilan 1048576 (1 MiB) --
-    Windows varsayilani (genelde 8-16 KiB) ile karsilastirildiginda
-    yuksek QPS'li bir DNS sunucusu icin makul bir buyutme; asiri
-    buyutmek (orn. yuz MB) sistem genelinde gereksiz bellek ayirir,
-    onerilmez.
+    Yeni DefaultReceiveWindow degeri (bayt). Varsayilan 1 MiB -- Windows
+    varsayilani 8-16 KiB; cok daha buyugu sistem genelinde bosa bellek ayirir.
 
 .EXAMPLE
     # Sadece mevcut durumu gor, hicbir sey degistirme:
@@ -59,9 +35,8 @@
     # ... ardindan makineyi yeniden baslat.
 
 .NOTES
-    Bu betik geri alinabilir: -Apply calistirilmadan once yazdigi "ESKI
-    DEGER" satirini not al, geri almak icin ayni betigi
-    -YeniBoyutBayt <eski deger> ile tekrar -Apply ile calistir.
+    Geri almak icin ekrana basilan "ESKI DEGER"i not al ve betigi
+    -YeniBoyutBayt <eski deger> -Apply ile tekrar calistir.
 #>
 [CmdletBinding()]
 param(

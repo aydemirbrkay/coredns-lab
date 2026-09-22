@@ -5,35 +5,17 @@
     olusturur.
 
 .DESCRIPTION
-    dnsfilter, engellenen/yonlendirilen bir sorgu icin cihazi
-    Corefile'daki uyari_ip:uyari_port adresine (bkz. Corefile, varsayilan
-    <LAN IP>:80) yonlendirir; o adreste "bu sayfayi goruntuleyemiyorsunuz"
-    uyarisini gosteren bir HTTP sunucusu calisir (dnsfilter/uyari.html).
+    Engellenen bir sorguda cihaz uyari sayfasina (Corefile'daki
+    uyari_ip:uyari_port) yonlendirilir; sayfanin LAN'daki diger
+    cihazlardan acilabilmesi icin gelen TCP 80 trafigi gerekir.
 
-    Bu sayfanin agdaki BASKA cihazlardan (telefon, diger bilgisayarlar)
-    acilabilmesi icin gelen TCP 80 trafiginin bu makineye ulasmasi
-    gerekir. NOT: coredns-lab.exe icin Windows'un otomatik olusturdugu,
-    TUM TCP portlarini kapsayan bir "Allow" kurali zaten var olabilir
-    (Windows ilk calistirmada "Windows Defender Firewall bazi ozellikleri
-    engelledi" uyarisinda "Izin ver" secilirse boyle bir kural olusur) --
-    o kural zaten port 80'i de kapsar. Bu betik, o genis kapsamli kurala
-    GUVENMEK YERINE, ControlPanel 8080 / CoreDNS TCP 53 kurallariyla AYNI
-    desende, DAR kapsamli ve ACIKCA ADLANDIRILMIS bir port-80 kurali
-    ekler -- boylece:
-      - hangi portun neden acik oldugu "netsh advfirewall firewall show
-        rule name=all" ciktisinda tek basina okunabilir,
-      - genis "her port" kurali birisi tarafindan fark edilmeden
-        kaldirilirsa (ornegin coredns-lab.exe programi Windows'a farkli
-        bir yoldan taniyip eski kurali gecersiz kilarsa) yonlendirici
-        sayfasi yine de calismaya devam eder.
+    Windows'un coredns-lab.exe icin otomatik olusturdugu genis "her port"
+    kurali port 80'i zaten kapsiyor olabilir; buna guvenmek yerine dar ve
+    acikca adlandirilmis ayri bir kural ekliyoruz: hangi portun neden acik
+    oldugu kural listesinde okunabilir kalsin, genis kural kaldirilsa bile
+    sayfa calissin.
 
-    Betik YENIDEN CALISTIRILABILIR: kural zaten varsa ikinci kez
-    eklemeye CALISMAZ, mevcut durumu raporlar.
-
-    Yonetici yetkisi GEREKIR (gelen kural eklemek icin). Bu ortamda
-    (sandbox'li Bash araci) yukseltilmis PowerShell calistirilamadigi
-    icin betik SADECE elle, Yonetici olarak calistirilmasi icin
-    hazirlanmistir -- otomatik calistirilmaz.
+    Kural zaten varsa ikinci kez eklenmez. Yonetici yetkisi gerekir.
 
 .PARAMETER Port
     Acilacak TCP portu. Corefile'daki uyari_port ile AYNI olmali.
@@ -49,13 +31,9 @@
     .\tools\firewall-yonlendirici-ac.ps1 -Port 8081 -KuralAdi 'CoreDNS Yonlendirici 8081'
 
 .NOTES
-    Kural, mevcut "ControlPanel 8080" kuraliyla AYNI profile (Private)
-    sinirlandirilir -- Public agda (kafe, havaalani vb.) bu makineye
-    disaridan port 80 acmak istenmez. Ev agi Windows'ta "Public" olarak
-    isaretliyse (yeni bir router/ag ilk baglandiginda varsayilan budur),
-    kural eslesmez ve sayfa yine acilmaz -- bu durumda ag profilini
-    "Ozel (Private)" yapmak gerekir (Ayarlar -> Ag ve Internet -> Wi-Fi/
-    Ethernet -> agin ozellikleri -> Ag profili turu -> Ozel).
+    Kural Private profile sinirli: public agda (kafe vb.) disaridan port 80
+    acilmasi istenmez. Ev agi Windows'ta "Public" isaretliyse kural
+    eslesmez; ag profilini "Ozel (Private)" yapmak gerekir.
 #>
 [CmdletBinding()]
 param(
@@ -79,9 +57,8 @@ PowerShell'i "Yonetici olarak calistir" ile acip tekrar dene:
 }
 
 # --- aktif ag profili uyarisi --------------------------------------------
-# Kural Private'a sinirlandirilacak (asagida); aktif profil Private
-# DEGILSE kural eklense bile eslesmeyecegini onceden bildiriyoruz --
-# aksi halde kullanici "kurali ekledim ama hala calismiyor" ile sasirir.
+# Kural Private'a sinirli; aktif profil Private degilse kural eklense de
+# eslesmeyecegini onceden soyluyoruz.
 try {
     $aktifProfil = Get-NetConnectionProfile | Select-Object -ExpandProperty NetworkCategory -First 1
     if ($aktifProfil -and $aktifProfil -ne 'Private') {
@@ -93,8 +70,7 @@ $Port acik olsa bile yonlendirici sayfasi LAN'dan erisilemez kalir.
 "@
     }
 } catch {
-    # Get-NetConnectionProfile bazi eski/sunucu surumlerinde yok --
-    # bilgi amacli bir uyari oldugu icin sessizce atlaniyor.
+    # Get-NetConnectionProfile bazi surumlerde yok; uyari bilgi amacli, atlaniyor.
 }
 
 # --- var mi diye kontrol et (idempotent) ---------------------------------

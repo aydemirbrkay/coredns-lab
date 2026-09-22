@@ -10,9 +10,10 @@ coredns.exe
 *.db-wal
 *.db-shm
 
-# LMDB calisma-zamani dizinleri (data.mdb + lock.mdb). Corefile
-# varsayilanlari data/katalog.lmdb (canlipanel) kullanir; yerel
-# dogrulama Corefile.test icin test-data/ kullanir.
+# Calisma-zamani veri dizinleri. Bir donem LMDB dosyalari (data.mdb +
+# lock.mdb) buraya dusuyordu; LMDB kaldirildi ve su an hicbir sey
+# yazmiyor. Satirlar duruyor cunku Redis'e gecerken yerel bir dokum ya
+# da anlik goruntu yine buraya dusebilir.
 data/
 test-data/
 # Denetim kaydinin yalnizca-ekleme kopyasi: kisisel veri icerir.
@@ -54,3 +55,11 @@ geoip.env
 !geoflag/testdata/*.mmdb
 # Guncelleme sirasindaki gecici dosya (os.CreateTemp deseni).
 *.yeni
+
+# React panelinin npm bagimliliklari (ui/).
+#
+# DIKKAT: derleme CIKTISI (webpanel/web/) bilerek commit EDILIR, buraya
+# eklenmemeli. "//go:embed web" derleme zamaninda calisir: o dizin bossa
+# yalnizca "go build" degil, "go vet", "go test" ve gopls da kirilir.
+# Yani webpanel paketi npm olmadan var olamaz hale gelirdi.
+node_modules/

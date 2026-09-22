@@ -1,0 +1,283 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+
+import HataSeridi from './bilesenler/HataSeridi.jsx'
+import Ipucu from './bilesenler/Ipucu.jsx'
+import KategoriGoruntuleKutusu from './bilesenler/KategoriGoruntuleKutusu.jsx'
+import OluDiyaloglar from './bilesenler/OluDiyaloglar.jsx'
+import OnayKutusu from './bilesenler/OnayKutusu.jsx'
+import Sekmeler from './bilesenler/Sekmeler.jsx'
+import UstBar from './bilesenler/UstBar.jsx'
+
+import DnsKurallariSekmesi from './sekmeler/DnsKurallariSekmesi.jsx'
+import FiltreAtamaSekmesi from './sekmeler/FiltreAtamaSekmesi.jsx'
+import KayitlarSekmesi from './sekmeler/KayitlarSekmesi.jsx'
+import KullanicilarSekmesi from './sekmeler/KullanicilarSekmesi.jsx'
+import PanelSekmesi from './sekmeler/PanelSekmesi.jsx'
+import SiniflandirmaSekmesi from './sekmeler/SiniflandirmaSekmesi.jsx'
+import ZamanPlanlariSekmesi from './sekmeler/ZamanPlanlariSekmesi.jsx'
+
+import { AKTIF_ESIGI_MS, kapsananSureMetni } from './bicim.js'
+import { akisiTemizle, katalogGetir, sorgulariGetir } from './uclar.js'
+
+// POLL_ARALIGI_MS, canli akisin yoklama araligi -- app.js:492 ile ayni.
+// Katalog YOKLANMIYOR: yalnizca acilista ve "Kategori ve servisler"
+// sekmesine her girilince cekiliyor.
+const POLL_ARALIGI_MS = 1000
+
+// KATEGORISIZ, kategori alani bos gelen katalog kayitlarinin toplandigi
+// etiket (app.js:385).
+const KATEGORISIZ = '(kategorisiz)'
+
+export default function App() {
+  // State'in TAMAMI burada. Sekmeler conditional render ile basildigi icin
+  // sekme bilesenlerinin icinde state tutmak YASAK: sekme degisince unmount
+  // olur ve deger sessizce kaybolur. Ustelik canli akis tek kaynak, dort
+  // ayri gorunumu besliyor (tablo, metrikler, cihazlar, ust bardaki secici)
+  // -- ucu sekmenin icinde, biri disinda.
+  const [aktifSekme, setAktifSekme] = useState('panel')
+  const [kayitlar, setKayitlar] = useState([])
+  const [baglantiDurumu, setBaglantiDurumu] = useState('baglaniyor')
+  const [seciliCihaz, setSeciliCihaz] = useState('')
+  const [hata, setHata] = useState(null)
+  const [katalogGirdileri, setKatalogGirdileri] = useState([])
+  const [seciliKategori, setSeciliKategori] = useState('')
+  const [onay, setOnay] = useState(null)
+  const [goruntulenenKategori, setGoruntulenenKategori] = useState(null)
+
+  // ------------------------------------------------------------ canli akis
+
+  const guncelle = useCallback(async () => {
+    try {
+      setKayitlar(await sorgulariGetir())
+      setBaglantiDurumu('acik')
+    } catch {
+      setBaglantiDurumu('kopuk')
+    }
+  }, [])
+
+  useEffect(() => {
+    guncelle()
+    const zamanlayici = setInterval(guncelle, POLL_ARALIGI_MS)
+    return () => clearInterval(zamanlayici)
+  }, [guncelle])
+
+  // Cihaz secimi degisince ANINDA yeniden cek (app.js:170-173). Sunucu
+  // zaten hepsini donuyor -- amac filtrenin bir saniye gecikmemesi.
+  const cihazDegisti = (deger) => {
+    setSeciliCihaz(deger)
+    guncelle()
+  }
+
+  // ------------------------------------------------------------- katalog
+
+  const katalogYukle = useCallback(async () => {
+    setKatalogGirdileri(await katalogGetir())
+  }, [])
+
+  // Acilista bir kez (app.js:491).
+  useEffect(() => { katalogYukle() }, [katalogYukle])
+
+  // Sekmeye her GIRISTE tekrar (app.js:28). Baslangic sekmesi 'panel'
+  // oldugu icin bu effect acilista tetiklenmiyor, cift istek olmuyor.
+  useEffect(() => {
+    if (aktifSekme === 'siniflandirma') katalogYukle()
+  }, [aktifSekme, katalogYukle])
+
+  // ------------------------------------------------- turetilmis gorunumler
+
+  // Ust bardaki cihaz secicisinin secenekleri. Secili cihaz akistan dusmus
+  // olsa bile listede KALIR (app.js:150) -- yoksa secim altindan kayardi.
+  const cihazlar = useMemo(() => {
+    const gorulen = new Set(kayitlar.map((k) => k.cihaz).filter(Boolean))
+    if (seciliCihaz) gorulen.add(seciliCihaz)
+    return Array.from(gorulen).sort()
+  }, [kayitlar, seciliCihaz])
+
+  const gorunenKayitlar = useMemo(
+    () => (seciliCihaz ? kayitlar.filter((k) => k.cihaz === seciliCihaz) : kayitlar),
+    [kayitlar, seciliCihaz],
+  )
+
+  const aktifCihazSayisi = useMemo(() => {
+    const simdi = Date.now()
+    return new Set(
+      kayitlar
+        .filter((k) => simdi - new Date(k.zaman).getTime() <= AKTIF_ESIGI_MS)
+        .map((k) => k.cihaz)
+        .filter(Boolean),
+    ).size
+  }, [kayitlar])
+
+  // cihazOzetleri, "Cihazlar" tablosunun satirlari: son gorulmeye gore
+  // AZALAN sirali (en son konusan en ustte).
+  const cihazOzetleri = useMemo(() => {
+    const simdi = Date.now()
+    const toplam = new Map() // cihaz -> { sayi, sonZaman }
+
+    for (const k of kayitlar) {
+      if (!k.cihaz) continue
+      const zamanMs = new Date(k.zaman).getTime()
+      const mevcut = toplam.get(k.cihaz)
+      if (!mevcut) {
+        toplam.set(k.cihaz, { sayi: 1, sonZaman: zamanMs })
+      } else {
+        mevcut.sayi += 1
+        if (zamanMs > mevcut.sonZaman) mevcut.sonZaman = zamanMs
+      }
+    }
+
+    return Array.from(toplam.entries())
+      .sort((a, b) => b[1].sonZaman - a[1].sonZaman)
+      .map(([cihaz, veri]) => ({
+        cihaz,
+        sayi: veri.sayi,
+        sonZaman: veri.sonZaman,
+        aktif: simdi - veri.sonZaman <= AKTIF_ESIGI_MS,
+      }))
+  }, [kayitlar])
+
+  // ------------------------------------------------- kategori dagilimi
+
+  // dagilim, katalogu kategoriye gore gruplar; alan adi sayisina gore
+  // AZALAN sirali (app.js:392).
+  const dagilim = useMemo(() => {
+    const kategoriler = new Map() // kategori -> Set(alan adi)
+    for (const g of katalogGirdileri) {
+      const kategori = g.kategori || KATEGORISIZ
+      if (!kategoriler.has(kategori)) kategoriler.set(kategori, new Set())
+      kategoriler.get(kategori).add(g.alan)
+    }
+    return Array.from(kategoriler.entries())
+      .sort((a, b) => b[1].size - a[1].size)
+      .map(([kategori, alanlar]) => ({ kategori, alanSayisi: alanlar.size }))
+  }, [katalogGirdileri])
+
+  const kategoriAdlari = useMemo(() => dagilim.map((d) => d.kategori), [dagilim])
+
+  // tumPlatformlar, katalogdaki butun platformlar (kategoriden bagimsiz).
+  // Kural kurma ekranindaki "Platform" acilir listesini besliyor: serbest
+  // metin olsaydi yanlis yazilan deger sessizce hic eslesmezdi.
+  const tumPlatformlar = useMemo(
+    () => [...new Set(katalogGirdileri.map((g) => g.platform).filter(Boolean))].sort(),
+    [katalogGirdileri],
+  )
+
+  const katalogBos = katalogGirdileri.length === 0
+
+  const toplamMetni = katalogBos
+    ? 'katalog boş'
+    : `${katalogGirdileri.length} alan adı, ${dagilim.length} kategori`
+
+  // etkinKategori, secicide GERCEKTEN secili olan kategori.
+  //
+  // app.js:420-428'in karsiligi ve kolay kacirilan bir davranis: katalog
+  // yenilendiginde onceki secim hala listedeyse KORUNUR, listeden dustuyse
+  // ilk kategoriye duser (eski panelde <select> yeniden doldurulunca
+  // tarayicinin yaptigi da buydu). Ayri bir state + effect yerine
+  // turetilmis deger: boylece senkronizasyon sorunu hic dogmuyor.
+  const etkinKategori = kategoriAdlari.includes(seciliKategori)
+    ? seciliKategori
+    : (kategoriAdlari[0] ?? '')
+
+  const platformlariBul = useCallback(
+    (kategori) => Array.from(new Set(
+      katalogGirdileri
+        .filter((g) => (g.kategori || KATEGORISIZ) === kategori)
+        .map((g) => g.platform)
+        .filter(Boolean),
+    )).sort(),
+    [katalogGirdileri],
+  )
+
+  const platformlar = useMemo(
+    () => platformlariBul(etkinKategori),
+    [platformlariBul, etkinKategori],
+  )
+
+  const goruntulenenPlatformlar = useMemo(
+    () => (goruntulenenKategori === null ? [] : platformlariBul(goruntulenenKategori)),
+    [platformlariBul, goruntulenenKategori],
+  )
+
+  // ------------------------------------------------------------- temizle
+
+  // Canli akisi silmek geri alinamaz: once onay alinir.
+  const temizleIste = () => {
+    setOnay({
+      mesaj: 'Canlı akışı temizlemek istediğine emin misin? Bu işlem geri alınamaz.',
+      onOnayla: async () => {
+        try {
+          if (!(await akisiTemizle())) {
+            setHata('Canlı akış temizlenemedi (Redis’e ulaşılamadı).')
+            return
+          }
+        } catch {
+          setHata('Canlı akış temizlenemedi.')
+          return
+        }
+        guncelle()
+      },
+    })
+  }
+
+  return (
+    <>
+      <UstBar
+        cihazlar={cihazlar}
+        seciliCihaz={seciliCihaz}
+        onCihazDegisti={cihazDegisti}
+        baglantiDurumu={baglantiDurumu}
+      />
+
+      <OluDiyaloglar />
+
+      <Sekmeler aktif={aktifSekme} onSec={setAktifSekme} />
+
+      <HataSeridi mesaj={hata} />
+
+      {aktifSekme === 'panel' && (
+        <PanelSekmesi
+          gorunenKayitlar={gorunenKayitlar}
+          toplam={kayitlar.length}
+          sureMetni={kapsananSureMetni(kayitlar)}
+          aktifCihazSayisi={aktifCihazSayisi}
+          cihazOzetleri={cihazOzetleri}
+          seciliCihaz={seciliCihaz}
+          onTemizle={temizleIste}
+        />
+      )}
+      {aktifSekme === 'kayitlar' && <KayitlarSekmesi />}
+      {aktifSekme === 'dns-kurallari' && (
+        <DnsKurallariSekmesi
+          kategoriler={kategoriAdlari}
+          platformlar={tumPlatformlar}
+        />
+      )}
+      {aktifSekme === 'siniflandirma' && (
+        <SiniflandirmaSekmesi
+          dagilim={dagilim}
+          toplamMetni={toplamMetni}
+          kategoriler={kategoriAdlari}
+          seciliKategori={etkinKategori}
+          onKategoriDegisti={setSeciliKategori}
+          platformlar={platformlar}
+          katalogBos={katalogBos}
+          onGoruntule={setGoruntulenenKategori}
+        />
+      )}
+      {aktifSekme === 'filtreatama' && <FiltreAtamaSekmesi />}
+      {aktifSekme === 'kullanicilar' && <KullanicilarSekmesi />}
+      {aktifSekme === 'zaman-planlari' && <ZamanPlanlariSekmesi />}
+
+      <KategoriGoruntuleKutusu
+        kategori={goruntulenenKategori}
+        platformlar={goruntulenenPlatformlar}
+        onKapandi={() => setGoruntulenenKategori(null)}
+      />
+
+      <OnayKutusu onay={onay} onKapandi={() => setOnay(null)} />
+
+      <Ipucu />
+    </>
+  )
+}

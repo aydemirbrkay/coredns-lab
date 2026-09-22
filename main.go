@@ -10,32 +10,19 @@ import (
 
 	// Alt cizgili import: tek amaci paketin init() fonksiyonunun calisip
 	// plugin.Register'i tetiklemesi. Modul adiyla basladigi icin Go
-	// internete cikmaz, .\canlipanel\ klasorune bakar.
-	//
-	// controlpanel/dnsfilter/querylog BURADA DEGIL: SQLite kaldirma
-	// gecisinde (bkz. docs/superpowers/specs/2026-09-14-lmdb-gecis-design.md)
-	// hala storage.Store'a bagli ve derlenmiyorlar. canlipanel bunlarin
-	// hicbirine bagli degil -- yalnizca internal/katalogdepo (LMDB)
-	// kullanir, engelleme/kural motoru YOK, yalnizca IZLER.
-	_ "github.com/aydemirbrkay/coredns-lab/canlipanel"
+	// internete cikmaz, .\sorgukaydi\ klasorune bakar.
+	_ "github.com/aydemirbrkay/coredns-lab/sorgukaydi"
+	_ "github.com/aydemirbrkay/coredns-lab/webpanel"
 )
 
-// ourPlugins, kendi eklentilerimizin CoreDNS zincirindeki yeri.
-// Anahtar: hangi yerlesik eklentiden ONCE eklenecegi.
+// ourPlugins, kendi eklentilerimizin CoreDNS zincirindeki yeri. Anahtar:
+// hangi yerlesik eklentiden ONCE eklenecegi -- sirayi Corefile degil
+// dnsserver.Directives belirliyor.
 //
-// Corefile'daki satir sirasi eklenti sirasini belirlemez; gercek sira
-// CoreDNS'in icindeki dnsserver.Directives listesinde sabittir. Kendi
-// eklentimiz o listede olmadigi icin elle ekliyoruz.
-//
-// canlipanel neden cache'ten once: cache bir cevabi onbellekten
-// dondurdugunde istegi asagi hic gondermez. canlipanel sonra gelseydi
-// onbellekten karsilanan sorgulari hic gormezdik -- panelde "hepsi
-// gozukecek" garantisi bozulurdu.
-//
-// (Normalde bunun icin CoreDNS'i fork'layip plugin.cfg duzenlemek ve make
-// ile derlemek gerekir. Windows'ta make olmadigi icin init() yontemi.)
+// sorgukaydi cache'ten once: cache onbellekten cevap dondugunde istegi
+// asagi hic gondermez, sonra gelse o sorgular panelde gorunmezdi.
 var ourPlugins = map[string][]string{
-	"cache": {"canlipanel"},
+	"cache": {"sorgukaydi", "webpanel"},
 }
 
 func init() {
@@ -49,10 +36,9 @@ func init() {
 		out = append(out, d)
 	}
 
-	// Bagli oldugumuz direktif upstream'de yeniden adlandirilir veya
-	// kaldirilirsa eklentilerimiz listeye HIC girmez; Corefile o zaman
-	// "unknown directive 'querylog'" ile reddedilir ve CoreDNS baslamaz.
-	// Hata mesaji gercek sebebe isaret etmedigi icin burada acikca soyluyoruz.
+	// Bagli oldugumuz direktif upstream'de degisirse eklentilerimiz listeye
+	// HIC girmez ve Corefile "unknown directive" ile reddedilir. Hata
+	// mesaji gercek sebebe isaret etmedigi icin burada acikca soyluyoruz.
 	if !bulundu {
 		panic("coredns-lab: dnsserver.Directives icinde beklenen direktif yok " +
 			"(CoreDNS surumu degismis olabilir); ourPlugins anahtarlarini guncelle")

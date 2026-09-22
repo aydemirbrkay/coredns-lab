@@ -1,25 +1,17 @@
 <#
 .SYNOPSIS
-    DNS-over-TLS'i (DoT, port 853) giden yonde ENGELLER -- SADECE
-    tools/firewall-dot-izle.ps1 ile bir-iki hafta gozlem yapip hangi
-    cihazlarin DoT kullandigini VE bunlarin "strict" modda olmadigini
-    dogruladiktan SONRA, elle calistir.
+    DNS-over-TLS'i (DoT, port 853) giden yonde engeller. Once
+    firewall-dot-izle.ps1 ile gozlem yapip strict modda cihaz olmadigini
+    dogrula, sonra elle calistir.
 
 .DESCRIPTION
-    docs/2026-09-10-doh-dot-karar-notu.md'deki katmanli yaklasimin
-    3. (son) adimi. ONEMLI KISIT: Windows Firewall'un "block" eylemi
-    paketi SESSIZCE DUSURUR (drop) -- Linux iptables'in REJECT
-    hedefinin aksine, netsh'te "TCP RST gonder" secenegi YOK. Yani
-    "Otomatik/firsatci" DoT deneyen bir istemci (buyuk cogunluk) ANINDA
-    degil, kendi TCP baglanti zaman asimi suresi kadar (genelde birkac
-    saniye) bekleyip DUZ DNS'e duser -- bu, hicbir sekilde engellemesiz
-    kalmaktan iyi ama "aninda" degil, durustce boyle belgeleniyor.
+    Windows Firewall'un "block" eylemi paketi sessizce dusurur (netsh'te
+    "TCP RST gonder" secenegi yok), yani DoT deneyen istemci aninda degil
+    kendi TCP zaman asimi kadar bekleyip duz DNS'e duser.
 
-    ANDROID "PRIVATE DNS - STRICT" RISKI HALA GECERLI: bu betik hangi
-    cihazin strict modda oldugunu BILMEZ. tools/firewall-dot-izle.ps1
-    ile onceden gozlem yapilmadiysa VE gozlemde bulunan cihazlarin
-    "Otomatik" moda cekildigi teyit edilmediyse bu betigi CALISTIRMA --
-    strict moddaki bir cihaz interneti TAMAMEN kaybeder.
+    Betik hangi cihazin Android "Private DNS - Strict" modunda oldugunu
+    bilmez; onceden gozlem yapilmadiysa calistirma -- strict moddaki cihaz
+    tum internetini kaybeder.
 
 .PARAMETER KuralAdi
     Olusturulacak/aranacak firewall kural adi.
@@ -29,8 +21,7 @@
     .\tools\firewall-dot-engelle.ps1
 
 .NOTES
-    Geri almak icin (herhangi bir cihaz internetini kaybederse ILK
-    yapilacak sey budur):
+    Geri almak icin (bir cihaz internetini kaybederse ilk is budur):
       netsh advfirewall firewall delete rule name="<KuralAdi>"
 #>
 [CmdletBinding()]

@@ -9,3 +9,8 @@
 *.png binary
 *.mmdb binary
 *.exe binary
+
+# Vite ciktisi: elle duzenlenmez, kaynagi webpanel/panel/ altinda.
+# Dosyalar commit edilir (go:embed derleme zamaninda onlara bakar) ama
+# GitHub'in diff gorunumunde ve dil istatistiklerinde gurultu yapmasinlar.
+webpanel/web/** linguist-generated=true

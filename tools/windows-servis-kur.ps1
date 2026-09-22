@@ -3,42 +3,16 @@
     coredns-lab.exe'yi NSSM ile bir Windows servisi olarak kaydeder (M9).
 
 .DESCRIPTION
-    Su an DNS filtreleme yalnizca ELLE (Start-Process/dogrudan calistirma)
-    baslatiliyor -- bilgisayar yeniden baslarsa ya da islem cokerse
-    filtreleme SESSIZCE durur, kendiliginden geri gelmez. Bu betik
-    coredns-lab.exe'yi NSSM (https://nssm.cc) araciligiyla bir Windows
-    servisi olarak kaydeder:
+    Servis olarak kaydedilince coredns-lab acilista otomatik baslar,
+    cokerse NSSM yeniden baslatir, konsol ciktisi donen log dosyalarina
+    yazilir. sc.exe yerine NSSM: coredns-lab.exe siradan bir konsol
+    programi, SCM'in bekledigi servis handshake'ini uygulamiyor.
 
-      - Windows acilista OTOMATIK baslar (kullanici oturum acmasa bile).
-      - Islem COKERSE NSSM birkac saniye icinde YENIDEN baslatir.
-      - stdout/stderr (Corefile'daki "console on" ciktisi dahil) donen
-        log dosyalarina yazilir -- konsol penceresi olmadigi icin bu
-        olmadan hicbir cikti gorunmezdi.
+    Servis zaten kayitliysa betik raporlayip cikar; yeniden yapilandirmak
+    icin once -Kaldir. Elle baslatilmis bir surec varsa uyarir ama
+    durdurmaz -- ayni arayuze iki surec baglanamaz, karar kullanicinin.
 
-    NSSM SEcILDI (cIplak "sc.exe create" DEGIL): coredns-lab.exe sIradan
-    bir konsol programI, Windows Service Control Manager'In bekledigi
-    servis geri cagrIlarInI (Start/Stop/Pause handshake) KENDISI
-    UYGULAMIYOR -- sc.exe ile kaydedilirse Windows onu birkac saniye
-    icinde "yanIt vermedi" diyip BASLATAMAZ. NSSM bu farkI kapatan,
-    yaygIn kullanilan bir sarmalayIcI (Non-Sucking Service Manager):
-    programI kendi baslatIp SCM'e onun yerine o cevap verir.
-
-    Betik YENIDEN CALISTIRILABILIR degil -- servis zaten varsa raporlayip
-    CIKAR (yeniden yapilandirmak icin once -Kaldir ile kaldir).
-
-    PORT CAKISMASI UYARISI: bu betik calistirildiginda coredns-lab.exe
-    ELLE baslatilmis bir surecin CALISIR durumda olmasi COK olasi (bugune
-    kadarki tek baslatma yontemi buydu). Servis baslatildiginda AYNI
-    Corefile'daki AYNI arayuze (bind Wi-Fi 127.0.0.1) bagLanmaya
-    calisacagi icin IKISI AYNI ANDA calisamaz -- betik once ELLE calisan
-    bir surec olup olmadigini kontrol eder ve varsa DURDURMADAN once
-    UYARIR (bu makinenin DNS'ini o an kullanan cihazlarin kisa bir kesinti
-    yasayacagini bilerek onaylaman icin).
-
-    Yonetici yetkisi GEREKIR (servis kaydi icin). Bu ortamda (sandbox'li
-    Bash araci) yukseltilmis PowerShell calistirilamadigi icin betik
-    SADECE elle, Yonetici olarak calistirilmasi icin hazirlanmistir --
-    otomatik calistirilmaz.
+    Yonetici yetkisi gerekir.
 
 .PARAMETER IkiliYol
     coredns-lab.exe'nin tam yolu. Varsayilan: bu betigin ust dizinindeki
@@ -48,11 +22,8 @@
     Kullanilacak Corefile'in tam yolu. Varsayilan: repo kokundeki Corefile.
 
 .PARAMETER CalismaDizini
-    Servisin CALISMA DIZINI (NSSM AppDirectory) -- Corefile'daki TUM
-    goreli yollar (data/querylog.db, GeoLite2-Country.mmdb,
-    openobserve.env...) buna gore cozulur, YANLIS ayarlanirsa servis
-    Corefile'i bulsa bile calisma-zamani dosyalarini goremez. Varsayilan:
-    repo koku.
+    Servisin calisma dizini (NSSM AppDirectory) -- Corefile'daki goreli
+    yollar buna gore cozulur. Varsayilan: repo koku.
 
 .PARAMETER ServisAdi
     Windows servis adi (Get-Service ile gorunecek).
@@ -62,8 +33,7 @@
     CalismaDizini\data\servis-loglari.
 
 .PARAMETER Kaldir
-    Verilirse servisi kurmak yerine KALDIRIR (once durdurur, sonra NSSM
-    ile siler). Log dosyalarina DOKUNMAZ.
+    Servisi kurmak yerine kaldirir; log dosyalarina dokunmaz.
 
 .EXAMPLE
     # YONETICI olarak acilmis bir PowerShell'de:
@@ -73,11 +43,9 @@
     .\tools\windows-servis-kur.ps1 -Kaldir
 
 .NOTES
-    NSSM bu makinede kurulu degilse betik actionable bir mesajla cikar
-    (asagida). Kurulumdan SONRA servis hemen baslatilmiyor -- ELLE calisan
-    surecin durumuna gore kullaniciya son bir "simdi baslat" adimi
-    birakiliyor, betik kendi basina agdaki cihazlarin DNS'ini kesintiye
-    UGRATMIYOR.
+    NSSM kurulu degilse betik ne yapilmasi gerektigini soyleyip cikar.
+    Kurulumdan sonra servis baslatilmaz; "simdi baslat" adimi kullaniciya
+    kalir, betik agdaki DNS'i kendi basina kesmez.
 #>
 [CmdletBinding()]
 param(
@@ -92,8 +60,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # Varsayilanlar govdede cozuluyor: $PSScriptRoot param() blogunda henuz
-# dolu olmayabiliyor (PowerShell 5.1) -- tools/openobserve-baslat.ps1 ile
-# AYNI desen.
+# dolu olmayabiliyor (PowerShell 5.1).
 $repoKoku = Split-Path -Parent $PSScriptRoot
 if (-not $IkiliYol) { $IkiliYol = Join-Path $repoKoku 'coredns-lab.exe' }
 if (-not $CorefileYol) { $CorefileYol = Join-Path $repoKoku 'Corefile' }
@@ -185,11 +152,7 @@ if (-not (Test-Path -LiteralPath $CorefileYol)) {
 }
 
 # --- ELLE calisan bir surec var mi? -----------------------------------------
-# Ayni Corefile'daki ayni arayuze (bind Wi-Fi 127.0.0.1) IKI surec BIRDEN
-# baglanamaz -- servis kurulumundan SONRA kullanici "simdi baslat" derse
-# bu cakisma sessizce basarisiz olur. Once bilgilendiriyoruz, KENDIMIZ
-# DURDURMUYORUZ (agdaki cihazlarin DNS'ini o an kullanan bir sureci
-# betigin kendisi kesintiye ugratmamali -- karar kullaniciya kaliyor).
+# Ayni arayuze iki surec baglanamaz; sadece uyariyoruz, durdurmuyoruz.
 $ikiliAdi = [System.IO.Path]::GetFileNameWithoutExtension($IkiliYol)
 $calisanSurec = Get-Process -Name $ikiliAdi -ErrorAction SilentlyContinue
 if ($calisanSurec) {
@@ -222,20 +185,14 @@ if ($LASTEXITCODE -ne 0) {
 & nssm set $ServisAdi Description 'Ev agi icin DNS sorgu kaydi + kategori/zaman-plani tabanli filtreleme. coredns-lab (M9).' | Out-Null
 & nssm set $ServisAdi Start SERVICE_AUTO_START | Out-Null
 
-# Cokme sonrasi YENIDEN BASLATMA: NSSM varsayilani zaten "Restart" ama
-# aciklikla ayarliyoruz. Throttle: 90 saniye icinde cokerse "cok hizli
-# cokuyor" sayilip NSSM'in kendi geri-cekilme mantigina birakilir --
-# boylece bozuk bir Corefile/config surekli-yeniden-baslama donguSune
-# girip CPU tuketmez.
+# Cokme sonrasi yeniden baslatma. Throttle: 90 saniye icinde cokerse NSSM
+# geri cekilir, bozuk config surekli yeniden baslama dongusune girmesin.
 & nssm set $ServisAdi AppExit Default Restart | Out-Null
 & nssm set $ServisAdi AppRestartDelay 5000 | Out-Null
 & nssm set $ServisAdi AppThrottle 90000 | Out-Null
 
-# stdout/stderr: "console on" ciktisi dahil TUM konsol ciktisi bu
-# dosyalara gider (servis modunda gorunecek konsol penceresi yok).
-# Donme: dosya 10 MB'i asinca eskisi .old'a tasinir -- sinirsiz buyumeyi
-# engeller (querylog/sink.go'daki disk kuyrugu ust siniriyla AYNI ilke:
-# kalici loglama bile sinirsiz olmamali).
+# stdout/stderr: servis modunda konsol penceresi olmadigi icin tum cikti
+# bu dosyalara gider. 10 MB'i asinca eskisi .old'a tasinir.
 $stdoutYol = Join-Path $LogDizini 'coredns-lab.out.log'
 $stderrYol = Join-Path $LogDizini 'coredns-lab.err.log'
 & nssm set $ServisAdi AppStdout $stdoutYol | Out-Null

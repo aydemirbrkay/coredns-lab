@@ -1,16 +1,13 @@
 # Yerel dogrulama icin: port 53 yerine 15353 dinler.
 #
 #   coredns.exe -conf Corefile.test
-#   go run ./tools/dnsprobe -server 127.0.0.1:15353 instagram.com
-#
-# Katalog ayri bir dizine (test-data/) gider, gercek veriyi kirletmez.
+#   nslookup instagram.com 127.0.0.1 -port=15353
 
 .:15353 {
     bind 127.0.0.1
 
-    canlipanel {
-        db test-data/sorgu.lmdb
-    }
+    sorgukaydi
+    webpanel 127.0.0.1:8080
 
     forward . 1.1.1.1 8.8.8.8
     errors

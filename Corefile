@@ -1,4 +1,4 @@
-# intersys.local sorguları 10.0.0.2
+# intersys.local sorguları 10.0.0.2'ye gider, gerisi ust akisa.
 
 
 intersys.local:53 {
@@ -7,9 +7,8 @@ intersys.local:53 {
     }
     bind Wi-Fi 127.0.0.1
 
-    canlipanel {
-        db data/sorgu.lmdb
-    }
+    # sorgukaydi gordugu her sorguyu terminale basar; ayari yoktur.
+    sorgukaydi
 
     template ANY ANY use-application-dns.net resolver.arpa {
         rcode NXDOMAIN
@@ -22,38 +21,31 @@ intersys.local:53 {
 
 .:53 {
     # Belirli adreslere baglan (joker degil) -- Windows'ta ICS ayni portu
-    # tutabiliyor, cakisirsa telefon cevap alir ama log bos kalir. Arayuz
-    # adi (IP degil) kullaniliyor: DHCP ile IP degisse de calisir.
+    # tutabiliyor. Arayuz adi kullaniliyor: IP degisse de calisir.
     bind Wi-Fi 127.0.0.1
 
-    canlipanel {
-        # Calisma-zamani verisi data/ altinda (kaynak koddan ayri).
-        db data/sorgu.lmdb
-    }
+    sorgukaydi
+    webpanel 127.0.0.1:8080
 
     # CoreDNS'in yerlesik metrik eklentisi, localhost:9153/metrics.
     prometheus 127.0.0.1:9153
 
     # DoH/DDR kanaryalari: bu adlara NXDOMAIN donmek istemciye "bu agda
-    # sifreli cozumleyiciye gecme" demenin resmi yolu (Firefox TRR +
-    # RFC 9462 DDR). Aksi halde cihaz sessizce bizi atlar, panelde hicbir
-    # hata gorunmeden.
+    # sifreli cozumleyiciye gecme" demenin resmi yolu; yoksa cihaz bizi
+    # sessizce atlar.
     template ANY ANY use-application-dns.net resolver.arpa {
         rcode NXDOMAIN
     }
 
-    # Onbellek: gecikmeyi dusurur (tekrar sorulan adlar ust akisa gitmez)
-    # ve ust akis kesildiginde TTL suresince cevap vermeye devam eder.
-    # canlipanel cache'ten ONCE zincirde oldugu icin onbellekten
-    # karsilanan sorgular da panelde gozukuyor.
+    # Onbellek: tekrar sorulan adlar ust akisa gitmez, ust akis kesilse de
+    # TTL suresince cevap verilir.
     cache 300 {
         success 100000 300 30
         denial  20000  30  5
     }
 
-    # Ust akisa TLS ile (DoT) gidilir -- aksi halde sorgular ISS'e ve yol
-    # uzerindeki herkese acik metin gider. 853 portu engelliyse gecici
-    # olarak "forward . 1.1.1.1 8.8.8.8" ile duz DNS'e donulebilir.
+    # Ust akisa TLS ile (DoT) gidilir; sorgular acik metin gitmesin.
+    # 853 portu engelliyse "forward . 1.1.1.1 8.8.8.8" ile duz DNS'e donulur.
     forward . tls://1.1.1.1 tls://1.0.0.1 {
         tls_servername cloudflare-dns.com
         health_check 5s

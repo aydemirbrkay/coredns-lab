@@ -1,0 +1,897 @@
+/* coredns-lab kontrol paneli -- cerceve/derleme adimi yok, duz CSS.
+   Renkler degiskenlerde. */
+
+:root {
+  --bg:        #f6f7f9;
+  --surface:   #ffffff;
+  --surface-2: #eef0f4;
+  --line:      #d9dde4;
+  --text:      #16191d;
+  --muted:     #646c78;
+  --accent:    #2563eb;
+  --ok:        #15803d;
+  --warn:      #b45309;
+  --err:       #b91c1c;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Koyu palet kendiliginden devreye girmez; varsayilan beyaz.
+   Koyu tema icin <html data-theme="dark"> yeterli. */
+:root[data-theme="dark"] {
+  --bg:        #0f1216;
+  --surface:   #171b21;
+  --surface-2: #1e242c;
+  --line:      #2b323c;
+  --text:      #e6e9ee;
+  --muted:     #939caa;
+  --accent:    #60a5fa;
+  --ok:        #4ade80;
+  --warn:      #fbbf24;
+  --err:       #f87171;
+}
+
+/* Tarayici form ogeleri de acik temada kalsin. */
+:root { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+
+/* [hidden] HER ZAMAN gizler.
+   Tarayicinin kendi "[hidden] { display: none }" kurali yazar
+   stillerinden daha dusuk oncelikli: ".filtreler label { display: flex }"
+   gibi display veren her seçici onu eziyor ve gizlenmesi gereken eleman
+   ekranda kaliyordu (Filtre atama sekmesindeki "Cihaz" alani boyle
+   gorunuyordu). !important burada bilincli: hidden'in anlami
+   tartismaya acik olmamali. */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 var(--sans);
+}
+
+/* ------------------------------------------------------------- ust bar */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+
+.dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.topbar-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+.range { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+
+.conn {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.conn[data-state="acik"]  { color: var(--ok);  border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.conn[data-state="kopuk"] { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--line)); }
+
+/* -------------------------------------------------------------- sekmeler */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  appearance: none;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font: inherit;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+.tab:hover { color: var(--text); }
+.tab.is-active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+
+.tabpane { padding: 20px; max-width: 1400px; margin: 0 auto; }
+
+/* ---------------------------------------------------------------- hata */
+
+.hata {
+  margin: 16px 20px 0;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--err) 45%, var(--line));
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--err) 8%, var(--surface));
+  color: var(--err);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+/* Basari mesaji: .hata ile ayni kalip, yesil ve dis margin'siz (diyalog icinde). */
+.basari {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--line));
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface));
+  color: var(--ok);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+/* "Bu kural neleri kapatacak" onizlemesi: .hata/.basari kalibi, notr renkle. */
+.onizleme {
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  font-size: 13px;
+}
+.onizleme p { margin: 0 0 6px; color: var(--muted); }
+.onizleme ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.onizleme li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  font-family: var(--mono);
+}
+.onizleme li .qname { color: var(--text); overflow-wrap: anywhere; }
+.onizleme li .num { color: var(--muted); white-space: nowrap; }
+
+/* -------------------------------------------------------------- kartlar */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.card-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.card-value { font-family: var(--mono); font-size: 30px; font-weight: 600; line-height: 1.1; }
+.card-note  { font-size: 12px; color: var(--muted); }
+
+/* --------------------------------------------------------------- kutular */
+
+.panelbox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 20px;
+}
+.panelbox h2 { margin: 0 0 12px; font-size: 14px; font-weight: 650; }
+.panelbox-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.panelbox-head h2 { margin: 0; }
+
+/* --------------------------------------------------------------- grafik */
+
+.chart { width: 100%; overflow-x: auto; }
+.chart svg { display: block; min-width: 100%; }
+.chart .bar { fill: var(--accent); opacity: 0.85; }
+.chart .bar:hover { opacity: 1; }
+/* Bos kova: zeminde ince bir iz -- trafiksiz saat de eksende yer tutsun. */
+.chart .bar-bos { fill: var(--muted); opacity: 0.3; }
+.chart .axis { fill: var(--muted); font-size: 10px; font-family: var(--mono); }
+.chart .empty { fill: var(--muted); font-size: 12px; }
+
+.kova { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.empty-metin { color: var(--muted); font-size: 13px; margin: 4px 0; }
+
+/* ------------------------------------------------- en cok sorulan alanlar */
+
+.topdomains { display: flex; flex-direction: column; gap: 6px; }
+
+.td-satir {
+  display: grid;
+  grid-template-columns: minmax(120px, 320px) 1fr 52px;
+  align-items: center;
+  gap: 10px;
+}
+.td-ad {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-cubuk { height: 16px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.td-cubuk > span { display: block; height: 100%; background: var(--accent); opacity: 0.8; border-radius: 3px; }
+.td-sayi { font-family: var(--mono); font-size: 12.5px; color: var(--muted); text-align: right; }
+
+/* --------------------------------------------------------------- tablo */
+
+/* Uzun alan adi/IP listeleri kirpilmasin: tablo yatay kayar, sayfa kaymaz. */
+.tablewrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+/* Uzun listeler sayfayi uzatmasin: kendi icinde dikey kayar, baslik sabit. */
+.tablewrap.uzun { max-height: 440px; overflow-y: auto; }
+
+.grid { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 12.5px; }
+.grid th, .grid td { padding: 7px 10px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
+.grid thead th {
+  position: sticky; top: 0;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 600;
+  z-index: 1;
+}
+.grid tbody tr:last-child td { border-bottom: none; }
+.grid tbody tr:hover td { background: var(--surface-2); }
+.grid .num { text-align: right; }
+.grid .bos td { color: var(--muted); text-align: center; padding: 22px; white-space: normal; }
+
+/* Sonsuz kaydirma sentinel'i: 1px, cunku bazi tarayicilar 0 yukseklikli
+   elemani IntersectionObserver'a bildirmiyor. */
+#kat-girdiler-sentinel { height: 1px; }
+
+/* ------------------------------------------------- DNS sorgu kurallari */
+
+/* Liste numarali (<ol>) cunku SIRA ANLAMLI: kurallar yukaridan asagiya
+   denenir, ilk eslesen kazanir. Numaralari kendimiz basiyoruz
+   (.kural-sira) -- tarayicinin sayaci surukle-birak sonrasi yeniden
+   hesaplanmadigi icin guvenilmez. */
+.kural-listesi { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+
+.kural-satir {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.kural-baslik {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+}
+
+/* Profil ayarlari satiri UST hizaya cekiliyor.
+   .filtreler varsayilani align-items:flex-end; alanlardan birinin altinda
+   ipucu satiri olunca o alan uzuyor ve alt hizalama YUZUNDEN digerinin
+   etiketi asagi kayiyordu. Burada etiketler ayni hizadan baslamali. */
+.filtreler.profil-ayarlari { align-items: flex-start; }
+
+/* Kosul ozetini acip kapayan ok. Satirin kendisine tiklamak da ayni isi
+   yapiyor; bu dugme yalnizca gorsel ipucu ve klavye erisimi icin. */
+.kural-ac-kapa {
+  flex: 0 0 auto;
+  width: 1.9em;
+  padding: 2px 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+}
+.kural-ac-kapa:hover { color: var(--accent); border-color: var(--line); }
+
+/* Baslik tiklanabilir: ozeti acip kapatiyor. */
+.kural-baslik { cursor: pointer; }
+/* Kontroller kendi imlecini korusun -- tiklaninca ozet acilmiyor. */
+.kural-baslik input,
+.kural-baslik select,
+.kural-baslik button { cursor: auto; }
+.kural-baslik button,
+.kural-baslik .surukle-tutamac { cursor: pointer; }
+.kural-baslik .surukle-tutamac { cursor: grab; }
+
+/* Sira numarasi: genislik SABIT, yoksa 9 -> 10 gecisinde tum satir kayar. */
+.kural-sira {
+  min-width: 1.6em;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* Ad alani bosluğu yer: aksiyon secici ve Sil dugmesi saga yaslansin. */
+.kural-ad {
+  flex: 1 1 auto;
+  min-width: 8em;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+.kural-ad:hover { border-color: var(--line); }
+.kural-ad:focus { border-color: var(--accent); background: var(--surface); outline: none; }
+
+/* Genislik SABIT: tarayici <select>'i EN UZUN secenege gore boyutlandirir,
+   serbest birakilirsa "yonlendir" yuzunden satirin yarisini kaplar. */
+.kural-aksiyon { flex: 0 0 auto; width: 10em; }
+
+/* Aksiyon rengi dogrudan secicide -- ayri bir rozet, secicinin yanibasinda
+   ayni metni tekrar etmekten ibaret olurdu. Siddet sirasi: engelle (err)
+   > yonlendir (warn) > izle (accent) > izin ver (ok). */
+.kural-aksiyon.allow { color: var(--ok); }
+.kural-aksiyon.watch { color: var(--accent); }
+.kural-aksiyon.block { color: var(--err); }
+.kural-aksiyon.deny  { color: var(--warn); }
+
+/* Kosul kurucunun yuvasi. min-height: kurucu baglanmadan once de kutu
+   gorunur kalsin, yerlesim bagladiktan sonra ziplamasin. */
+.kosul-yuvasi { padding: 10px; min-height: 56px; }
+.kosul-yuvasi > .empty-metin { margin: 0; }
+
+/* Kosulun SALT OKUNUR ozeti: "bu kural nasil yazilmis". Duzenleme kural
+   kurucuda olacak; burasi yalnizca okumak icin. */
+.kosul-ozet { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.kosul-ozet li { display: flex; align-items: baseline; gap: 8px; }
+/* Baglac sutunu SABIT genislikte: "ve" olsa da olmasa da kosul satirlari
+   ayni hizada baslasin, ilk satir digerlerinden kaymasin. */
+.kosul-baglac { min-width: 2.5em; text-align: right; color: var(--muted); font-size: 11px; }
+.kosul-satir { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.kosul-alan { color: var(--muted); font-size: 12px; }
+.kosul-op { color: var(--muted); font-size: 12px; font-style: italic; }
+.kosul-deger {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+/* Ic ice grup: girinti hiyerarsiyi gosterir. */
+.kosul-ozet.ic { padding-left: 10px; border-left: 2px solid var(--line); }
+
+/* ------------------------------------------- kural yazma ekrani (dialog) */
+
+/* Genislik kosul satirina gore: alan + operator + deger + sil yan yana
+   sigmali, yoksa her kosul iki satira kirilir ve okunmasi zorlasir. */
+dialog#kural-kutu { width: min(720px, 92vw); }
+dialog#kural-kutu .dialog-govde { display: flex; flex-direction: column; gap: 12px; }
+dialog#kural-kutu label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+
+.kosul-duzenle {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.kosul-duzenle-baslik { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.kosul-duzenle-baslik h3 { margin: 0; font-size: 13px; }
+
+.kosul-duzenle-liste { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.kosul-duzenle-liste li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* Alan ve operator SABIT genislikte: satirlar arasinda deger kutusu ayni
+   yerden baslasin, goz asagi inerken kaymasin. */
+.kosul-duzenle-liste select { flex: 0 0 auto; }
+.kosul-duzenle-liste li > select:first-of-type { width: 8.5em; }
+.kosul-duzenle-liste li > select:nth-of-type(2) { width: 9em; }
+/* Deger kutusu kalan yeri alir. */
+.kosul-duzenle-liste li > input,
+.kosul-duzenle-liste li > select:nth-of-type(3) { flex: 1 1 9em; min-width: 8em; }
+.kosul-sil { flex: 0 0 auto; padding: 4px 9px; }
+
+.kural-arac-cubugu { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+
+/* Gonderilecek govdenin onizlemesi -- API yazilirken ise yarar.
+   <details> varsayilan olarak KAPALI: panelin normal gorunumunu
+   bozmasin, yalnizca acildiginda yer kaplasin. */
+.gonderi-onizleme { margin-top: 12px; font-size: 12px; }
+.gonderi-onizleme summary { cursor: pointer; color: var(--muted); }
+.gonderi-onizleme summary:hover { color: var(--accent); }
+.gonderi-onizleme pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* DNS sorgu kurali listesindeki surukle-birak siralama. */
+.surukle-tutamac { cursor: grab; color: var(--muted); text-align: center; width: 1.5em; }
+.surukle-tutamac:active { cursor: grabbing; }
+.kural-satir.surukleniyor { opacity: 0.4; }
+
+.yeni { animation: belir 0.5s ease-out; }
+@keyframes belir { from { background: color-mix(in srgb, var(--accent) 18%, transparent); } }
+
+.bosluk { color: var(--muted); cursor: help; }
+
+/* Alan adi tek satirda, tam haliyle: hucrelere max-width/text-overflow yok. */
+.qname { white-space: nowrap; }
+
+/* kucuk "?" isareti: kisaltmanin anlamini gosterir */
+.ne {
+  display: inline-flex;
+  align-items: center; justify-content: center;
+  width: 13px; height: 13px;
+  margin-left: 5px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 9px;
+  cursor: help;
+  vertical-align: 1px;
+}
+.ne:hover { color: var(--accent); border-color: var(--accent); }
+
+.etiket { padding: 1px 7px; border-radius: 999px; font-size: 11px; border: 1px solid; }
+.etiket.allow { color: var(--ok);   border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.etiket.block { color: var(--err);  border-color: color-mix(in srgb, var(--err) 45%, var(--line)); }
+.etiket.bypass{ color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.etiket.pasif { color: var(--muted); border-color: var(--line); }
+/* Kural aksiyonlari: deny engellemenin daha yumusak hali (yonlendirme),
+   watch hic engellemiyor -- renkler bu siddet sirasini izliyor. */
+.etiket.deny  { color: var(--warn);  border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.etiket.watch { color: var(--accent);border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+
+/* ------------------------------------------------------------- filtreler */
+
+.filtreler {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.filtreler label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+
+input, select, button {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+input:read-only { background: var(--surface); color: var(--muted); cursor: default; }
+button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button:hover:not(:disabled) { filter: brightness(1.08); }
+button:disabled { opacity: 0.45; cursor: default; }
+button.ghost { background: var(--surface-2); border-color: var(--line); color: var(--muted); font-weight: 500; }
+button.ghost:hover { color: var(--text); }
+/* Yikici islem onay dugmesi: notr ve olumlu dugmelerle karismasin diye kirmizi. */
+button.tehlike { background: var(--err); border-color: var(--err); color: #fff; }
+
+.sayfalama { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 16px 0; }
+.sayfalama span { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+/* --------------------------------------------------------------- ipucu */
+
+.ipucu {
+  position: fixed;
+  z-index: 50;
+  max-width: 320px;
+  padding: 8px 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.22);
+  font-size: 12.5px;
+  line-height: 1.45;
+  pointer-events: none;
+}
+
+/* Formlardaki statik yardim metni: .ipucu gorunumu ama normal akista
+   (.ipucu position:fixed, ekranda asili kalirdi). */
+/* Icerigi olmayan aciklama kutusu cizilmesin: kenarlikli bos bir dikdortgen
+   olarak gorunuyordu (Filtre atama sekmesi). */
+.aciklama-metni:empty { display: none; }
+
+.aciklama-metni {
+  max-width: 640px;
+  padding: 8px 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Dar ekran: tablo yana kayar, satir butun kalir; ust bar iki satira siger. */
+@media (max-width: 640px) {
+  .tabpane { padding: 14px; }
+  .card-value { font-size: 24px; }
+
+  /* Ust bar iki satira insin, marka solda kalsin. */
+  .topbar { flex-wrap: wrap; gap: 8px; }
+  .topbar-right { width: 100%; justify-content: space-between; }
+  .topbar-right .range { flex: 1 1 auto; }
+
+  /* Filtreler tek sutun: yan yana sikismak yerine alt alta. */
+  .filtreler { flex-direction: column; align-items: stretch; }
+  .filtreler label { width: 100%; }
+  #f-client { min-width: 0; width: 100%; }
+
+  /* Dokunma hedefleri buyusun. */
+  .ne { width: 20px; height: 20px; font-size: 12px; }
+  .tab { padding: 10px 14px; }
+}
+
+/* Klavyeyle gezenler odagi gorsun. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* Kadran cizgisi: etiketin hangi cubuga ait oldugunu belli eder. */
+.chart .tik { stroke: currentColor; stroke-opacity: 0.3; }
+
+/* Cihaz adi alani: cerceve gorunmez ama duzenlenebilir oldugu bellidir. */
+.ad-giris {
+  width: 100%;
+  min-width: 150px;
+  padding: 3px 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-family: var(--sans);
+  font-size: 12.5px;
+}
+.ad-giris::placeholder { color: var(--muted); opacity: 0.7; }
+.ad-giris:hover { border-color: var(--line); }
+.ad-giris:focus { background: var(--surface-2); border-color: var(--accent); }
+
+/* Tablodaki cihaz hucresi tiklanabilir: o cihazin kayitlarina suzer. */
+.ip-sec {
+  padding: 1px 5px;
+  margin: -1px -5px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 400;
+  cursor: pointer;
+}
+.ip-sec:hover { color: var(--accent); border-color: var(--accent); background: none; filter: none; }
+
+/* Serbest metin cihaz kutusu: hem IP hem isim kabul eder. */
+#f-client { min-width: 210px; }
+
+/* Panel basliklarindaki arac grubu (kova bilgisi + pencere secici). */
+.head-araclar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+/* Tiklanabilir kart: alttaki cihaz listesine goturur. */
+.card.tiklanir { cursor: pointer; transition: border-color 0.15s, transform 0.15s; }
+.card.tiklanir:hover { border-color: var(--accent); transform: translateY(-1px); }
+.card.tiklanir:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Karttan gelindiginde cihaz bolumu kisa sure vurgulanir. */
+.vurgu { animation: vurgula 1.2s ease-out; }
+@keyframes vurgula {
+  from { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+}
+
+/* Cihazlar tablosundaki durum rozeti: renk data-state'ten gelir. */
+.durum { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.durum[data-state="aktif"] { color: var(--ok); }
+.durum[data-state="bosta"] { color: var(--muted); }
+
+/* ------------------------------------------------------- giris / kullanici */
+
+.kullanici { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.kullanici #kim { font-family: var(--mono); }
+
+.giris-sayfa {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.giris-kutu {
+  width: 100%;
+  max-width: 380px;
+  padding: 26px 26px 22px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.giris-kutu .brand { margin-bottom: 18px; }
+.giris-kutu h2 { margin: 0 0 6px; font-size: 18px; }
+.giris-aciklama { margin: 0 0 18px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.giris-kutu form { display: flex; flex-direction: column; gap: 12px; }
+.giris-kutu label:not([hidden]) { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+.giris-kutu button { margin-top: 4px; padding: 9px; }
+.giris-kutu .hata { margin: 0 0 14px; }
+
+.politika { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); line-height: 1.7; }
+
+/* Diyaloglar. Native <dialog>: odak tuzagi, Esc ile kapanma ve arka plan
+   kilidi tarayicidan hazir geliyor. */
+dialog#parola-kutu, dialog#preset-kutu, dialog#kategori-goruntule-kutu, dialog#kategori-yeni-kutu, dialog#onay-kutu {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 20px;
+  width: min(380px, calc(100vw - 32px));
+}
+dialog#preset-kutu, dialog#kategori-goruntule-kutu, dialog#kategori-yeni-kutu {
+  width: min(560px, calc(100vw - 32px));
+}
+dialog#onay-kutu::backdrop { background: rgb(0 0 0 / 45%); }
+dialog#onay-kutu h2 { margin: 0; font-size: 14px; font-weight: 650; }
+dialog#onay-kutu p { margin: 0 0 16px; font-size: 13px; color: var(--muted); white-space: pre-line; }
+/* overscroll-behavior: contain -- listenin sonuna gelince kaydirma arkadaki
+   sayfaya sizmasin. */
+dialog#kategori-goruntule-kutu .tablewrap {
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-bottom: 14px;
+}
+
+/* Uzun platform listesi tasmasin: govde kendi icinde kayar, dugmeler her
+   zaman gorunur. [open] sart -- onsuz bu kural dialog'un kapaliyken
+   display:none olan varsayilanini ezer ve diyalog sayfada gorunur kalir. */
+dialog#preset-kutu[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82vh, 640px);
+}
+dialog#preset-kutu form { flex: 1; min-height: 0; }
+dialog#preset-kutu .dialog-govde {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+dialog#preset-kutu .dialog-dugmeler { flex-shrink: 0; padding-top: 10px; }
+dialog#parola-kutu::backdrop, dialog#preset-kutu::backdrop,
+dialog#kategori-goruntule-kutu::backdrop, dialog#kategori-yeni-kutu::backdrop { background: rgb(0 0 0 / 45%); }
+dialog#parola-kutu h2 { margin: 0 0 14px; font-size: 14px; font-weight: 650; }
+dialog#preset-kutu h2, dialog#kategori-goruntule-kutu h2, dialog#kategori-yeni-kutu h2 {
+  font-size: 14px; font-weight: 650;
+}
+dialog#parola-kutu form, dialog#preset-kutu form, dialog#kategori-yeni-kutu form {
+  display: flex; flex-direction: column; gap: 10px;
+}
+dialog#parola-kutu label, dialog#preset-kutu label, dialog#kategori-yeni-kutu label {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 12px; color: var(--muted);
+}
+.dialog-dugmeler { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+.dialog-baslik { display: flex; align-items: center; justify-content: space-between; margin: 0 0 14px; }
+.dialog-baslik h2 { margin: 0; }
+.dialog-kapat {
+  background: none; border: none; color: var(--muted); font-size: 20px;
+  line-height: 1; padding: 2px 6px; cursor: pointer;
+}
+.dialog-kapat:hover { color: var(--text); }
+
+/* ------------------------------------------------------------ sistem durumu
+
+   Kayit boru hattinin sagligi. Kartlardan ayri gorunum: bunlar olcum degil
+   tani verileri. */
+
+.sistem-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.sistem-oge {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+  background: var(--surface);
+}
+
+.sistem-ad {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sistem-deger {
+  font-family: var(--mono);
+  font-size: 15px;
+  color: var(--text);
+}
+
+/* Kayip uyarisi: gecici istek hatasi (.hata) degil isletim durumu, o yuzden sari. */
+.sistem-uyari {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  color: var(--warn);
+  font-size: 13px;
+}
+
+/* Ulke bayragi hucresi. Windows bayrak emojisini desteklemedigi icin orada
+   iki harfli kod gorunur. */
+.ulke {
+  width: 1%;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.bayrak {
+  font-size: 16px;
+  line-height: 1;
+  cursor: help;
+  border-bottom: 1px dotted var(--line);
+}
+
+/* Satir ici politika secici: 200 satirda dikkat dagitmasin diye kucuk ve sessiz. */
+.politika {
+  padding: 2px 4px;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.politika:hover,
+.politika:focus {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* Kural yoksa (bos deger) daha da sessiz dursun. */
+.politika:not(:has(option[value=""]:checked)) {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+#kural-form { margin-bottom: 4px; }
+#kural-form input { min-width: 18rem; }
+
+.ipucu code, .aciklama-metni code {
+  padding: 1px 5px;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--surface-2);
+  border-radius: 4px;
+}
+
+/* Kategori/platform rozeti: karar rozetinden (.etiket) daha sessiz. */
+.katrozet {
+  padding: 1px 6px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 10px;
+  cursor: help;
+}
+
+.kategori { max-width: 12rem; }
+
+#kat-form input { min-width: 16rem; }
+#kat-secim { min-width: 12rem; }
+
+/* Filtre atama arac cubugu: secimler aninda degil "Kaydet" ile yazilir. */
+.atama-arac-cubugu {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.atama-durum { font-size: 0.85em; color: var(--muted); }
+.atama-durum.bekliyor { color: var(--warn); }
+.atama-durum.tamam { color: var(--ok); }
+
+/* ------------------------------------------------- DNS adi oneri listesi */
+
+/* Oneri kutusu akisin disinda, inputun altinda: formu asagi itmesin. */
+.oneri-alan { position: relative; }
+
+.oneri-kutu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  margin: 2px 0 0;
+  padding: 4px;
+  min-width: 100%;
+  max-width: 28rem;
+  max-height: 15rem;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 12%);
+}
+
+.oneri-satir {
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.oneri-satir:hover, .oneri-satir.secili { background: var(--surface-2); }
+
+/* ----------------------------------------------------- kural duzenleme */
+
+/* Duzenlenen kural hem formda hem listede isaretlenir. */
+#kural-form.duzenleniyor { border-color: var(--accent); }
+.kural-satir.duzenlenen td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
+.linkgibi {
+  background: none; border: none; padding: 0;
+  color: inherit; text-decoration: underline; cursor: pointer; font: inherit;
+}

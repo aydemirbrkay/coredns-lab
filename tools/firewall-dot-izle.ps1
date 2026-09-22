@@ -5,28 +5,18 @@
     ogrenmek icin pasif bir gozlem araci.
 
 .DESCRIPTION
-    Bu betik docs/2026-09-10-doh-dot-karar-notu.md'deki katmanli
-    yaklasimin 1. adimidir: DoT'u dogrudan engellemeden ONCE hangi
-    cihazlarin onu fiilen denedigini gormek gerekir. Sebebi:
+    DoT'u engellemeden once hangi cihazlarin onu denedigini gormek icin:
+    Android "Private DNS - Strict" modundaki bir cihaz atanan DoT
+    sunucusuna baglanamazsa hicbir trafige izin vermez, yani port 853'u
+    kosulsuz engellemek o cihazin internetini tumden keser. Bu betik
+    hicbir sey engellemez, yalnizca ALLOW kural + loglama ekler; gercek
+    engelleme firewall-dot-engelle.ps1 ile ayrica yapilir.
 
-    Android "Private DNS - Strict" modu (ve bazi kurumsal MDM profilleri)
-    bir cihaza BELIRLI bir DoT sunucusu atadiginda, o sunucuya
-    baglanamazsa cihaz HICBIR ag trafigine izin VERMEZ (fail-closed --
-    "Otomatik" moddan farkli). Port 853'u kosulsuz engellemek boyle bir
-    cihazi filtreyi atlatmak yerine TUM internetini kaybettirir. Bu
-    betik hicbir sey ENGELLEMEZ -- yalnizca ALLOW kural + loglama ekler,
-    boylece bir-iki hafta gozlemleyip "kimse strict modda degil" ya da
-    "su cihazlar strict modda, once onlarin ayari degismeli" sonucuna
-    VERI ile varilabilir. Gercek engelleme (tools/firewall-dot-engelle.ps1)
-    bu gozlemden SONRA, ayri bir betik olarak elle calistirilir.
-
-    Windows Firewall gunlugu varsayilan olarak KAPALIDIR ve varsayilan
-    boyutu (4 KB) saniyeler icinde dolar -- bu betik loglamayi acar VE
-    makul bir boyuta (8 MB) buyutur.
+    Windows Firewall gunlugu varsayilan kapali ve 4 KB'lik dosyasi
+    saniyeler icinde doluyor; betik loglamayi acip boyutu 8 MB'a cikarir.
 
 .PARAMETER KuralAdi
-    Olusturulacak/aranacak firewall kural adi (yalniz ALLOW + log,
-    hicbir trafigi degistirmez).
+    Olusturulacak/aranacak firewall kural adi.
 
 .EXAMPLE
     # YONETICI olarak acilmis bir PowerShell'de:
@@ -38,12 +28,9 @@
         Select-String ':853 '
 
 .NOTES
-    Bu betik GERI ALINABILIR: kurali kaldirmak icin
-    `netsh advfirewall firewall delete rule name="<KuralAdi>"`.
-    Log dosyasi ayarini geri almak icin
-    `netsh advfirewall set allprofiles logging droppedconnections disable`
-    (bu betigin ACTIGI "successful connections" loglamasini kapatir --
-    dropped connections zaten varsayilan olarak izlenmiyordu, DOKUNULMADI).
+    Geri almak icin:
+      netsh advfirewall firewall delete rule name="<KuralAdi>"
+      netsh advfirewall set allprofiles logging successfulconnections disable
 #>
 [CmdletBinding()]
 param(
@@ -81,8 +68,7 @@ $ErrorActionPreference = $eskiTercih
 if ($varMi) {
     Write-Host "Kural zaten var, tekrar eklenmiyor: $KuralAdi" -ForegroundColor Green
 } else {
-    # allow + log: hicbir trafigi degistirmez, yalnizca eslesen baglantilari
-    # yukaridaki logging ayari sayesinde dosyaya yazdirir.
+    # allow + log: trafigi degistirmez, eslesen baglantilari dosyaya yazar.
     netsh advfirewall firewall add rule `
         name="$KuralAdi" `
         dir=out `
