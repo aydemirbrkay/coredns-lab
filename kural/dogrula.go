@@ -77,6 +77,12 @@ func ayristirVeDogrula(ham []byte) (*Profil, error) {
 		}
 		y.IP = net.ParseIP(y.Hedef)
 		if y.IP == nil {
+			// NOT: dns.IsDomainName tel-format (wire format) uzunluk
+			// kontrolu yapar, "gercek bir alan adina benziyor mu" kontrolu
+			// DEGIL -- "kotu-cidr", "not a domain!!!" gibi cogu kisa
+			// gorultu metni bile buradan GECER. Yalnizca cift-bos etiket
+			// ("foo..bar") veya asiri uzun etiket gibi bicimsel bozukluklar
+			// reddedilir.
 			if _, gecerli := dns.IsDomainName(y.Hedef); !gecerli {
 				return nil, fmt.Errorf("yonlendirme %q: %q ne gecerli IP ne gecerli alan adi", y.Ad, y.Hedef)
 			}

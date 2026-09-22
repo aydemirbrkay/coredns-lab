@@ -144,6 +144,16 @@ func TestProfilKaydetYonlendirmeHedefiGecersizHataDoner(t *testing.T) {
 	}
 }
 
+// hedef, bos DEGIL ama ne gecerli bir IP ne gecerli bir alan adi --
+// dns.IsDomainName'in reddettigi (cift bos etiket) tek bir sekli.
+func TestProfilKaydetYonlendirmeHedefiNeIPNeAlanAdiHataDoner(t *testing.T) {
+	depo := &sahteDepo{}
+	ham := []byte(`{"ad":"x","yonlendirmeler":[{"id":1,"ad":"kotu","hedef":"foo..bar"}],"kurallar":[]}`)
+	if err := ProfilKaydet(context.Background(), depo, ham); err == nil {
+		t.Fatal("ne IP ne alan adi olan hedef icin hata bekleniyordu")
+	}
+}
+
 func TestProfilKaydetBozukCIDRHataDoner(t *testing.T) {
 	depo := &sahteDepo{}
 	ham := []byte(`{"ad":"x","kurallar":[{"id":1,"ad":"k","aksiyon":"allow","kosul":{"combinator":"and","rules":[
