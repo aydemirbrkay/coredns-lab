@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -24,6 +25,11 @@ type KatalogOnbellek struct {
 	// tarafindan dokunulur -- Yaz (cagiran goroutine, coklu olabilir)
 	// ve Nabiz (arka plan ticker goroutine'i) -- bu yuzden atomic.Uint64.
 	surumOkunan atomic.Uint64
+
+	// yenidenKurKilit, yenidenKur'un tamamini korur -- ikili goroutine
+	// yenidenKur cagrisi yapabilir (coklu Yaz arasi + Nabiz arasi vs.)
+	// ve read-then-store sekasini onlemek icin gerekli.
+	yenidenKurKilit sync.Mutex
 }
 
 var _ Istemci = (*KatalogOnbellek)(nil)
@@ -71,7 +77,12 @@ func (k *KatalogOnbellek) Nabiz(ctx context.Context) {
 
 // yenidenKur, Redis'ten TAM katalogu okuyup yeni bir Katalog kurar ve
 // atomik olarak takas eder. Redis erisilemezse ESKI katalog KORUNUR.
+// yenidenKurKilit altinda calisir -- ikili eşzamanlı yenidenKur
+// cagrisinin read-then-store sekasini onlemek icin.
 func (k *KatalogOnbellek) yenidenKur(ctx context.Context) {
+	k.yenidenKurKilit.Lock()
+	defer k.yenidenKurKilit.Unlock()
+
 	girdiler, tamam := k.kaynak.TumKatalog(ctx)
 	if !tamam {
 		return

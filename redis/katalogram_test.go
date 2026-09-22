@@ -144,3 +144,41 @@ func TestKatalogOnbellekEsZamanliOkumaYazmaYarissiz(t *testing.T) {
 	}
 	<-bitti
 }
+
+// Concurrent Yaz calls with DIFFERENT keys must not lose updates due to
+// read-then-store races in yenidenKur. This test exercises the scenario:
+// Goroutine A writes a.com (reads catalog), Goroutine B writes b.com and
+// completes first, then A resumes and must not overwrite B's snapshot.
+func TestKatalogOnbellekEsZamanliYazFarkliBastarlariKayip(t *testing.T) {
+	mr := miniredisSunucusu(t)
+	k := YeniKatalogOnbellek(mr.Addr())
+
+	bitti := make(chan struct{})
+	for i := 0; i < 5; i++ {
+		go func(i int) {
+			defer func() {
+				bitti <- struct{}{}
+			}()
+			// Her goroutine farkli bir alanAdi yazar
+			alanAdi := "site-" + string(rune('a'+i)) + ".com"
+			for j := 0; j < 10; j++ {
+				k.Yaz(context.Background(), alanAdi,
+					Kayit{Kategori: "test", Platform: "test"})
+			}
+		}(i)
+	}
+
+	// Tum goroutinelerin bitmesini bekle
+	for i := 0; i < 5; i++ {
+		<-bitti
+	}
+
+	// Tum 5 alanAdi RAM'de olmali -- hicbiri kayip olmamali
+	for i := 0; i < 5; i++ {
+		alanAdi := "site-" + string(rune('a'+i)) + ".com"
+		_, bulundu := k.Ara(context.Background(), alanAdi)
+		if !bulundu {
+			t.Fatalf("concurrent Yaz ile yazilan %s kayip: yenidenKur sekasi", alanAdi)
+		}
+	}
+}
