@@ -1,0 +1,132 @@
+package kural
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"strings"
+
+	"github.com/miekg/dns"
+)
+
+// Depo, profilin HAM JSON'unu tasir. Tipler (Profil vb.) DEGIL --
+// redis paketinin bu tipleri TANIMASINI gerektirmemek icin (import
+// dongusu onlemi, spec S9). *redis.Client bu arayuzu YAPISAL olarak
+// (duck typing) karsilar.
+type Depo interface {
+	ProfilJSON(ctx context.Context) ([]byte, bool)
+	ProfilJSONYaz(ctx context.Context, veri []byte) error
+}
+
+// YuklePolitika, CoreDNS acilisinda (setup.go) cagrilir. Redis'e
+// erisilemezse ya da hic profil yoksa BOS bir profil devreye girer --
+// "hicbir sey engelli degil" varsayilan ilkesi (spec S1).
+func YuklePolitika(ctx context.Context, dep Depo) error {
+	ham, varMi := dep.ProfilJSON(ctx)
+	if !varMi {
+		Takas(&Profil{Ad: "varsayilan"})
+		return nil
+	}
+	pol, err := ayristirVeDogrula(ham)
+	if err != nil {
+		return fmt.Errorf("profil yuklenemedi: %w", err)
+	}
+	Takas(pol)
+	return nil
+}
+
+// ProfilKaydet, panelden gelen POST govdesini dogrular, basariliysa
+// Redis'e yazar ve RAM'e atomik takas eder. Dogrulama basarisizsa NE
+// Redis'e NE RAM'e hicbir sey yazilmaz (spec S12.2 "ya hepsi ya hicbiri").
+func ProfilKaydet(ctx context.Context, dep Depo, ham []byte) error {
+	pol, err := ayristirVeDogrula(ham)
+	if err != nil {
+		return err
+	}
+
+	// Yonlendirmeler FILTRELENMIS (ayristirVeDogrula icinde, spec S3.4)
+	// -- Redis'e admin'in gonderdigi HAM govde degil, temizlenmis govde
+	// yazilir.
+	temizHam, err := json.Marshal(pol)
+	if err != nil {
+		return fmt.Errorf("profil serilestirilemedi: %w", err)
+	}
+	if err := dep.ProfilJSONYaz(ctx, temizHam); err != nil {
+		return fmt.Errorf("redis'e yazilamadi: %w", err)
+	}
+
+	Takas(pol)
+	return nil
+}
+
+// ayristirVeDogrula, HAM JSON'u coker, derler ve spec S12.2'nin TAM
+// listesini uygular. Basarili donerse pol TAMAMEN derlenmis ve
+// Takas'a hazirdir.
+func ayristirVeDogrula(ham []byte) (*Profil, error) {
+	var p Profil
+	if err := json.Unmarshal(ham, &p); err != nil {
+		return nil, fmt.Errorf("profil JSON gecersiz: %w", err)
+	}
+
+	yonMap := map[int]*Yonlendirme{}
+	for i := range p.Yonlendirmeler {
+		y := &p.Yonlendirmeler[i]
+		if strings.TrimSpace(y.Hedef) == "" {
+			return nil, fmt.Errorf("yonlendirme %q: hedef bos olamaz", y.Ad)
+		}
+		y.IP = net.ParseIP(y.Hedef)
+		if y.IP == nil {
+			if _, gecerli := dns.IsDomainName(y.Hedef); !gecerli {
+				return nil, fmt.Errorf("yonlendirme %q: %q ne gecerli IP ne gecerli alan adi", y.Ad, y.Hedef)
+			}
+		}
+		yonMap[y.ID] = y
+	}
+
+	kullanilanHedefler := map[int]bool{}
+	for i := range p.Kurallar {
+		k := &p.Kurallar[i]
+		if err := kuralDogrula(k, yonMap); err != nil {
+			return nil, fmt.Errorf("kural %q: %w", k.Ad, err)
+		}
+		if k.Aksiyon == Yonlendir {
+			kullanilanHedefler[k.HedefID] = true
+		}
+		if err := k.Kosul.Bagla(); err != nil {
+			return nil, fmt.Errorf("kural %q kosulu: %w", k.Ad, err)
+		}
+	}
+
+	// Kullanilmayan adresleri ele (spec S3.4): POST sirasinda hicbir
+	// kuralin isaret etmedigi girdi Redis'e hic girmez.
+	kalan := make([]Yonlendirme, 0, len(kullanilanHedefler))
+	for _, y := range p.Yonlendirmeler {
+		if kullanilanHedefler[y.ID] {
+			kalan = append(kalan, y)
+		}
+	}
+	p.Yonlendirmeler = kalan
+
+	return &p, nil
+}
+
+func kuralDogrula(k *Kural, yonMap map[int]*Yonlendirme) error {
+	if strings.TrimSpace(k.Ad) == "" {
+		return fmt.Errorf("kural adi bos olamaz")
+	}
+	switch k.Aksiyon {
+	case Allow:
+	case Block:
+		if k.BlockBicimi != "ZERO_IP" && k.BlockBicimi != "NXDOMAIN" {
+			return fmt.Errorf("gecersiz block_bicimi: %q", k.BlockBicimi)
+		}
+	case Yonlendir:
+		if _, varMi := yonMap[k.HedefID]; !varMi {
+			return fmt.Errorf("hedef_id %d yonlendirmeler defterinde yok", k.HedefID)
+		}
+	default:
+		return fmt.Errorf("gecersiz aksiyon: %q", k.Aksiyon)
+	}
+	return nil
+}
