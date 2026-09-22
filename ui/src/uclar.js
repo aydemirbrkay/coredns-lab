@@ -30,3 +30,28 @@ export async function katalogGetir() {
     return []
   }
 }
+
+// kurallariGetir, aktif profili ceker. Hic profil yoksa (backend bos
+// profil doner) bile GECERLI bir Profil nesnesi doner -- cagiran
+// null/undefined kontrolu yapmak zorunda kalmaz.
+export async function kurallariGetir() {
+  const cevap = await fetch('/api/kurallar')
+  if (!cevap.ok) throw new Error(cevap.statusText)
+  return await cevap.json()
+}
+
+// kurallariKaydet, TAM profili gonderir (kismi guncelleme YOK -- POST
+// govdenin TAMAMINI degistirir, spec S12.1). Basarisizsa govdedeki
+// hata mesajini tasiyan bir Error firlatir; cagiran bunu panelde
+// gosterir.
+export async function kurallariKaydet(profil) {
+  const cevap = await fetch('/api/kurallar', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(profil),
+  })
+  if (!cevap.ok) {
+    const govde = await cevap.text()
+    throw new Error(govde || cevap.statusText)
+  }
+}
