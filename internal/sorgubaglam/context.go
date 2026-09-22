@@ -1,0 +1,69 @@
+// Package sorgubaglam, tek bir DNS sorgusu icin toplanan olgulari
+// (alan adi, istemci IP, katalog eslesmesi) zincir asagi tasir.
+//
+// sorgukaydi bunu YAZAR (ctx'e koyar, NextOrFailure'dan ONCE), kural
+// OKUR (ctx'ten alir). internal/karar'in simetrigi: karar KARARI
+// YUKARI tasir, sorgubaglam OLGUYU ASAGI tasir.
+package sorgubaglam
+
+import (
+	"context"
+	"net"
+	"strings"
+)
+
+// QueryContext, kural agacinin degerlendirdigi TEK sorgunun bagalimi.
+// Sorgu basina BIR KEZ kurulur; sicak yolda (Dugum.Degerlendir) hicbir
+// alani tekrar hesaplanmaz.
+type QueryContext struct {
+	// Domain, NORMALLESTIRILMIS: kucuk harf + sondaki FQDN noktasi atilmis.
+	Domain string
+
+	IstemciIP net.IP
+
+	// IstemciIPMetni, IstemciIP.String()'in ONCEDEN hesaplanmis hali --
+	// net.IP.String() bir ayirma yapar, sicak yolda tekrarlanmamali.
+	IstemciIPMetni string
+
+	// Kategori/Platform, katalogdan (varsa) gelir; katalogda kayit yoksa
+	// bos kalir.
+	Kategori string
+	Platform string
+}
+
+// YeniQueryContext, ham qname'den normallestirilmis bir baglam kurar.
+// NORMALLESTIRME BURADA yapilir -- cagirana BIRAKILMAZ.
+//
+// NEDEN: CoreDNS'in request.Request.Name() HER ZAMAN sonda nokta ile
+// doner ("instagram.com.") -- DNS tel formati FQDN'dir. Sondaki nokta
+// temizlenmezse etiket-siniri karsilastirmalari (subdomainOf,
+// strings.HasSuffix) HICBIR ZAMAN eslesmez.
+func YeniQueryContext(qname string, istemciIP net.IP, kategori, platform string) QueryContext {
+	domain := strings.ToLower(strings.TrimSuffix(qname, "."))
+	return QueryContext{
+		Domain:         domain,
+		IstemciIP:      istemciIP,
+		IstemciIPMetni: istemciIP.String(),
+		Kategori:       kategori,
+		Platform:       platform,
+	}
+}
+
+// anahtar, ctx anahtari icin ozel tip -- internal/karar ile AYNI desen.
+type anahtar struct{}
+
+// Ekle, ctx'e verilen QueryContext isaretcisini koyar.
+func Ekle(ctx context.Context, qc *QueryContext) context.Context {
+	return context.WithValue(ctx, anahtar{}, qc)
+}
+
+// Oku, ctx'teki QueryContext'i doner. Yoksa nil -- kural zincirde
+// sorgubaglam'dan ASAGIDA degilse (ya da tek basina test ediliyorsa)
+// bunu "baglam yok" olarak ele almali, panik atmamali.
+func Oku(ctx context.Context) *QueryContext {
+	if ctx == nil {
+		return nil
+	}
+	qc, _ := ctx.Value(anahtar{}).(*QueryContext)
+	return qc
+}
