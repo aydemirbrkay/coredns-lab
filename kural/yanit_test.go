@@ -133,3 +133,50 @@ func TestEngellemeYanitiAuthoritativeTrue(t *testing.T) {
 		t.Fatal("Authoritative=true olmali (spec S7)")
 	}
 }
+
+func TestEngellemeYanitiYonlendirIPv6Hedef(t *testing.T) {
+	ipv6 := net.ParseIP("2001:db8::1")
+	hedef := &Yonlendirme{Hedef: "2001:db8::1", IP: ipv6}
+	yanit := EngellemeYaniti(sorguKur("instagram.com", dns.TypeAAAA), "ZERO_IP", hedef)
+	if len(yanit.Answer) != 1 {
+		t.Fatalf("1 kayit bekleniyordu, gelen: %+v", yanit.Answer)
+	}
+	aaaa, tamam := yanit.Answer[0].(*dns.AAAA)
+	if !tamam || !aaaa.AAAA.Equal(ipv6) {
+		t.Fatalf("AAAA kaydi hedefe esit olmali, gelen: %+v", yanit.Answer[0])
+	}
+}
+
+// KRITIK: yonlendirme hedefi IPv6 iken A sorgusuna IPv6'yi A
+// olarak DONDURMEMELI -- bos NOERROR donmeli (spec S7).
+func TestEngellemeYanitiYonlendirIPv6HedefAmaASoruldu(t *testing.T) {
+	ipv6 := net.ParseIP("2001:db8::1")
+	hedef := &Yonlendirme{Hedef: "2001:db8::1", IP: ipv6}
+	yanit := EngellemeYaniti(sorguKur("instagram.com", dns.TypeA), "ZERO_IP", hedef)
+	if len(yanit.Answer) != 0 {
+		t.Fatalf("IPv6 hedef + A sorgusu -> BOS Answer bekleniyordu, gelen: %+v", yanit.Answer)
+	}
+	if yanit.Rcode != dns.RcodeSuccess {
+		t.Fatalf("Rcode NOERROR olmali, gelen: %d", yanit.Rcode)
+	}
+	if len(yanit.Ns) != 1 {
+		t.Fatal("bos yanitta SOA olmali (RFC 2308)")
+	}
+	if _, tamam := yanit.Ns[0].(*dns.SOA); !tamam {
+		t.Fatalf("Ns[0] bir SOA olmali, gelen: %+v", yanit.Ns[0])
+	}
+}
+
+func TestEngellemeYanitiEDNS0DoBilindi(t *testing.T) {
+	req := sorguKur("instagram.com", dns.TypeA)
+	req.SetEdns0(4096, true) // istemci DO=true istedi
+
+	yanit := EngellemeYaniti(req, "ZERO_IP", nil)
+	opt := yanit.IsEdns0()
+	if opt == nil {
+		t.Fatal("istemci EDNS0 ile sordu, yanitta OPT olmali")
+	}
+	if opt.Do() {
+		t.Fatal("DO=true istense bile yanitta DO=false olmali (DNSSEC imzalamiyoruz)")
+	}
+}
