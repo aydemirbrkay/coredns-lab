@@ -1,182 +1,147 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { QueryBuilder } from 'react-querybuilder'
+import { formatQuery } from 'react-querybuilder/formatQuery'
 
-import KuralKutusu from '../bilesenler/KuralKutusu.jsx'
+import KosulDegerKutusu from '../bilesenler/KosulDegerKutusu.jsx'
+import YonlendirmeSecici from '../bilesenler/YonlendirmeSecici.jsx'
+import { kurallariGetir, kurallariKaydet } from '../uclar.js'
 
-// DNS sorgu kurallari sekmesi.
+// DNS sorgu kurallari sekmesi -- kural listesi, react-querybuilder ile
+// gomulu kosul agaci, gercek /api/kurallar baglantisi.
 //
-// KAPSAM: yalnizca ARAYUZ etkilesimi -- kural ekleme/silme/siralama,
-// ad ve aksiyon duzenleme, kosulun okunabilir ozeti.
-//
-// BU DOSYADA OLMAYAN (bilerek):
-//   - fetch / API cagrisi        -> /api/kurallar baglanacak
-//   - react-querybuilder         -> .kosul-yuvasi icine gelecek
-//   - karar verme mantigi        -> Go tarafinda
-//
-// Kural bicimi tasarim belgesiyle ayni
-// (docs/superpowers/specs/2026-09-21-kural-motoru-design.md 3.2):
-//   { id, ad, aksiyon, kosul }   -- kosul SAF react-querybuilder agaci
+// Bu turda grup/zaman alanlari YOK (spec S12.1: motor tarafi Dilim 4'e
+// kadar yok, erken eklemek panelde calismayan bir secenek gosterirdi).
 
 const BOS_KOSUL = { combinator: 'and', rules: [] }
 
-// Baslangic verisi: API baglanana kadar yapiyi gorunur kilan ornek.
-// Gercek liste GET /api/kurallar'dan gelecek.
-const ORNEK_KURALLAR = [
-  {
-    id: 1,
-    ad: 'Instagram serbest',
-    aksiyon: 'allow',
-    kosul: {
-      combinator: 'and',
-      rules: [
-        { field: 'istemci_ip', operator: 'inCIDR', value: '10.38.0.0/24' },
-        { field: 'platform', operator: '=', value: 'instagram' },
-      ],
-    },
-  },
-  {
-    id: 2,
-    ad: 'Telefonda sosyal medya',
-    aksiyon: 'block',
-    kosul: {
-      combinator: 'and',
-      rules: [
-        { field: 'istemci_ip', operator: 'inCIDR', value: '10.38.0.0/24' },
-        { field: 'kategori', operator: '=', value: 'sosyal_medya' },
-      ],
-    },
-  },
+// Her alanin kabul ettigi operatorler. Go tarafindaki yapragiDegerlendir
+// ile AYNI kume olmak zorunda (kural/dugum.go).
+const DOMAIN_OPERATORS = [
+  // subdomainOf: Akilli Hibrit Esleme (spec S0.6). Noktali deger
+  // ("instagram.com") etiket sinirina saygili; noktasiz deger
+  // ("instagram") her yerde alt dize arar -- ipucu KosulDegerKutusu'nda.
+  { name: 'subdomainOf', label: 'bu alan adı ve alt alanları' },
+  { name: '=', label: 'eşittir (yalnızca bu ad)' },
+  { name: '!=', label: 'eşit değil' },
+  { name: 'contains', label: 'içeriyor — adın herhangi bir yerinde' },
+  { name: 'doesNotContain', label: 'içermiyor' },
+  { name: 'beginsWith', label: 'ile başlıyor' },
+  { name: 'endsWith', label: 'ile bitiyor' },
+]
+const ESIT_OPERATORS = [
+  { name: '=', label: 'eşittir' },
+  { name: '!=', label: 'eşit değil' },
+]
+const IP_OPERATORS = [
+  { name: 'inCIDR', label: 'şu ağda' },
+  { name: '=', label: 'eşittir' },
 ]
 
-// "yönlendir" aksiyon DEGIL: nasil engellenecegi profildeki "Engelleme
-// biçimi" alaninda. Kural NE, profil NASIL (bkz. KuralKutusu.jsx).
+const RQB_KOMBINATORLER = [
+  { name: 'and', label: 'VE' },
+  { name: 'or', label: 'VEYA' },
+]
+
+const RQB_CEVIRILER = {
+  addRule: { label: '+ Koşul' },
+  addGroup: { label: '+ Grup' },
+  removeRule: { label: '×', title: 'Koşulu sil' },
+  removeGroup: { label: '×', title: 'Grubu sil' },
+  notToggle: { label: 'değil', title: 'Bu grubun sonucunu tersine çevir' },
+  combinators: { title: 'Koşullar nasıl birleşsin' },
+}
+
+// "izle" YOK (spec S0.1) -- uc aksiyon, ucu de terminal ve gozle
+// gorulur bir sonuc uretiyor.
 const AKSIYONLAR = [
   { deger: 'allow', etiket: 'izin ver' },
-  { deger: 'watch', etiket: 'izle' },
   { deger: 'block', etiket: 'engelle' },
+  { deger: 'yonlendir', etiket: 'yönlendir' },
 ]
 
 const AKSIYON_ACIKLAMA =
   'izin ver: eşleşirse sorgu geçer ve ALTTAKİ kurallar hiç denenmez — istisna böyle kurulur · ' +
-  'izle: engellemez, yalnızca kayda etiket düşer · ' +
-  'engelle: profildeki "Engelleme biçimi" uygulanır (0.0.0.0 / NXDOMAIN / yönlendirme)'
-
-// Panelde gosterilen adlar. Anahtarlar Go'daki queryContext alanlariyla
-// BIREBIR ayni olmak zorunda -- sozlesme bu dort dizgi.
-const ALAN_ADI = {
-  domain: 'Alan adı',
-  istemci_ip: 'İstemci IP',
-  kategori: 'Kategori',
-  platform: 'Platform',
-}
-
-const OPERATOR_ADI = {
-  '=': 'eşittir',
-  '!=': 'eşit değil',
-  contains: 'içeriyor',
-  doesNotContain: 'içermiyor',
-  beginsWith: 'ile başlıyor',
-  endsWith: 'ile bitiyor',
-  inCIDR: 'şu ağda',
-  subdomainOf: 'bu alan adı ve alt alanları',
-}
-
-// KosulOzeti, kural agacini SALT OKUNUR ve okunabilir bicimde gosterir:
-// "bu kural nasil yazilmis" sorusunun cevabi. Duzenleme kural kurucuda
-// yapilacak; burasi yalnizca ozet.
-function KosulOzeti({ dugum, icTe = false }) {
-  const cocuklar = dugum?.rules ?? []
-
-  if (cocuklar.length === 0) {
-    // Bos grup Go tarafinda false doner -- kural HIC eslesmez (spec 10).
-    return <p className="empty-metin">Koşul yok — bu kural hiçbir sorguya uymaz.</p>
-  }
-
-  const baglac = dugum.combinator === 'or' ? 'veya' : 've'
-
-  return (
-    <ul className={icTe ? 'kosul-ozet ic' : 'kosul-ozet'}>
-      {cocuklar.map((k, i) => (
-        <li key={i}>
-          {/* Baglac yalnizca ilk satirdan sonra: "A ve B ve C" */}
-          <span className="kosul-baglac">{i === 0 ? '' : baglac}</span>
-          {k.rules ? (
-            <KosulOzeti dugum={k} icTe />
-          ) : (
-            <span className="kosul-satir">
-              <span className="kosul-alan">{ALAN_ADI[k.field] ?? k.field}</span>
-              <span className="kosul-op">{OPERATOR_ADI[k.operator] ?? k.operator}</span>
-              <span className="kosul-deger">{String(k.value ?? '')}</span>
-            </span>
-          )}
-        </li>
-      ))}
-    </ul>
-  )
-}
+  'engelle: seçilen biçimde (0.0.0.0 / NXDOMAIN) yanıt döner · ' +
+  'yönlendir: kayıtlı bir adrese gönderir (IP veya CNAME)'
 
 export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = [] }) {
-  const [kurallar, setKurallar] = useState(ORNEK_KURALLAR)
-  const [blockBicimi, setBlockBicimi] = useState('ZERO_IP')
-  // Yonlendirme hedefi: IP ADRESI ya da ALAN ADI olabilir.
-  //   10.38.0.1      -> A/AAAA kaydi doner
-  //   intersys.local -> CNAME kaydi doner
-  // Corefile'daki "x.x.x.x/24 -> intersys.local" yonlendirmesinin
-  // kural tarafindaki karsiligi bu.
-  const [yonlendirmeHedefi, setYonlendirmeHedefi] = useState('')
-  // Kosul ozeti acik olan kurallarin id'leri. Varsayilan KAPALI:
-  // liste uzadikca ozetler sayfayi doldurmasin.
-  const [acikKurallar, setAcikKurallar] = useState(() => new Set())
+  const [kurallar, setKurallar] = useState([])
+  const [yonlendirmeler, setYonlendirmeler] = useState([])
+  const [yukleniyor, setYukleniyor] = useState(true)
   const [degisti, setDegisti] = useState(false)
-  // Suruklenen satirin indeksi; null ise surukleme yok.
-  const [surukleIndeks, setSurukleIndeks] = useState(null)
-  // <li draggable> yalnizca tutamac basiliyken acilir, yoksa satirdaki
-  // metin kutularinda metin secilemez.
-  const [tutamacAktif, setTutamacAktif] = useState(null)
-  // Kural yazma ekraninda duzenlenen kural; null ise ekran kapali.
-  const [duzenlenen, setDuzenlenen] = useState(null)
   const [durum, setDurum] = useState('')
+  const [hata, setHata] = useState('')
+  // Kosul agaci acik olan kurallarin id'leri. Varsayilan KAPALI: liste
+  // uzadikca agaclar sayfayi doldurmasin.
+  const [acikKurallar, setAcikKurallar] = useState(() => new Set())
+  const [surukleIndeks, setSurukleIndeks] = useState(null)
+  const [tutamacAktif, setTutamacAktif] = useState(null)
+  // Yeni eklenen kuralin ad alanina odaklanmak icin (spec S12.1: "+ Yeni
+  // kural satiri DOGRUDAN ekler, ACIK gelir, ad alanina odaklanir").
+  const [odaklanacakID, setOdaklanacakID] = useState(null)
 
-  // kaydet, SU AN yalnizca arayuz tarafini tamamliyor: taslagi
-  // kesinlestirir ve gonderilecek govdeyi gosterir. Gercek gonderim
-  // (POST /api/kurallar) bagladiginda buraya girecek -- govde asagidaki
-  // gonderilecekJSON ile birebir ayni olacak.
-  const kaydet = () => {
-    setDegisti(false)
-    setDurum('kaydedildi (yerel — /api/kurallar henüz bağlı değil)')
-  }
+  const rqbAlanlar = useMemo(() => [
+    { name: 'domain', label: 'Alan adı', operators: DOMAIN_OPERATORS, defaultOperator: 'subdomainOf' },
+    { name: 'istemci_ip', label: 'İstemci IP', operators: IP_OPERATORS, defaultOperator: 'inCIDR' },
+    { name: 'kategori', label: 'Kategori', operators: ESIT_OPERATORS, defaultOperator: '=' },
+    { name: 'platform', label: 'Platform', operators: ESIT_OPERATORS, defaultOperator: '=' },
+  ], [])
 
-  // gonderilecekJSON, POST govdesinin tam hali. Tasarim belgesindeki
-  // Profil bicimiyle ayni (spec 3.2); kurallarin SIRASI onceliktir.
-  const gonderilecekJSON = JSON.stringify({
-    ad: 'varsayilan',
-    varsayilan_aksiyon: 'allow',
-    block_bicimi: blockBicimi,
-    yonlendirme_hedefi: yonlendirmeHedefi || null,
-    kurallar,
-  }, null, 2)
+  // DegerKutusu, kategoriler/platformlar'i RQB'nin OZEL deger
+  // kutusuna KAPATIR -- RQB bu ek prop'lari kendisi taşımaz.
+  const DegerKutusu = useCallback(
+    (props) => <KosulDegerKutusu {...props} kategoriler={kategoriler} platformlar={platformlar} />,
+    [kategoriler, platformlar],
+  )
 
-  const yaz = (yeni) => {
-    setKurallar(yeni)
+  const yukle = useCallback(async () => {
+    setYukleniyor(true)
+    try {
+      const profil = await kurallariGetir()
+      setKurallar(profil.kurallar ?? [])
+      setYonlendirmeler(profil.yonlendirmeler ?? [])
+      setDegisti(false)
+      setHata('')
+      setDurum('')
+    } catch {
+      setHata('Kurallar yüklenemedi (sunucuya ulaşılamadı).')
+    } finally {
+      setYukleniyor(false)
+    }
+  }, [])
+
+  useEffect(() => { yukle() }, [yukle])
+
+  // Yeni kural eklenince ad girdisine odaklan.
+  useEffect(() => {
+    if (odaklanacakID == null) return
+    const girdi = document.querySelector(`[data-kural-ad-girdisi="${odaklanacakID}"]`)
+    girdi?.focus()
+    setOdaklanacakID(null)
+  }, [odaklanacakID, kurallar])
+
+  const yaz = (yeniKurallar) => {
+    setKurallar(yeniKurallar)
     setDegisti(true)
     setDurum('')
   }
 
-  // Yeni kural DOGRUDAN listeye eklenmiyor: once yazma ekrani aciliyor.
-  // Bos bir satir eklemek, kullaniciyi adi ve kosulu olmayan yarim bir
-  // kuralla bas basa birakirdi.
-  const kuralEkle = () => {
-    // id yalnizca KIMLIK; sira dizideki konumdur (spec 3.2).
-    const yeniId = kurallar.reduce((enB, k) => Math.max(enB, k.id), 0) + 1
-    setDuzenlenen({ id: yeniId, ad: '', aksiyon: 'block', kosul: BOS_KOSUL, yeniMi: true })
-  }
+  const kuralGuncelle = (id, degisiklik) =>
+    yaz(kurallar.map((k) => (k.id === id ? { ...k, ...degisiklik } : k)))
 
-  // ekrandanKaydet, yazma ekranindan donen kurali listeye isler:
-  // yeni ise SONA ekler (en dusuk oncelik), degilse yerinde gunceller.
-  const ekrandanKaydet = (gelen) => {
-    const { yeniMi, ...temiz } = gelen
-    yaz(yeniMi
-      ? [...kurallar, temiz]
-      : kurallar.map((k) => (k.id === temiz.id ? temiz : k)))
+  const kuralSil = (id) => yaz(kurallar.filter((k) => k.id !== id))
+
+  // Yeni kural DOGRUDAN listeye eklenir (KuralKutusu.jsx modali ARTIK
+  // YOK -- RQB satir icinde duzenleniyor). Varsayilan: engelle/ZERO_IP,
+  // bos kosul.
+  const kuralEkle = () => {
+    const yeniId = kurallar.reduce((enB, k) => Math.max(enB, k.id), 0) + 1
+    const yeni = { id: yeniId, ad: '', aksiyon: 'block', block_bicimi: 'ZERO_IP', kosul: BOS_KOSUL }
+    setKurallar([...kurallar, yeni])
+    setDegisti(true)
+    setDurum('')
+    setAcikKurallar((onceki) => new Set(onceki).add(yeniId))
+    setOdaklanacakID(yeniId)
   }
 
   const acKapa = (id) => setAcikKurallar((onceki) => {
@@ -184,11 +149,6 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
     yeni.has(id) ? yeni.delete(id) : yeni.add(id)
     return yeni
   })
-
-  const kuralSil = (id) => yaz(kurallar.filter((k) => k.id !== id))
-
-  const kuralGuncelle = (id, degisiklik) =>
-    yaz(kurallar.map((k) => (k.id === id ? { ...k, ...degisiklik } : k)))
 
   // tasi, kurali listede kaydirir. Sira ONCELIK demek: ilk eslesen kazanir.
   const tasi = (kaynak, hedef) => {
@@ -199,52 +159,62 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
     yaz(yeni)
   }
 
+  const yeniAdresEklendi = (yeniAdres) => {
+    setYonlendirmeler((onceki) => [...onceki, yeniAdres])
+    setDegisti(true)
+  }
+
+  // Aksiyon degisince ilgisiz ikincil alanlar TEMIZLENIR -- engelle'den
+  // yonlendir'e gecince eski block_bicimi govdede KALMAMALI.
+  const aksiyonDegistir = (id, yeniAksiyon) => {
+    const degisiklik = { aksiyon: yeniAksiyon, block_bicimi: undefined, hedef_id: undefined }
+    if (yeniAksiyon === 'block') degisiklik.block_bicimi = 'ZERO_IP'
+    kuralGuncelle(id, degisiklik)
+  }
+
+  // kaydet, POST'a giden govdeyi hazirlar: her kuralin kosulu RQB'nin
+  // KENDI id'lerinden ARINDIRILIR (govde kuculur, diff gurultusu olmaz;
+  // Go tarafi zaten bunlari yok sayardi ama spec S12.3 acikca istiyor).
+  const kaydet = async () => {
+    setDurum('kaydediliyor…')
+    setHata('')
+    try {
+      const temizKurallar = kurallar.map((k) => ({
+        ...k,
+        kosul: JSON.parse(formatQuery(k.kosul ?? BOS_KOSUL, 'json_without_ids')),
+      }))
+      await kurallariKaydet({ ad: 'varsayilan', yonlendirmeler, kurallar: temizKurallar })
+      setDegisti(false)
+      setDurum('kaydedildi')
+    } catch (e) {
+      setHata(`Kaydedilemedi: ${e.message}`)
+      setDurum('')
+    }
+  }
+
+  if (yukleniyor) {
+    return (
+      <main id="tab-dns-kurallari" className="tabpane" role="tabpanel" aria-labelledby="tab-dns-kurallari-dugme">
+        <p className="empty-metin">Yükleniyor…</p>
+      </main>
+    )
+  }
+
   return (
     <main id="tab-dns-kurallari" className="tabpane" role="tabpanel" aria-labelledby="tab-dns-kurallari-dugme">
-
-      {/* ---------------------------------------------- profil ayarlari */}
-      <section className="panelbox">
-        <div className="panelbox-head">
-          <h2>Profil ayarları</h2>
-          <span className="kova" data-ne="Kural yoksa hiçbir şey engellenmez. Engelleme yalnızca aşağıya eklediğin kurallarla olur.">varsayılan: her şey izinli</span>
-        </div>
-
-        {/* profil-ayarlari: .filtreler'in flex-end hizasi burada yanlis
-            calisiyordu -- ikinci alanin altindaki ipucu satiri onu
-            uzatinca ilk alan asagi kayiyordu. Ust hizaya cekiliyor. */}
-        <div className="filtreler profil-ayarlari">
-          <label>Engelleme biçimi
-            <select id="p-block-bicimi" value={blockBicimi}
-                    onChange={(e) => { setBlockBicimi(e.target.value); setDegisti(true); setDurum('') }}>
-              <option value="ZERO_IP">0.0.0.0 döndür — bağlantı anında kesilir</option>
-              <option value="NXDOMAIN">NXDOMAIN — alan adı hiç yokmuş gibi</option>
-              <option value="YONLENDIR">yönlendir — başka bir adrese gönder</option>
-            </select>
-          </label>
-
-          {/* Hedef yalnizca YONLENDIR secilince anlamli; digerlerinde
-              ekrani mesgul etmesin. */}
-          {blockBicimi === 'YONLENDIR' && (
-            <label>Yönlendirme hedefi
-              <input id="p-yonlendirme-hedefi" type="text"
-                     placeholder="10.38.0.1 ya da intersys.local"
-                     autoComplete="off" value={yonlendirmeHedefi}
-                     onChange={(e) => { setYonlendirmeHedefi(e.target.value); setDegisti(true); setDurum('') }} />
-              <span className="kova" data-ne="IP adresi yazarsan A/AAAA kaydı döner; alan adı yazarsan CNAME döner. Boş bırakılırsa yönlendirme yapılamaz ve alan adı yokmuş gibi davranılır (NXDOMAIN).">IP adresi veya alan adı</span>
-            </label>
-          )}
-        </div>
-      </section>
-
-      {/* ------------------------------------------------------ kurallar */}
       <section className="panelbox">
         <div className="panelbox-head">
           <h2>Kurallar</h2>
           <div className="head-araclar">
-            <span className="kova" data-ne="Kurallar yukarıdan aşağıya denenir ve ilk eşleşen kazanır. Bir istisna tanımlamak için &quot;izin ver&quot; kuralını engelleme kuralının ÜSTÜNE taşı.">yukarıdaki önce denenir</span>
+            <span
+              className="kova"
+              data-ne="Kurallar yukarıdan aşağıya denenir ve ilk eşleşen kazanır. Bir istisna tanımlamak için 'izin ver' kuralını engelleme kuralının ÜSTÜNE taşı."
+            >yukarıdaki önce denenir</span>
             <button type="button" id="kural-yeni" className="ghost" onClick={kuralEkle}>+ Yeni kural</button>
           </div>
         </div>
+
+        {hata && <p className="hata">{hata}</p>}
 
         {kurallar.length === 0 ? (
           <p className="empty-metin">
@@ -265,34 +235,26 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
                   setSurukleIndeks(null)
                   setTutamacAktif(null)
                 }}
-                onDragEnd={() => {
-                  setSurukleIndeks(null)
-                  setTutamacAktif(null)
-                }}
+                onDragEnd={() => { setSurukleIndeks(null); setTutamacAktif(null) }}
               >
                 <div
                   className="kural-baslik"
                   onClick={(e) => {
-                    // Kontrollerin kendi isi var: onlara tiklamak
-                    // ozeti acip kapamasin.
                     if (e.target.closest('input, select, button, .surukle-tutamac')) return
                     acKapa(kural.id)
                   }}
                 >
                   <button
-                    type="button"
-                    className="kural-ac-kapa"
+                    type="button" className="kural-ac-kapa"
                     aria-expanded={acikKurallar.has(kural.id)}
-                    aria-label={`${kural.ad} koşullarını göster`}
+                    aria-label={`${kural.ad || 'Kural'} koşullarını göster`}
                     title="Koşulları göster/gizle"
                     onClick={() => acKapa(kural.id)}
                   >{acikKurallar.has(kural.id) ? '▾' : '▸'}</button>
-                  {/* Tutamac: fare ile surukle, klavye ile yukari/asagi ok. */}
+
                   <span
-                    className="surukle-tutamac"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${kural.ad} kuralını taşı`}
+                    className="surukle-tutamac" role="button" tabIndex={0}
+                    aria-label={`${kural.ad || 'Kural'} kuralını taşı`}
                     title="Sürükle veya ↑ ↓ tuşlarıyla taşı"
                     onMouseDown={() => setTutamacAktif(kural.id)}
                     onMouseUp={() => setTutamacAktif(null)}
@@ -305,48 +267,63 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
                   <span className="kural-sira num">{i + 1}</span>
 
                   <input
-                    className="kural-ad"
-                    type="text"
-                    value={kural.ad}
-                    aria-label="Kural adı"
-                    autoComplete="off"
+                    className="kural-ad" type="text" value={kural.ad} aria-label="Kural adı"
+                    autoComplete="off" placeholder="örn. Telefonda sosyal medya"
+                    data-kural-ad-girdisi={kural.id}
                     onChange={(e) => kuralGuncelle(kural.id, { ad: e.target.value })}
                   />
 
-                  {/* Rozet YOK: secicinin kendisi hem gosterge hem kontrol.
-                      Renk sinifi secilen aksiyonla degisiyor. */}
                   <select
                     className={`kural-aksiyon ${kural.aksiyon}`}
-                    value={kural.aksiyon}
-                    aria-label="Aksiyon"
+                    value={kural.aksiyon} aria-label="Aksiyon"
                     data-ne={AKSIYON_ACIKLAMA}
-                    onChange={(e) => kuralGuncelle(kural.id, { aksiyon: e.target.value })}
+                    onChange={(e) => aksiyonDegistir(kural.id, e.target.value)}
                   >
                     {AKSIYONLAR.map(({ deger, etiket }) => (
                       <option key={deger} value={deger}>{etiket}</option>
                     ))}
                   </select>
 
-                  <button
-                    type="button"
-                    className="ghost"
-                    aria-label={`${kural.ad} kuralını düzenle`}
-                    onClick={() => setDuzenlenen({ ...kural })}
-                  >Düzenle</button>
+                  {kural.aksiyon === 'block' && (
+                    <select
+                      aria-label="Engelleme biçimi"
+                      value={kural.block_bicimi || 'ZERO_IP'}
+                      onChange={(e) => kuralGuncelle(kural.id, { block_bicimi: e.target.value })}
+                    >
+                      <option value="ZERO_IP">0.0.0.0 döndür</option>
+                      <option value="NXDOMAIN">NXDOMAIN</option>
+                    </select>
+                  )}
+
+                  {kural.aksiyon === 'yonlendir' && (
+                    <YonlendirmeSecici
+                      yonlendirmeler={yonlendirmeler}
+                      seciliID={kural.hedef_id}
+                      onSecildi={(id) => kuralGuncelle(kural.id, { hedef_id: id })}
+                      onYeniEklendi={yeniAdresEklendi}
+                    />
+                  )}
 
                   <button
-                    type="button"
-                    className="ghost kural-sil"
-                    aria-label={`${kural.ad} kuralını sil`}
+                    type="button" className="ghost kural-sil"
+                    aria-label={`${kural.ad || 'Kural'} kuralını sil`}
                     onClick={() => kuralSil(kural.id)}
                   >Sil</button>
                 </div>
 
-                {/* Kural kurucu BURAYA gelecek; su an kosulun salt-okunur
-                    ozeti gosteriliyor. */}
+                {/* Kural kurucu: react-querybuilder, VE/VEYA/DEĞİL ağacı. */}
                 {acikKurallar.has(kural.id) && (
                   <div className="kosul-yuvasi" data-kural-id={kural.id}>
-                    <KosulOzeti dugum={kural.kosul} />
+                    <QueryBuilder
+                      fields={rqbAlanlar}
+                      query={kural.kosul ?? BOS_KOSUL}
+                      onQueryChange={(yeniKosul) => kuralGuncelle(kural.id, { kosul: yeniKosul })}
+                      combinators={RQB_KOMBINATORLER}
+                      translations={RQB_CEVIRILER}
+                      controlElements={{ valueEditor: DegerKutusu }}
+                      showNotToggle
+                      addRuleToNewGroups
+                    />
                   </div>
                 )}
               </li>
@@ -358,32 +335,13 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
           <button type="button" id="kural-kaydet" disabled={!degisti} onClick={kaydet}>Kaydet</button>
           <button
             type="button" id="kural-geri-al" className="ghost" hidden={!degisti}
-            onClick={() => {
-              setKurallar(ORNEK_KURALLAR); setBlockBicimi('ZERO_IP')
-              setYonlendirmeHedefi(''); setDegisti(false); setDurum('')
-            }}
+            onClick={yukle}
           >Değişiklikleri geri al</button>
           <span id="kural-durum" className="atama-durum" role="status">
             {degisti ? 'kaydedilmemiş değişiklik var' : durum}
           </span>
         </div>
-
-        {/* Gonderilecek govde: API'yi yazarken POST'un tam olarak ne
-            tasiyacagini gormek icin. Bagladiginda bu bolum kaldirilabilir. */}
-        <details className="gonderi-onizleme">
-          <summary>Gönderilecek JSON</summary>
-          <pre>{gonderilecekJSON}</pre>
-        </details>
       </section>
-
-      <KuralKutusu
-        kural={duzenlenen}
-        kategoriler={kategoriler}
-        platformlar={platformlar}
-        onKaydet={ekrandanKaydet}
-        onKapandi={() => setDuzenlenen(null)}
-      />
-
     </main>
   )
 }
