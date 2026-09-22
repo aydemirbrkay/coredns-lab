@@ -1,12 +1,14 @@
 # Yerel dogrulama icin: port 53 yerine 15353 dinler.
 #
 #   coredns.exe -conf Corefile.test
-#   nslookup instagram.com 127.0.0.1 -port=15353
+#   (nslookup -port= KULLANILMAZ -- yalanci "No response" verir;
+#   miekg/dns sondasi kullan, bkz. kural/uctan_uca_test.go)
 
 .:15353 {
     bind 127.0.0.1
 
     sorgukaydi
+    kural
     webpanel 127.0.0.1:8080
 
     forward . 1.1.1.1 8.8.8.8

@@ -9,6 +9,7 @@ intersys.local:53 {
 
     # sorgukaydi gordugu her sorguyu terminale basar; ayari yoktur.
     sorgukaydi
+    kural
 
     template ANY ANY use-application-dns.net resolver.arpa {
         rcode NXDOMAIN
@@ -25,6 +26,7 @@ intersys.local:53 {
     bind Wi-Fi 127.0.0.1
 
     sorgukaydi
+    kural
     webpanel 127.0.0.1:8080
 
     # CoreDNS'in yerlesik metrik eklentisi, localhost:9153/metrics.

@@ -11,6 +11,7 @@ import (
 	// Alt cizgili import: tek amaci paketin init() fonksiyonunun calisip
 	// plugin.Register'i tetiklemesi. Modul adiyla basladigi icin Go
 	// internete cikmaz, .\sorgukaydi\ klasorune bakar.
+	_ "github.com/aydemirbrkay/coredns-lab/kural"
 	_ "github.com/aydemirbrkay/coredns-lab/sorgukaydi"
 	_ "github.com/aydemirbrkay/coredns-lab/webpanel"
 )
@@ -19,10 +20,15 @@ import (
 // hangi yerlesik eklentiden ONCE eklenecegi -- sirayi Corefile degil
 // dnsserver.Directives belirliyor.
 //
-// sorgukaydi cache'ten once: cache onbellekten cevap dondugunde istegi
-// asagi hic gondermez, sonra gelse o sorgular panelde gorunmezdi.
+// SIRALAMA KISITLARI (spec S2):
+//   1. kural, cache'in USTUNDE -- altinda olsaydi onbellekten donen
+//      izinli yanit filtreyi hic gormezdi.
+//   2. kural, sorgukaydi'nin ALTINDA -- ustunde olsaydi engellenen sorgu
+//      kayit yoluna hic girmezdi.
+//   3. sorgukaydi, cache'in USTUNDE (mevcut) -- onbellekten donen
+//      sorgular da loglansin diye.
 var ourPlugins = map[string][]string{
-	"cache": {"sorgukaydi", "webpanel"},
+	"cache": {"sorgukaydi", "kural", "webpanel"},
 }
 
 func init() {
