@@ -7,8 +7,12 @@ intersys.local:53 {
     }
     bind Wi-Fi 127.0.0.1
 
-    # sorgukaydi gordugu her sorguyu terminale basar; ayari yoktur.
-    sorgukaydi
+    # sorgukaydi her sorguyu terminale, canli akisa (Redis) ve
+    # OpenObserve arsivine yazar. Parola Corefile'da DEGIL, yanindaki
+    # openobserve.env'de; o yoksa arsiv kapali kalir, DNS etkilenmez.
+    sorgukaydi {
+        openobserve http://127.0.0.1:5080 dns_sorgulari
+    }
     kural
 
     template ANY ANY use-application-dns.net resolver.arpa {
@@ -25,7 +29,9 @@ intersys.local:53 {
     # tutabiliyor. Arayuz adi kullaniliyor: IP degisse de calisir.
     bind Wi-Fi 127.0.0.1
 
-    sorgukaydi
+    sorgukaydi {
+        openobserve http://127.0.0.1:5080 dns_sorgulari
+    }
     kural
     webpanel 127.0.0.1:8080
 

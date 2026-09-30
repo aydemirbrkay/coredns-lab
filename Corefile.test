@@ -7,7 +7,9 @@
 .:15353 {
     bind 127.0.0.1
 
-    sorgukaydi
+    sorgukaydi {
+        openobserve http://127.0.0.1:5080 dns_sorgulari
+    }
     kural
     webpanel 127.0.0.1:8080
 
