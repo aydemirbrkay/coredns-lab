@@ -9,7 +9,6 @@ import Sekmeler from './bilesenler/Sekmeler.jsx'
 import UstBar from './bilesenler/UstBar.jsx'
 
 import DnsKurallariSekmesi from './sekmeler/DnsKurallariSekmesi.jsx'
-import FiltreAtamaSekmesi from './sekmeler/FiltreAtamaSekmesi.jsx'
 import KayitlarSekmesi from './sekmeler/KayitlarSekmesi.jsx'
 import KullanicilarSekmesi from './sekmeler/KullanicilarSekmesi.jsx'
 import PanelSekmesi from './sekmeler/PanelSekmesi.jsx'
@@ -265,7 +264,6 @@ export default function App() {
           onGoruntule={setGoruntulenenKategori}
         />
       )}
-      {aktifSekme === 'filtreatama' && <FiltreAtamaSekmesi />}
       {aktifSekme === 'kullanicilar' && <KullanicilarSekmesi />}
       {aktifSekme === 'zaman-planlari' && <ZamanPlanlariSekmesi />}
 
