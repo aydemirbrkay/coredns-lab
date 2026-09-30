@@ -54,10 +54,12 @@ func setup(c *caddy.Controller) error {
 
 	depo := redis.Yeni(redisAdresi)
 	// YuklePolitika Redis erisilemese bile HATA DONMEZ (bos profille
-	// devam eder, spec S10) -- yalnizca profil JSON'u BOZUKSA hata
-	// doner ve CoreDNS acilisi durur.
+	// devam eder). Profil JSON'u BOZUKSA hata doner ama acilis DURMAZ:
+	// spec S10 "acilista HATA loglanir, o politika yuklenmez, eskisi
+	// kalir" -- DNS'in hic calismamasi, kurallarin uygulanmamasindan agir.
+	// Kullanici panelde kurali duzeltip kaydedince politika devreye girer.
 	if err := YuklePolitika(context.Background(), depo); err != nil {
-		return plugin.Error("kural", err)
+		log.Errorf("%v -- kurallar UYGULANMIYOR, panelden duzeltilip kaydedilene kadar her sey izinli", err)
 	}
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {

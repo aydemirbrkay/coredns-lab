@@ -3,7 +3,10 @@ package kural
 import (
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/coredns/caddy"
+
+	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
 func TestParseVarsayilanRedisAdresi(t *testing.T) {
@@ -55,5 +58,32 @@ func TestSetupRedisErisilemezseBileBasarili(t *testing.T) {
 	}`)
 	if err := setup(c); err != nil {
 		t.Fatalf("setup, erisilemeyen Redis'te bile basarili olmali (fail-open): %v", err)
+	}
+}
+
+// setup, Redis'teki profil DOGRULAMADAN GECMESE de HATA VERMEMELI: spec
+// S10 "Profil JSON bozuk -> acilista HATA loglanir, o politika yuklenmez,
+// eskisi kalir"; ilke "calisma aninda hicbir hata DNS cozumlemesini
+// durdurmaz". Eski panelin yazdigi, block_bicimi'siz bir profil CoreDNS'i
+// tamamen acilmaz hale getiriyordu -- DNS'in HIC calismamasi, tek bir
+// kuralin uygulanmamasindan cok daha agir bir sonuc.
+func TestSetupBozukProfildeBileBasariliEskiPolitikaKalir(t *testing.T) {
+	mr := miniredis.RunT(t)
+	eskiPanelProfili := `{"ad":"varsayilan","kurallar":[{"id":1,"ad":"eski","aksiyon":"block",` +
+		`"kosul":{"combinator":"or","rules":[{"field":"platform","operator":"=","value":"youtube"}]}}]}`
+	mr.HSet(redis.ProfilAnahtari, "varsayilan", eskiPanelProfili)
+
+	onceki := &Profil{Ad: "onceki"}
+	Takas(onceki)
+	t.Cleanup(func() { Takas(nil) })
+
+	c := caddy.NewTestController("dns", `kural {
+		redis `+mr.Addr()+`
+	}`)
+	if err := setup(c); err != nil {
+		t.Fatalf("setup, dogrulanamayan profilde bile basarili olmali (fail-open, spec S10): %v", err)
+	}
+	if Aktif() != onceki {
+		t.Fatalf("dogrulanamayan profil yuklenmemeli, onceki politika kalmali; Aktif() = %+v", Aktif())
 	}
 }
