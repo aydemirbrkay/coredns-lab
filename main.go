@@ -13,6 +13,7 @@ import (
 	// internete cikmaz, .\sorgukaydi\ klasorune bakar.
 	_ "github.com/aydemirbrkay/coredns-lab/kural"
 	_ "github.com/aydemirbrkay/coredns-lab/sorgukaydi"
+	_ "github.com/aydemirbrkay/coredns-lab/ulke"
 	_ "github.com/aydemirbrkay/coredns-lab/webpanel"
 )
 
@@ -21,14 +22,16 @@ import (
 // dnsserver.Directives belirliyor.
 //
 // SIRALAMA KISITLARI (spec S2):
-//   1. kural, cache'in USTUNDE -- altinda olsaydi onbellekten donen
-//      izinli yanit filtreyi hic gormezdi.
-//   2. kural, sorgukaydi'nin ALTINDA -- ustunde olsaydi engellenen sorgu
-//      kayit yoluna hic girmezdi.
-//   3. sorgukaydi, cache'in USTUNDE (mevcut) -- onbellekten donen
-//      sorgular da loglansin diye.
+//  1. kural, cache'in USTUNDE -- altinda olsaydi onbellekten donen
+//     izinli yanit filtreyi hic gormezdi.
+//  2. kural, sorgukaydi'nin ALTINDA -- ustunde olsaydi engellenen sorgu
+//     kayit yoluna hic girmezdi.
+//  3. sorgukaydi, cache'in USTUNDE (mevcut) -- onbellekten donen
+//     sorgular da loglansin diye.
+//  4. ulke'nin ServeDNS'i yok; listede yalnizca Corefile direktifi olarak
+//     taninsin diye var, zincirdeki yeri etkisiz.
 var ourPlugins = map[string][]string{
-	"cache": {"sorgukaydi", "kural", "webpanel"},
+	"cache": {"ulke", "sorgukaydi", "kural", "webpanel"},
 }
 
 func init() {

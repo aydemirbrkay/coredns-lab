@@ -1052,9 +1052,10 @@ func TestParseHatalar(t *testing.T) {
 // ozellikleri dosyadan CALISIR. Corefile adi testte "Testfile", dizini
 // calisma dizini.
 func TestSetupDosyayiYuklerKimlikYokken(t *testing.T) {
+	veri := fixture(t) // Chdir'den ONCE: fixture yolu paket dizinine gore goreli
 	dizin := t.TempDir()
 	t.Chdir(dizin)
-	if err := os.WriteFile(filepath.Join(dizin, "ulke.mmdb"), fixture(t), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dizin, "ulke.mmdb"), veri, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	geoflag.Varsayilan().Close()
