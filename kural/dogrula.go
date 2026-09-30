@@ -145,6 +145,9 @@ func ayristirVeDogrula(ham []byte) (*Profil, error) {
 		if err := k.Kosul.Bagla(); err != nil {
 			return nil, fmt.Errorf("kural %q kosulu: %w", k.Ad, err)
 		}
+		if err := k.Kosul.ulkeNotKontrol(false); err != nil {
+			return nil, fmt.Errorf("kural %q kosulu: %w", k.Ad, err)
+		}
 	}
 
 	// Kullanilmayan adresleri ele (spec S3.4): POST sirasinda hicbir

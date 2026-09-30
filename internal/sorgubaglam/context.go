@@ -29,6 +29,19 @@ type QueryContext struct {
 	// bos kalir.
 	Kategori string
 	Platform string
+
+	// IstemciUlke, istemci IP'sinin ulke kodu (KUCUK harf). sorgukaydi
+	// NextOrFailure'dan ONCE doldurur; LAN IP'lerinde bos (spec GeoIP S2.4).
+	IstemciUlke string
+
+	// CevapUlkeleri, yanittaki IP'lerin ulkeleri (kucuk harf, tekil,
+	// sirali). YALNIZCA kural tembel cozumleme yaptiysa dolar.
+	CevapUlkeleri []string
+
+	// CevapCozuldu, kural'in tembel cozumleme YAPTIGINI soyler; sorgukaydi
+	// bu durumda CevapUlkeleri'ni kayda yazar (engellenen sorguda istemciye
+	// giden 0.0.0.0 degil, engeli tetikleyen GERCEK ulke kaydedilsin).
+	CevapCozuldu bool
 }
 
 // YeniQueryContext, ham qname'den normallestirilmis bir baglam kurar.

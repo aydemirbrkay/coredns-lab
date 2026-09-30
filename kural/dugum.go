@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 
 	clog "github.com/coredns/coredns/plugin/pkg/log"
@@ -190,6 +191,14 @@ func (d *Dugum) Bagla() error {
 			log.Warningf("bilinmeyen istemci_ip operatoru: %q", d.Operator)
 		}
 
+	case "istemci_ulke", "cevap_ulke":
+		if !ulkeKoduMu(d.Deger) {
+			return fmt.Errorf("%s: gecersiz ulke kodu %q (iki harfli ISO kodu olmali, orn. DE)", d.Alan, d.Deger)
+		}
+		if d.Operator != "=" && d.Operator != "!=" {
+			log.Warningf("bilinmeyen %s operatoru: %q", d.Alan, d.Operator)
+		}
+
 	default:
 		log.Warningf("bilinmeyen alan: %q", d.Alan)
 	}
@@ -290,7 +299,75 @@ func (d *Dugum) yapragiDegerlendir(qc *sorgubaglam.QueryContext) bool {
 			return !eslesme
 		}
 		return eslesme
+
+	// K4 (spec GeoIP): ulke BILINMIYORSA iki operator de YANLIS -- "!= TR"
+	// GeoIP kapaliyken ya da IP'siz yanitta herkesle eslesmesin.
+	case "istemci_ulke":
+		if qc.IstemciUlke == "" {
+			return false
+		}
+		switch d.Operator {
+		case "=":
+			return qc.IstemciUlke == d.Deger
+		case "!=":
+			return qc.IstemciUlke != d.Deger
+		}
+
+	// K3: "=" yanittaki IP'lerden HERHANGI BIRI X'teyse; "!=" bilinen
+	// ulkelerin HICBIRI X degilse.
+	case "cevap_ulke":
+		if len(qc.CevapUlkeleri) == 0 {
+			return false
+		}
+		herhangi := slices.Contains(qc.CevapUlkeleri, d.Deger)
+		switch d.Operator {
+		case "=":
+			return herhangi
+		case "!=":
+			return !herhangi
+		}
 	}
 
 	return false // taninmayan alan/operator -- yuklemede uyari verildi (Bagla)
+}
+
+// ulkeKoduMu, degerin iki kucuk harfli ISO kodu olup olmadigini soyler
+// (UnmarshalJSON degeri zaten kucultmus olur).
+func ulkeKoduMu(s string) bool {
+	return len(s) == 2 && s[0] >= 'a' && s[0] <= 'z' && s[1] >= 'a' && s[1] <= 'z'
+}
+
+// CevapGerektirir, agacta cevap_ulke yapragi olup olmadigini soyler --
+// varsa kural.Handler bu kurali degerlendirmeden ONCE yaniti cozer
+// (spec GeoIP S2.5).
+func (d *Dugum) CevapGerektirir() bool {
+	if d.YaprakMi {
+		return d.Alan == "cevap_ulke"
+	}
+	for i := range d.Cocuklar {
+		if d.Cocuklar[i].CevapGerektirir() {
+			return true
+		}
+	}
+	return false
+}
+
+// ulkeNotKontrol, hicbir ulke yapraginin bir NOT altinda (kendisinde ya da
+// bir atasinda) olmadigini dogrular. Bilinmeyen ulkede yaprak false,
+// dis NOT onu true yapar ve "degil(cevap_ulke = TR) -> engelle" GeoIP
+// kapaliyken HERKESI engellerdi (spec GeoIP S5 not 3).
+func (d *Dugum) ulkeNotKontrol(atadaNot bool) error {
+	not := atadaNot || d.Not
+	if d.YaprakMi {
+		if not && (d.Alan == "istemci_ulke" || d.Alan == "cevap_ulke") {
+			return fmt.Errorf("ulke kosullari 'degil' altinda kullanilamaz; '!=' (esit degil) operatorunu kullanin")
+		}
+		return nil
+	}
+	for i := range d.Cocuklar {
+		if err := d.Cocuklar[i].ulkeNotKontrol(not); err != nil {
+			return err
+		}
+	}
+	return nil
 }
