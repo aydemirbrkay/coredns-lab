@@ -2,6 +2,8 @@ package kural
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -203,5 +205,63 @@ func TestProfilKaydetKullanilmayanYonlendirmeDuser(t *testing.T) {
 	}
 	if len(Aktif().Yonlendirmeler) != 1 || Aktif().Yonlendirmeler[0].Ad != "kullanilan" {
 		t.Fatalf("yalnizca KULLANILAN adres kalmaliydi, gelen: %+v", Aktif().Yonlendirmeler)
+	}
+}
+
+// ProfilKaydet'in Redis'e yazdigi govde, panelin gonderdigi RQB BICIMINDE
+// kalmali: GET /api/kurallar bu govdeyi AYNEN panele dondurur ve CoreDNS
+// yeniden acilinca YuklePolitika onu Dugum.UnmarshalJSON ile tekrar
+// cozer. Derlenmis ic yapi (YaprakMi/Cocuklar/Agi) yazilirsa panel
+// agaci acinca coker ve yeniden acilista her kosul bos yapraga donusur
+// -- kurallar ilk yeniden baslatmada sessizce devre disi kalir.
+func TestProfilKaydetRedisteRQBBiciminiKorurVeYenidenYuklenir(t *testing.T) {
+	govde := []byte(`{"ad":"varsayilan","yonlendirmeler":[],"kurallar":[
+		{"id":1,"ad":"instagram","aksiyon":"block","block_bicimi":"ZERO_IP",
+		 "kosul":{"combinator":"and","rules":[
+			{"field":"domain","operator":"subdomainOf","value":"instagram.com"},
+			{"combinator":"or","not":true,"rules":[
+				{"field":"istemci_ip","operator":"inCIDR","value":"10.0.0.0/8"}
+			]}
+		 ]}}
+	]}`)
+	depo := &sahteDepo{}
+	if err := ProfilKaydet(context.Background(), depo, govde); err != nil {
+		t.Fatalf("ProfilKaydet: %v", err)
+	}
+
+	yazilan := string(depo.sonYazilan)
+	if strings.Contains(yazilan, "YaprakMi") || strings.Contains(yazilan, "Cocuklar") {
+		t.Fatalf("Redis'e derlenmis ic yapi yazildi, RQB bicimi bekleniyordu: %s", yazilan)
+	}
+	var geri struct {
+		Kurallar []struct {
+			Kosul struct {
+				Combinator string            `json:"combinator"`
+				Rules      []json.RawMessage `json:"rules"`
+			} `json:"kosul"`
+		} `json:"kurallar"`
+	}
+	if err := json.Unmarshal(depo.sonYazilan, &geri); err != nil {
+		t.Fatalf("yazilan govde cozulemedi: %v", err)
+	}
+	if len(geri.Kurallar) != 1 || geri.Kurallar[0].Kosul.Combinator != "and" || len(geri.Kurallar[0].Kosul.Rules) != 2 {
+		t.Fatalf("kosul RQB bicimde geri okunamadi: %s", yazilan)
+	}
+
+	// CoreDNS yeniden acilisi: yazilan govde tekrar yuklenir ve AYNI
+	// sekilde degerlendirilir (NOT dahil).
+	Takas(nil)
+	if err := YuklePolitika(context.Background(), &sahteDepo{govde: depo.sonYazilan, varMi: true}); err != nil {
+		t.Fatalf("yazilan govde yeniden yuklenemedi: %v", err)
+	}
+	kosul := &Aktif().Kurallar[0].Kosul
+	if !kosul.Degerlendir(qcTam("www.instagram.com", "127.0.0.1", "", "")) {
+		t.Error("yeniden yuklemeden sonra 127.0.0.1'den www.instagram.com eslesmeliydi")
+	}
+	if kosul.Degerlendir(qcTam("www.instagram.com", "10.1.2.3", "", "")) {
+		t.Error("NOT'lu grup yeniden yuklemede kayboldu: 10.1.2.3 eslesmemeliydi")
+	}
+	if kosul.Degerlendir(qcTam("google.com", "127.0.0.1", "", "")) {
+		t.Error("google.com eslesmemeliydi")
 	}
 }

@@ -98,6 +98,33 @@ func (d *Dugum) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// MarshalJSON, UnmarshalJSON'un TERSI: dugumu RQB bicimine geri yazar.
+// ProfilKaydet Redis'e bu govdeyi yazar; panel (GET /api/kurallar) ve
+// CoreDNS yeniden acilisi (YuklePolitika) AYNI bicimi bekliyor. Derlenmis
+// alanlar (Agi, Noktasiz, NoktaDeger) yazilmaz -- Bagla onlari kurar.
+// Deger receiver: Kural.Kosul deger olarak tutuluyor.
+func (d Dugum) MarshalJSON() ([]byte, error) {
+	if d.YaprakMi {
+		return json.Marshal(struct {
+			Field    string `json:"field"`
+			Operator string `json:"operator"`
+			Value    string `json:"value"`
+			Not      bool   `json:"not,omitempty"`
+		}{d.Alan, d.Operator, d.Deger, d.Not})
+	}
+	// Bos grup da "rules" anahtarini TASIMALI: UnmarshalJSON grup/yaprak
+	// ayrimini bu anahtarin varligina gore yapiyor, panel de dizi bekliyor.
+	cocuklar := d.Cocuklar
+	if cocuklar == nil {
+		cocuklar = []Dugum{}
+	}
+	return json.Marshal(struct {
+		Combinator string  `json:"combinator"`
+		Not        bool    `json:"not,omitempty"`
+		Rules      []Dugum `json:"rules"`
+	}{d.Combinator, d.Not, cocuklar})
+}
+
 // Bagla, agactaki yapraklarin dis baglarini (CIDR, IP, subdomainOf
 // modu) cozer. Bozuk deger HATA dondurur, yutulmaz -- yukleme aninda
 // gurultulu, sorgu aninda sessiz ilkesi (spec S10).
