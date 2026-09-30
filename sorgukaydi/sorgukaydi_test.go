@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -322,5 +323,45 @@ func TestServeDNSCanliKaydiYazilmamisHataKodunuKullanir(t *testing.T) {
 	kayit := birKayitBekle(t, yazici.geldi)
 	if kayit.Sonuc != "SERVFAIL" {
 		t.Errorf("Sonuc = %q, beklenen SERVFAIL (yazilmamis hata kodu kaybolmamali)", kayit.Sonuc)
+	}
+}
+
+type sahteArsiv struct {
+	mu       sync.Mutex
+	kayitlar []redis.CanliKayit
+}
+
+func (s *sahteArsiv) KaydiYaz(kayit redis.CanliKayit) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kayitlar = append(s.kayitlar, kayit)
+}
+
+// Arsiv, canli akis yazicisi OLMASA bile ayni kaydi (karar dahil) almali:
+// iki hedef birbirinden bagimsiz (spec S8.2 "paralel ikinci hedef").
+func TestServeDNSArsiveKaydiGonderir(t *testing.T) {
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		m := new(dns.Msg)
+		m.SetRcode(r, dns.RcodeNameError)
+		w.WriteMsg(m)
+		return dns.RcodeSuccess, nil
+	})
+	arsiv := &sahteArsiv{}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, Arsiv: arsiv}
+
+	r := new(dns.Msg)
+	r.SetQuestion("arsivlenen.com.", dns.TypeA)
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	arsiv.mu.Lock()
+	defer arsiv.mu.Unlock()
+	if len(arsiv.kayitlar) != 1 {
+		t.Fatalf("arsive %d kayit gitti, beklenen 1", len(arsiv.kayitlar))
+	}
+	k := arsiv.kayitlar[0]
+	if k.Alan != "arsivlenen.com" || k.Sonuc != "NXDOMAIN" || k.Karar != karar.Allow || k.Tip != "A" {
+		t.Errorf("arsiv kaydi beklenmedik: %+v", k)
 	}
 }

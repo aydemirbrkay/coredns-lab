@@ -1,19 +1,22 @@
 package sorgukaydi
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/coredns/caddy"
+	"github.com/coredns/coredns/core/dnsserver"
 )
 
 func TestParseVarsayilanRedisAdresi(t *testing.T) {
 	c := caddy.NewTestController("dns", `sorgukaydi`)
-	adres, err := parse(c)
+	a, err := parse(c)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if adres != varsayilanRedisAdresi {
-		t.Errorf("adres = %q, beklenen %q", adres, varsayilanRedisAdresi)
+	if a.redisAdresi != varsayilanRedisAdresi {
+		t.Errorf("adres = %q, beklenen %q", a.redisAdresi, varsayilanRedisAdresi)
 	}
 }
 
@@ -21,12 +24,12 @@ func TestParseRedisAdresiOkunur(t *testing.T) {
 	c := caddy.NewTestController("dns", `sorgukaydi {
 		redis 10.0.0.5:6379
 	}`)
-	adres, err := parse(c)
+	a, err := parse(c)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if adres != "10.0.0.5:6379" {
-		t.Errorf("adres = %q, beklenen 10.0.0.5:6379", adres)
+	if a.redisAdresi != "10.0.0.5:6379" {
+		t.Errorf("adres = %q, beklenen 10.0.0.5:6379", a.redisAdresi)
 	}
 }
 
@@ -45,5 +48,86 @@ func TestParseFazlaArgumanHataVerir(t *testing.T) {
 	}`)
 	if _, err := parse(c); err == nil {
 		t.Fatal("fazla arguman icin hata bekleniyordu, nil dondu")
+	}
+}
+
+func TestParseOpenObserveOkunur(t *testing.T) {
+	c := caddy.NewTestController("dns", `sorgukaydi {
+		openobserve http://127.0.0.1:5080 dns_sorgulari
+	}`)
+	a, err := parse(c)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if a.ooURL != "http://127.0.0.1:5080" || a.ooAkim != "dns_sorgulari" {
+		t.Errorf("ayarlar = %+v", a)
+	}
+}
+
+func TestParseOpenObserveEksikArgumanHataVerir(t *testing.T) {
+	c := caddy.NewTestController("dns", `sorgukaydi {
+		openobserve http://127.0.0.1:5080
+	}`)
+	if _, err := parse(c); err == nil {
+		t.Fatal("akim adi eksikken hata bekleniyordu")
+	}
+}
+
+// kurulanEklenti, setup'in zincire ekledigi SorguKaydi'yi doner.
+func kurulanEklenti(t *testing.T, c *caddy.Controller) SorguKaydi {
+	t.Helper()
+	eklentiler := dnsserver.GetConfig(c).Plugin
+	if len(eklentiler) != 1 {
+		t.Fatalf("1 eklenti bekleniyordu, %d var", len(eklentiler))
+	}
+	return eklentiler[0](nil).(SorguKaydi)
+}
+
+// Kimlik dosyasi yoksa arsiv KAPALI ama CoreDNS ACILIR (spec S10).
+// redis 127.0.0.1:1 -- test gercek yerel Redis'e dokunmasin.
+func TestSetupOpenObserveEnvYoksaAcilisDurmaz(t *testing.T) {
+	t.Chdir(t.TempDir())
+	c := caddy.NewTestController("dns", `sorgukaydi {
+		redis 127.0.0.1:1
+		openobserve http://127.0.0.1:5080 dns_sorgulari
+	}`)
+	if err := setup(c); err != nil {
+		t.Fatalf("env yokken setup hata vermemeli: %v", err)
+	}
+	if kurulanEklenti(t, c).Arsiv != nil {
+		t.Fatal("kimlik yokken arsiv kurulmamali")
+	}
+}
+
+// openobserve.env Corefile'in dizininden okunur. NewTestController'da
+// Corefile adi "Testfile" oldugu icin dizin calisma dizinidir.
+func TestSetupOpenObserveEnvVarsaArsivKurulur(t *testing.T) {
+	dizin := t.TempDir()
+	t.Chdir(dizin)
+	icerik := "OPENOBSERVE_KULLANICI=u\nOPENOBSERVE_PAROLA=p\n"
+	if err := os.WriteFile(filepath.Join(dizin, "openobserve.env"), []byte(icerik), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := caddy.NewTestController("dns", `sorgukaydi {
+		redis 127.0.0.1:1
+		openobserve http://127.0.0.1:5080 dns_sorgulari
+	}`)
+	if err := setup(c); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if kurulanEklenti(t, c).Arsiv == nil {
+		t.Fatal("kimlik varken arsiv kurulmaliydi")
+	}
+}
+
+func TestSetupOpenObserveVerilmezseArsivKapali(t *testing.T) {
+	c := caddy.NewTestController("dns", `sorgukaydi {
+		redis 127.0.0.1:1
+	}`)
+	if err := setup(c); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if kurulanEklenti(t, c).Arsiv != nil {
+		t.Fatal("openobserve direktifi yokken arsiv kapali olmali")
 	}
 }

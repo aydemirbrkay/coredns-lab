@@ -17,6 +17,7 @@ import (
 	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 
+	"github.com/aydemirbrkay/coredns-lab/internal/arsiv"
 	"github.com/aydemirbrkay/coredns-lab/internal/karar"
 	"github.com/aydemirbrkay/coredns-lab/internal/sorgubaglam"
 	"github.com/aydemirbrkay/coredns-lab/redis"
@@ -27,6 +28,9 @@ type SorguKaydi struct {
 	Cikti       io.Writer // logların yazılacağı yer
 	Redis       redis.Istemci
 	CanliYazici redis.CanliYazici
+	// Arsiv, kalici arsiv (OpenObserve). nil: arsivleme kapali. KaydiYaz
+	// bloklamaz, bu yuzden goroutine'siz cagrilir.
+	Arsiv arsiv.Yazici
 }
 
 func (p SorguKaydi) Name() string { return "sorgukaydi" }
@@ -67,7 +71,7 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 	ipler := answerIPler(rec.Msg)
 	satirYaz(p.cikti(), time.Now(), state.IP(), qname, ipler, qc.Kategori, qc.Platform)
 
-	if p.CanliYazici != nil {
+	if p.CanliYazici != nil || p.Arsiv != nil {
 		// k.Aksiyon'un sifir degeri "karar verilmedi" demektir (bkz.
 		// internal/karar.Karar dokumantasyonu); bu, hicbir kuralin
 		// eslesmedigi sıradan izin verilen trafikte olagandir. querylog
@@ -100,7 +104,12 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			Karar:    kararDegeri,
 			Ipler:    ipStrings(ipler),
 		}
-		go p.CanliYazici.KaydiYaz(context.WithoutCancel(ctx), kayit)
+		if p.CanliYazici != nil {
+			go p.CanliYazici.KaydiYaz(context.WithoutCancel(ctx), kayit)
+		}
+		if p.Arsiv != nil {
+			p.Arsiv.KaydiYaz(kayit)
+		}
 	}
 
 	return rcode, err
