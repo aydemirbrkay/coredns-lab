@@ -299,12 +299,6 @@ body {
   border-bottom: 1px solid var(--line);
 }
 
-/* Profil ayarlari satiri UST hizaya cekiliyor.
-   .filtreler varsayilani align-items:flex-end; alanlardan birinin altinda
-   ipucu satiri olunca o alan uzuyor ve alt hizalama YUZUNDEN digerinin
-   etiketi asagi kayiyordu. Burada etiketler ayni hizadan baslamali. */
-.filtreler.profil-ayarlari { align-items: flex-start; }
-
 /* Kosul ozetini acip kapayan ok. Satirin kendisine tiklamak da ayni isi
    yapiyor; bu dugme yalnizca gorsel ipucu ve klavye erisimi icin. */
 .kural-ac-kapa {
@@ -356,89 +350,70 @@ body {
 .kural-aksiyon { flex: 0 0 auto; width: 10em; }
 
 /* Aksiyon rengi dogrudan secicide -- ayri bir rozet, secicinin yanibasinda
-   ayni metni tekrar etmekten ibaret olurdu. Siddet sirasi: engelle (err)
-   > yonlendir (warn) > izle (accent) > izin ver (ok). */
-.kural-aksiyon.allow { color: var(--ok); }
-.kural-aksiyon.watch { color: var(--accent); }
-.kural-aksiyon.block { color: var(--err); }
-.kural-aksiyon.deny  { color: var(--warn); }
+   ayni metni tekrar etmekten ibaret olurdu. "izle" YOK (spec S0.1) --
+   uc aksiyon: allow/block/yonlendir. */
+.kural-aksiyon.allow     { color: var(--ok); }
+.kural-aksiyon.block     { color: var(--err); }
+.kural-aksiyon.yonlendir { color: var(--warn); }
 
 /* Kosul kurucunun yuvasi. min-height: kurucu baglanmadan once de kutu
    gorunur kalsin, yerlesim bagladiktan sonra ziplamasin. */
 .kosul-yuvasi { padding: 10px; min-height: 56px; }
 .kosul-yuvasi > .empty-metin { margin: 0; }
 
-/* Kosulun SALT OKUNUR ozeti: "bu kural nasil yazilmis". Duzenleme kural
-   kurucuda olacak; burasi yalnizca okumak icin. */
-.kosul-ozet { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.kosul-ozet li { display: flex; align-items: baseline; gap: 8px; }
-/* Baglac sutunu SABIT genislikte: "ve" olsa da olmasa da kosul satirlari
-   ayni hizada baslasin, ilk satir digerlerinden kaymasin. */
-.kosul-baglac { min-width: 2.5em; text-align: right; color: var(--muted); font-size: 11px; }
-.kosul-satir { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
-.kosul-alan { color: var(--muted); font-size: 12px; }
-.kosul-op { color: var(--muted); font-size: 12px; font-style: italic; }
-.kosul-deger {
-  font-family: var(--mono);
-  font-size: 12px;
-  padding: 1px 7px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-2);
-  overflow-wrap: anywhere;
-}
-/* Ic ice grup: girinti hiyerarsiyi gosterir. */
-.kosul-ozet.ic { padding-left: 10px; border-left: 2px solid var(--line); }
+/* ---------------------------------------------- react-querybuilder */
+/* RQB'nin YAPISAL CSS'i (dist/query-builder.css) IMPORT EDILMEZ --
+   yalnizca sinif adlari kullanilir, renk/kenarlik/tipografi panelin
+   kendi degiskenlerinden gelir (spec S12.1). Sinif adlari RQB'nin
+   varsayilan, belgelenmis DOM yapisidir (queryBuilder/ruleGroup/rule). */
 
-/* ------------------------------------------- kural yazma ekrani (dialog) */
+.queryBuilder { font: inherit; color: var(--text); }
 
-/* Genislik kosul satirina gore: alan + operator + deger + sil yan yana
-   sigmali, yoksa her kosul iki satira kirilir ve okunmasi zorlasir. */
-dialog#kural-kutu { width: min(720px, 92vw); }
-dialog#kural-kutu .dialog-govde { display: flex; flex-direction: column; gap: 12px; }
-dialog#kural-kutu label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-
-.kosul-duzenle {
-  padding: 12px;
+.ruleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-2);
 }
-.kosul-duzenle-baslik { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.kosul-duzenle-baslik h3 { margin: 0; font-size: 13px; }
+.ruleGroup .ruleGroup { background: var(--surface); }
 
-.kosul-duzenle-liste { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.kosul-duzenle-liste li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-/* Alan ve operator SABIT genislikte: satirlar arasinda deger kutusu ayni
-   yerden baslasin, goz asagi inerken kaymasin. */
-.kosul-duzenle-liste select { flex: 0 0 auto; }
-.kosul-duzenle-liste li > select:first-of-type { width: 8.5em; }
-.kosul-duzenle-liste li > select:nth-of-type(2) { width: 9em; }
-/* Deger kutusu kalan yeri alir. */
-.kosul-duzenle-liste li > input,
-.kosul-duzenle-liste li > select:nth-of-type(3) { flex: 1 1 9em; min-width: 8em; }
-.kosul-sil { flex: 0 0 auto; padding: 4px 9px; }
+.ruleGroup-header { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ruleGroup-body { display: flex; flex-direction: column; gap: 6px; }
+
+.rule { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.queryBuilder select,
+.queryBuilder input[type="text"] { font: inherit; }
+
+.queryBuilder button {
+  padding: 3px 9px;
+  font-size: 12.5px;
+}
+
+/* RQB'nin kendi "sil" dugmeleri (x) -- panelin .ghost dugmeleriyle
+   ayni gorsel agirlik. */
+.ruleGroup-remove,
+.rule-remove {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.ruleGroup-remove:hover,
+.rule-remove:hover { color: var(--err); }
+
+/* ------------------------------------------------- kosul deger kutusu */
+.kosul-deger-kutusu { display: inline-flex; align-items: center; gap: 6px; }
+.kosul-uyari { cursor: help; }
+
+/* ---------------------------------------------- yonlendirme secici */
+.yonlendirme-secici { display: inline-flex; align-items: center; gap: 6px; }
+.yonlendirme-yeni { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.yonlendirme-yeni input { min-width: 10em; }
 
 .kural-arac-cubugu { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
-
-/* Gonderilecek govdenin onizlemesi -- API yazilirken ise yarar.
-   <details> varsayilan olarak KAPALI: panelin normal gorunumunu
-   bozmasin, yalnizca acildiginda yer kaplasin. */
-.gonderi-onizleme { margin-top: 12px; font-size: 12px; }
-.gonderi-onizleme summary { cursor: pointer; color: var(--muted); }
-.gonderi-onizleme summary:hover { color: var(--accent); }
-.gonderi-onizleme pre {
-  margin: 8px 0 0;
-  padding: 10px 12px;
-  max-height: 320px;
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-2);
-  font-family: var(--mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
 
 /* DNS sorgu kurali listesindeki surukle-birak siralama. */
 .surukle-tutamac { cursor: grab; color: var(--muted); text-align: center; width: 1.5em; }
