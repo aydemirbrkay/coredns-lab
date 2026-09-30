@@ -78,6 +78,17 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			kararDegeri = karar.Allow
 		}
 
+		// rec.Rcode KULLANILIR, rcode DEGISKENI DEGIL: kendi yanitini
+		// yazan bir eklenti CoreDNS gelenegince RcodeSuccess doner, gercek
+		// rcode dnstest.Recorder.WriteMsg'de yakalanan budur. ISTISNA:
+		// zincir YAZMADAN hata kodu donduyse (ust akis coktugunde forward
+		// SERVFAIL) yaniti sunucu yazar, recorder hic gormez -- o zaman
+		// donus degeri gercek sonuctur.
+		sonucKodu := rec.Rcode
+		if !plugin.ClientWrite(rcode) {
+			sonucKodu = rcode
+		}
+
 		kayit := redis.CanliKayit{
 			Zaman:    time.Now(),
 			Cihaz:    state.IP(),
@@ -85,12 +96,9 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			Alan:     qname,
 			Kategori: qc.Kategori,
 			Platform: qc.Platform,
-			// rec.Rcode KULLANILIR, rcode DEGISKENI DEGIL: kendi yanitini
-			// yazan bir eklenti CoreDNS gelenegince RcodeSuccess doner,
-			// gercek rcode dnstest.Recorder.WriteMsg'de yakalanan budur.
-			Sonuc: dns.RcodeToString[rec.Rcode],
-			Karar: kararDegeri,
-			Ipler: ipStrings(ipler),
+			Sonuc:    dns.RcodeToString[sonucKodu],
+			Karar:    kararDegeri,
+			Ipler:    ipStrings(ipler),
 		}
 		go p.CanliYazici.KaydiYaz(context.WithoutCancel(ctx), kayit)
 	}

@@ -299,3 +299,28 @@ func TestServeDNSCanliKaydiKararBosKaldiysaAllowaCevrilir(t *testing.T) {
 		t.Errorf("kayit.Karar = %q, beklenen %q", kayit.Karar, karar.Allow)
 	}
 }
+
+// Ust akis coktugunde forward HICBIR SEY YAZMADAN SERVFAIL doner; yaniti
+// CoreDNS sunucusu zincirin DISINDA yazar (plugin.ClientWrite). Recorder
+// bu durumda hic yazma gormez ve Rcode sifir (NOERROR) kalir -- kayit
+// kesinti sirasinda basarisiz sorgulari "NOERROR" diye gosterirdi.
+func TestServeDNSCanliKaydiYazilmamisHataKodunuKullanir(t *testing.T) {
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		return dns.RcodeServerFailure, nil // yazmadan, forward'in ust akis hatasi gibi
+	})
+
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+
+	r := new(dns.Msg)
+	r.SetQuestion("ulasilamayan.com.", dns.TypeA)
+
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	kayit := birKayitBekle(t, yazici.geldi)
+	if kayit.Sonuc != "SERVFAIL" {
+		t.Errorf("Sonuc = %q, beklenen SERVFAIL (yazilmamis hata kodu kaybolmamali)", kayit.Sonuc)
+	}
+}
