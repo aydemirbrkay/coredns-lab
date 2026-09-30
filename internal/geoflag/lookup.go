@@ -135,11 +135,7 @@ func (g *Guncelleyici) Indir(ctx context.Context) ([]byte, error) {
 	ctx, iptal := context.WithTimeout(ctx, indirmeZamanAsimi)
 	defer iptal()
 
-	adres := g.adres
-	if adres == "" {
-		adres = indirmeAdresi
-	}
-	tam := fmt.Sprintf("%s/%s/download?suffix=tar.gz", adres, g.surum())
+	tam := g.indirmeURL()
 
 	istek, err := http.NewRequestWithContext(ctx, http.MethodGet, tam, nil)
 	if err != nil {
