@@ -52,7 +52,7 @@ geoip.env
 *.mmdb
 # ISTISNA: MaxMind'in resmi test fixture'i (Apache-2.0, ~19 KB). Testler
 # bunu kullaniyor ki .mmdb bulunmayan ortamlarda (CI) da kossunlar.
-!geoflag/testdata/*.mmdb
+!internal/geoflag/testdata/*.mmdb
 # Guncelleme sirasindaki gecici dosya (os.CreateTemp deseni).
 *.yeni
 
