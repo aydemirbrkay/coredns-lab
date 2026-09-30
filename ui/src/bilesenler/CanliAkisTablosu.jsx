@@ -1,8 +1,13 @@
 import { ipMetni, saatMetni } from '../bicim.js'
 
+// KARAR_ETIKET, sorgukaydi'nin canli kayda yazdigi kararin (internal/karar
+// sabitleri) panel karsiligi. Kural motoru "yonlendir"i "deny" olarak
+// kaydeder (kural.KayitAksiyonu). Renkler style.css'teki .etiket.<karar>.
+const KARAR_ETIKET = { allow: 'izin', block: 'engel', deny: 'yönlendi' }
+
 // CanliAkisTablosu, zincirden gecen sorgularin 11 sutunluk tablosu.
-// Ulke / Sure / Karar sutunlari icin henuz veri yok; uydurma deger yerine
-// "-" basiliyor (app.js:203-205).
+// Ulke / Sure sutunlari icin henuz veri yok; uydurma deger yerine "-"
+// basiliyor (app.js:203-205). Karar kural motorundan geliyor.
 //
 // key olarak index KULLANILIYOR ve bu dogru: kayitlarin stabil bir id'si
 // yok ve liste her tick'te bastan geliyor -- kayan bir log penceresi.
@@ -52,7 +57,11 @@ export default function CanliAkisTablosu({ kayitlar, seciliCihaz, onTemizle }) {
                   <td>{ipMetni(k.ipler)}</td>
                   <td>-</td>
                   <td className="num">-</td>
-                  <td>-</td>
+                  <td>
+                    {KARAR_ETIKET[k.karar]
+                      ? <span className={`etiket ${k.karar}`}>{KARAR_ETIKET[k.karar]}</span>
+                      : '-'}
+                  </td>
                 </tr>
               ))
             )}
