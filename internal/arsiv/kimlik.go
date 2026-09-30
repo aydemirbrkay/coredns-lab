@@ -28,7 +28,7 @@ func KimlikOku(yol string) (Kimlik, error) {
 	var k Kimlik
 	tarayici := bufio.NewScanner(f)
 	for tarayici.Scan() {
-		satir := strings.TrimSpace(strings.TrimPrefix(tarayici.Text(), "﻿"))
+		satir := strings.TrimSpace(strings.TrimPrefix(tarayici.Text(), "\ufeff"))
 		if satir == "" || strings.HasPrefix(satir, "#") {
 			continue
 		}

@@ -96,7 +96,8 @@ func TestKimlikOkuIkiAnahtariOkur(t *testing.T) {
 
 // Elle duzenlenen dosyada CRLF, BOM, bos satir ve yorum olabilir.
 func TestKimlikOkuCRLFBOMYorumVeBosSatiriTolereEder(t *testing.T) {
-	yol := envYaz(t, "\ufeff# yorum\r\n\r\nOPENOBSERVE_KULLANICI=u\r\nOPENOBSERVE_PAROLA=p\r\n")
+	// BOM dosya basinda, yani ILK ANAHTAR satirinin onunde olur.
+	yol := envYaz(t, "\ufeffOPENOBSERVE_KULLANICI=u\r\n# yorum\r\n\r\nOPENOBSERVE_PAROLA=p\r\n")
 	k, err := KimlikOku(yol)
 	if err != nil {
 		t.Fatalf("KimlikOku: %v", err)
