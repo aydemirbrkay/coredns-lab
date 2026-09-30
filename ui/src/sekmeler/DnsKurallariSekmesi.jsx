@@ -98,9 +98,21 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
     setYukleniyor(true)
     try {
       const profil = await kurallariGetir()
-      setKurallar(profil.kurallar ?? [])
+      // Eski panelin yazdigi "engelle" kurallarinda block_bicimi YOK;
+      // secici bunu "0.0.0.0 döndür" gosteriyor ama govdeye bos gidiyor
+      // ve sunucu 400 donuyordu -- kullanici HICBIR degisikligi
+      // kaydedemiyordu. Gosterilen deger duruma yazilir; sunucudaki
+      // profil gecersiz oldugu (motor onu yuklemedi) icin "kaydedilmemis
+      // degisiklik" olarak isaretlenir.
+      let eskiBicimVar = false
+      const kurallar = (profil.kurallar ?? []).map((k) => {
+        if (k.aksiyon !== 'block' || k.block_bicimi) return k
+        eskiBicimVar = true
+        return { ...k, block_bicimi: 'ZERO_IP' }
+      })
+      setKurallar(kurallar)
       setYonlendirmeler(profil.yonlendirmeler ?? [])
-      setDegisti(false)
+      setDegisti(eskiBicimVar)
       setHata('')
       setDurum('')
     } catch {
@@ -323,6 +335,11 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
                       controlElements={{ valueEditor: DegerKutusu }}
                       showNotToggle
                       addRuleToNewGroups
+                      // RQB varsayilan olarak AGAC ILK CIZILDIGINDE de
+                      // onQueryChange cagirir (kendi id'lerini ekleyip) --
+                      // o zaman yalnizca bir kurali acmak "kaydedilmemis
+                      // degisiklik var" gosterirdi.
+                      enableMountQueryChange={false}
                     />
                   </div>
                 )}
