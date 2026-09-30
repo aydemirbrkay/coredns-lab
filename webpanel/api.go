@@ -3,6 +3,7 @@ package webpanel
 import (
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 
 	"github.com/aydemirbrkay/coredns-lab/kural"
@@ -120,6 +121,15 @@ func handleKurallar(depo kural.Depo) http.HandlerFunc {
 			w.Write(ham)
 
 		case http.MethodPost:
+			// CSRF kalkani: tarayici application/json govdeyi baska bir
+			// kokenden ON-KONTROLSUZ gonderemez (CORS preflight gerekir,
+			// bu sunucu izin vermez). text/plain kabul edilseydi makinede
+			// acilan herhangi bir sayfa kurallari -- "yonlendir" dahil --
+			// yeniden yazabilirdi.
+			if tip, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); tip != "application/json" {
+				http.Error(w, "icerik tipi application/json olmali", http.StatusUnsupportedMediaType)
+				return
+			}
 			if depo == nil {
 				http.Error(w, "redis baglantisi yok", http.StatusServiceUnavailable)
 				return

@@ -66,6 +66,7 @@ func TestHandleKurallarPostGecerliProfiliKaydeder(t *testing.T) {
 	govde := `{"ad":"varsayilan","kurallar":[{"id":1,"ad":"k","aksiyon":"allow","kosul":{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"}]}}]}`
 
 	istek := httptest.NewRequest(http.MethodPost, "/api/kurallar", strings.NewReader(govde))
+	istek.Header.Set("Content-Type", "application/json")
 	kaydedici := httptest.NewRecorder()
 	handleKurallar(depo)(kaydedici, istek)
 
@@ -82,6 +83,7 @@ func TestHandleKurallarPostGecersizGovde400Doner(t *testing.T) {
 	govde := `{"ad":"x","kurallar":[{"id":1,"ad":"k","aksiyon":"GECERSIZ","kosul":{"combinator":"and","rules":[]}}]}`
 
 	istek := httptest.NewRequest(http.MethodPost, "/api/kurallar", strings.NewReader(govde))
+	istek.Header.Set("Content-Type", "application/json")
 	kaydedici := httptest.NewRecorder()
 	handleKurallar(depo)(kaydedici, istek)
 
@@ -95,6 +97,7 @@ func TestHandleKurallarPostGecersizGovde400Doner(t *testing.T) {
 
 func TestHandleKurallarPostDepoNilIken503Doner(t *testing.T) {
 	istek := httptest.NewRequest(http.MethodPost, "/api/kurallar", strings.NewReader(`{}`))
+	istek.Header.Set("Content-Type", "application/json")
 	kaydedici := httptest.NewRecorder()
 	handleKurallar(nil)(kaydedici, istek)
 
@@ -111,5 +114,27 @@ func TestHandleKurallarDeleteMethodNotAllowed(t *testing.T) {
 
 	if kaydedici.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("durum kodu = %d, beklenen %d", kaydedici.Code, http.StatusMethodNotAllowed)
+	}
+}
+
+// CSRF: panel 127.0.0.1'de ama o makinede acilan HERHANGI bir web sayfasi
+// fetch(..., {mode:'no-cors'}) ile text/plain govde POST edebilir --
+// tarayici bunu on-kontrolsuz ("simple request") gonderir. Kural govdesi
+// "yonlendir" icerebildigi icin bu, agin DNS'ini saldirganin IP'sine
+// cevirmek demek. application/json disi icerik tipi reddedilmeli.
+func TestHandleKurallarPostJSONOlmayanIcerikTipi415Doner(t *testing.T) {
+	depo := &sahteDepo{}
+	govde := `{"ad":"varsayilan","kurallar":[{"id":1,"ad":"k","aksiyon":"allow","kosul":{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"}]}}]}`
+
+	istek := httptest.NewRequest(http.MethodPost, "/api/kurallar", strings.NewReader(govde))
+	istek.Header.Set("Content-Type", "text/plain;charset=UTF-8")
+	kaydedici := httptest.NewRecorder()
+	handleKurallar(depo)(kaydedici, istek)
+
+	if kaydedici.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("durum kodu = %d, beklenen %d", kaydedici.Code, http.StatusUnsupportedMediaType)
+	}
+	if depo.sonYazilan != nil {
+		t.Fatal("JSON olmayan icerik tipiyle gelen govde Redis'e YAZILMAMALIYDI")
 	}
 }
