@@ -1,7 +1,7 @@
 # GeoIP — Ülke koşulları, kayıtta ülke ve öğrenilmiş harita
 
 **Tarih:** 2026-10-01
-**Durum:** Tasarım onaylandı, spec incelemede
+**Durum:** Spec onaylandı (2026-10-01), kullanıcının 4 teknik notu §5'te işlendi
 **Üst belge:** `docs/superpowers/specs/2026-09-21-kural-motoru-design.md`. Bu belge onun §5 (değerlendirme), §8 (kayıt yolu) ve §10 (fail-open) bölümlerini GENİŞLETİR, hiçbirini tersine çevirmez.
 
 ---
@@ -109,7 +109,7 @@ case "cevap_ulke":
 	// "=" -> herhangi, "!=" -> !herhangi (bilinen ulkelerin HICBIRI X degil)
 ```
 
-`Not` bayrağı sonuca her zamanki gibi uygulanır. Bilinmeyen ülkede `false` üretilir ve `NOT` bunu `true`'ya çevirir. Bu, kullanıcının açıkça "değil" demesinin sonucudur, K4'ün kapsamı yaprağın kendisi.
+**Ülke yaprağı bir "değil" (NOT) altında OLAMAZ** (§5 not 3). Bilinmeyen ülkede yaprak `false`, dıştaki NOT onu `true` yapar ve GeoIP kapalıyken "değil(cevap_ulke = TR) → engelle" herkesi engeller. `ayristirVeDogrula` yaprağın kendisinde ya da herhangi bir atasında `not: true` görürse **yükleme hatası** verir: "ülke koşulları 'değil' altında kullanılamaz; '≠' operatörünü kullanın" (panelde 400). Kontrol sunucuda, çünkü panel atlanıp doğrudan API'ye yazılabilir. Panel ipucu da bunu söyler.
 
 ### 2.4 `QueryContext` değişiklikleri (`internal/sorgubaglam`)
 
@@ -147,8 +147,12 @@ devam := func() (int, error) {
 	}
 	if yakalanan.Msg != nil {
 		w.WriteMsg(yakalanan.Msg)
+		// YAZDIYSAK RcodeSuccess: alt eklentinin kodu ClientWrite disi
+		// (SERVFAIL/REFUSED/...) olsaydi sunucu ikinci bir paket yazardi
+		// (bkz. S5 not 1). Gercek rcode Msg.Rcode'da, sorgukaydi rec'ten okur.
+		return dns.RcodeSuccess, nil
 	}
-	return yRcode, yErr // Msg nil ise (yazmadan SERVFAIL) sunucu yazar
+	return yRcode, yErr // yazilmadi (orn. forward SERVFAIL): sunucu yazar
 }
 
 for i := range pol.Kurallar {
@@ -176,6 +180,17 @@ return devam()
 - `kural` `cache`'in üstünde olduğu için tekrar eden sorgularda yakalanan yanıt önbellekten gelir, upstream'e gidilmez.
 - `cevapUlkeleri`: `Answer` bölümündeki bütün A/AAAA kayıtları, CNAME zinciri dahil. `forward` zinciri tam döndürür.
 
+**Cevaptan ülke çıkarma** (§5 not 4): `geoflag`'de tek fonksiyon; `kural` ve `sorgukaydi` aynısını kullanır:
+
+```go
+// MesajUlkeleri, yanitin Answer bolumundeki A/AAAA adreslerinin ulke
+// kodlarini KUCUK harf, tekil ve sirali doner. Bulunamayan/ozel IP atlanir;
+// hic ulke yoksa nil.
+func (cr *CountryResolver) MesajUlkeleri(m *dns.Msg) []string
+```
+
+`Lookup` `netip.Addr` aldığı için `net.IP` önce `netip.AddrFromSlice(ip)` ve ardından `.Unmap()` ile çevrilir (IPv4-in-IPv6 biçimi mmdb'de IPv4 olarak aranmalı).
+
 ### 2.6 Kayıt ve arşiv
 
 `redis.CanliKayit`'e iki alan eklenir:
@@ -195,7 +210,8 @@ IstemciUlke string `json:"istemci_ulke"` // BUYUK harf; LAN istemcisinde bos
 | `dns:ulke:<KOD>` | Sorted set | üye = alan adı, skor = son görülme (Unix sn) |
 | `dns:ulkeler` | Set | görülmüş ülke kodları |
 
-- **Yazma:** `redis.Client.KaydiYaz` zaten `sorgukaydi`'nin arka plan goroutine'inde çalışıyor. `kayit.Ulke` doluysa **aynı pipeline'a** eklenenler şunlar: `HSET dns:alan_ulke`, her kod için `ZADD dns:ulke:<KOD>` ve `ZREMRANGEBYSCORE dns:ulke:<KOD> -inf <şimdi-7g>`, `SADD dns:ulkeler`. Ek round-trip yok, hata sessizce yutulur (mevcut fail-open).
+- **Yazma:** `redis.Client.KaydiYaz` zaten `sorgukaydi`'nin arka plan goroutine'inde çalışıyor. `kayit.Ulke` doluysa **aynı pipeline'a** eklenenler şunlar: `HSET dns:alan_ulke`, her kod için `ZADD dns:ulke:<KOD>`, `SADD dns:ulkeler`. Ek round-trip yok, hata sessizce yutulur (mevcut fail-open).
+- **Budama sorgu yolunda DEĞİL** (§5 not 2): 10 dakikada bir çalışan bir arka plan işi `SMEMBERS dns:ulkeler` alır ve her kod için `ZREMRANGEBYSCORE dns:ulke:<KOD> -inf <şimdi-7g>` çalıştırır. İş `sorgukaydi` setup'ında süreç başına bir kez başlar. Okuma zaten `ZCOUNT <şimdi-7g> +inf` ile sınırlı olduğu için budama yalnızca bellek içindir, doğruluğu etkilemez.
 - **Okuma uçları** (`webpanel`):
   - `GET /api/ulkeler` → `[{"ulke":"DE","alan_sayisi":1000}, ...]`, `alan_sayisi`'na göre azalan. Her kod için `ZCOUNT <şimdi-7g> +inf`.
   - `GET /api/ulkeler/<KOD>?n=100` → o ülkeye son 7 günde çözülen alan adları, en yeni önce (`ZREVRANGEBYSCORE`, en fazla `n`, üst sınır 500).
@@ -241,3 +257,12 @@ IstemciUlke string `json:"istemci_ulke"` // BUYUK harf; LAN istemcisinde bos
 - **`sorgukaydi`:** `IstemciUlke` ve `Ulke` doldurulur. Engellenen sorguda gerçek ülke yazılır.
 - **Harita:** miniredis ile pipeline yazımı, 7 gün budaması, üç uç.
 - **Uçtan uca:** gerçek mmdb ile `cevap_ulke = US → engelle` kuralı, sonda ile `google.com` → 0.0.0.0, canlı akışta `US`, `/api/ulkeler`'de US satırı. Tarayıcıda ülke değer kutusu ve kart.
+
+---
+
+## 5. Spec incelemesinde eklenen notlar (kullanıcı, 2026-10-01)
+
+1. **`devam()` çift yazma:** yakalanan yanıt yazıldıysa `dns.RcodeSuccess, nil` dönülür (§2.5). CoreDNS sunucusu ClientWrite olmayan bir rcode görürse yanıtı kendisi yazar, yazdıktan sonra alt eklentinin kodunu dönmek çift paket üretebilirdi. Bu, kodda zaten var olan "kendi yanıtını yazan eklenti RcodeSuccess döner" sözleşmesiyle aynı.
+2. **Budama sıklığı:** `ZREMRANGEBYSCORE` her sorguda değil, 10 dakikada bir arka planda çalışır (§2.7).
+3. **NOT tuzağı:** ülke yaprağı NOT altında reddedilir. Kontrol sunucuda, `ayristirVeDogrula`'da (§2.3).
+4. **`MesajUlkeleri`:** `geoflag`'de tek uygulama, `netip` dönüşümüyle (§2.5).
