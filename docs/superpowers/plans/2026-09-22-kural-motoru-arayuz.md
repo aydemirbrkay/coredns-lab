@@ -3474,7 +3474,9 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			kayitliPlatform = kayit.Platform
 		}
 	}
-	qc := sorgubaglam.YeniQueryContext(qname, state.IP(), kayitliKategori, kayitliPlatform)
+	// state.IP() bir DIZGI doner (request.Request.IP() -- coredns/request/request.go),
+	// YeniQueryContext ise net.IP bekler; net.ParseIP ile cevrilir.
+	qc := sorgubaglam.YeniQueryContext(qname, net.ParseIP(state.IP()), kayitliKategori, kayitliPlatform)
 	ctx = sorgubaglam.Ekle(ctx, &qc)
 
 	// *karar.Karar tasiyicisi NextOrFailure'dan ONCE ctx'e konur --
