@@ -182,3 +182,27 @@ func TestKatalogOnbellekEsZamanliYazFarkliBastarlariKayip(t *testing.T) {
 		}
 	}
 }
+
+// CoreDNS Redis'ten ONCE acilirsa (Windows acilisinda servis sirasi)
+// acilistaki TumKatalog basarisiz olur ve RAM bos kalir. Redis sonradan
+// geldiginde tohumlama araci dns:katalog:surum'u artirmadigi icin surum
+// 0 == 0 gorunur. Nabiz yine de RAM'i doldurmali: aksi halde kategori/
+// platform kurallari yeniden baslatmaya kadar sessizce hic eslesmez.
+func TestNabizAcilistaRedisYoktuysaSonradanDoldurur(t *testing.T) {
+	mr := miniredisSunucusu(t)
+	adres := mr.Addr()
+	mr.Close()
+
+	k := YeniKatalogOnbellek(adres)
+
+	if err := mr.Restart(); err != nil {
+		t.Fatalf("miniredis yeniden baslatilamadi: %v", err)
+	}
+	tohumla(t, adres, "instagram.com", `{"kategori":"sosyal_medya","platform":"instagram"}`)
+
+	k.Nabiz(context.Background())
+
+	if _, bulundu := k.Ara(context.Background(), "instagram.com"); !bulundu {
+		t.Fatal("acilista Redis yoktu; Redis gelince Nabiz katalogu RAM'e yuklemeliydi")
+	}
+}

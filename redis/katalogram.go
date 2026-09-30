@@ -67,9 +67,16 @@ func (k *KatalogOnbellek) Yaz(ctx context.Context, alanAdi string, kayit Kayit) 
 // yapmaz, farkliysa RAM'i yeniden kurar. API DISINDAN (redis-cli,
 // tohumlama araci) yapilan yazmalar boylece en gec nabizAraligi
 // icinde RAM'e yansir.
+//
+// RAM hic dolmadiysa (acilista Redis yoktu) surum karsilastirmasi
+// ATLANIR: tohumlama araci surumu artirmadigi icin 0 == 0 gorunur ve
+// katalog yeniden baslatmaya kadar bos kalirdi.
 func (k *KatalogOnbellek) Nabiz(ctx context.Context) {
 	surum, err := k.kaynak.katalogSurumu(ctx)
-	if err != nil || surum == k.surumOkunan.Load() {
+	if err != nil {
+		return
+	}
+	if k.aktif.Load() != nil && surum == k.surumOkunan.Load() {
 		return
 	}
 	k.yenidenKur(ctx)
