@@ -2,6 +2,7 @@ package kural
 
 import (
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/coredns/caddy"
@@ -86,4 +87,35 @@ func TestSetupBozukProfildeBileBasariliEskiPolitikaKalir(t *testing.T) {
 	if Aktif() != onceki {
 		t.Fatalf("dogrulanamayan profil yuklenmemeli, onceki politika kalmali; Aktif() = %+v", Aktif())
 	}
+}
+
+// setup, acilista profil bulamazsa ProfilBekle'yi baslatmali: Redis'e
+// SONRADAN yazilan profil CoreDNS yeniden baslatilmadan devreye girer.
+func TestSetupProfilYoksaSonradanGeleniYukler(t *testing.T) {
+	mr := miniredis.RunT(t)
+	profilGoruldu.Store(false)
+	bekleyiciBasladi.Store(false)
+	eskiAralik := profilBeklemeAraligi
+	profilBeklemeAraligi = 5 * time.Millisecond
+	t.Cleanup(func() { profilBeklemeAraligi = eskiAralik })
+
+	c := caddy.NewTestController("dns", `kural {
+		redis `+mr.Addr()+`
+	}`)
+	if err := setup(c); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
+	mr.HSet(redis.ProfilAnahtari, "varsayilan", `{"ad":"varsayilan","kurallar":[{"id":1,"ad":"k",`+
+		`"aksiyon":"block","block_bicimi":"NXDOMAIN","kosul":{"combinator":"and","rules":[`+
+		`{"field":"domain","operator":"=","value":"ornek.com"}]}}]}`)
+
+	son := time.Now().Add(2 * time.Second)
+	for time.Now().Before(son) {
+		if p := Aktif(); p != nil && len(p.Kurallar) == 1 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("setup'tan sonra Redis'e gelen profil yeniden baslatma olmadan yuklenmeliydi")
 }

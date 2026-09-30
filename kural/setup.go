@@ -2,6 +2,8 @@ package kural
 
 import (
 	"context"
+	"sync/atomic"
+	"time"
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
@@ -14,6 +16,14 @@ func init() { plugin.Register("kural", setup) }
 
 // varsayilanRedisAdresi, "redis" alt direktifi verilmezse kullanilir.
 const varsayilanRedisAdresi = redis.VarsayilanAdres
+
+// profilBeklemeAraligi, acilista profil bulunamadiginda ProfilBekle'nin
+// Redis'e yeniden bakma araligi. Testler kisaltabilsin diye degisken.
+var profilBeklemeAraligi = 10 * time.Second
+
+// bekleyiciBasladi: "kural" her sunucu blogunda ayri setup'tan gecer;
+// ProfilBekle surec basina TEK kez baslatilir (politika zaten tekil).
+var bekleyiciBasladi atomic.Bool
 
 // parse, Corefile'daki "kural" satirini/blogunu okur --
 // sorgukaydi/setup.go ile AYNI desen:
@@ -60,6 +70,9 @@ func setup(c *caddy.Controller) error {
 	// Kullanici panelde kurali duzeltip kaydedince politika devreye girer.
 	if err := YuklePolitika(context.Background(), depo); err != nil {
 		log.Errorf("%v -- kurallar UYGULANMIYOR, panelden duzeltilip kaydedilene kadar her sey izinli", err)
+	}
+	if !profilGoruldu.Load() && bekleyiciBasladi.CompareAndSwap(false, true) {
+		go ProfilBekle(context.Background(), depo, profilBeklemeAraligi)
 	}
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {

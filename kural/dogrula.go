@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -19,6 +21,12 @@ type Depo interface {
 	ProfilJSONYaz(ctx context.Context, veri []byte) error
 }
 
+// profilGoruldu, Redis'te bir profilin (acilista, ProfilBekle'de ya da
+// panel kaydinda) en az bir kez goruldugunu soyler. ProfilBekle'nin
+// durma kosulu: gorulen profil gecersiz olsa bile beklemek anlamsiz,
+// duzeltme panelden gelir.
+var profilGoruldu atomic.Bool
+
 // YuklePolitika, CoreDNS acilisinda (setup.go) cagrilir. Redis'e
 // erisilemezse ya da hic profil yoksa BOS bir profil devreye girer --
 // "hicbir sey engelli degil" varsayilan ilkesi (spec S1).
@@ -28,12 +36,46 @@ func YuklePolitika(ctx context.Context, dep Depo) error {
 		Takas(&Profil{Ad: "varsayilan"})
 		return nil
 	}
+	profilGoruldu.Store(true)
 	pol, err := ayristirVeDogrula(ham)
 	if err != nil {
 		return fmt.Errorf("profil yuklenemedi: %w", err)
 	}
 	Takas(pol)
 	return nil
+}
+
+// ProfilBekle, acilista Redis'te profil BULUNAMADIYSA arka planda aralik
+// arayla yeniden bakar; ilk bulunan profili yukler ve durur. CoreDNS
+// Redis'ten once acildiginda (Windows acilisinda servis sirasi) kayitli
+// kurallar aksi halde panelden kaydedilene kadar hic uygulanmazdi --
+// panel ise onlari Redis'ten okuyup etkinmis gibi gosteriyor. Panel
+// kaydi once gelirse (profilGoruldu) hicbir sey yuklemeden durur.
+func ProfilBekle(ctx context.Context, dep Depo, aralik time.Duration) {
+	tik := time.NewTicker(aralik)
+	defer tik.Stop()
+	for {
+		if profilGoruldu.Load() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tik.C:
+		}
+		ham, varMi := dep.ProfilJSON(ctx)
+		if !varMi || profilGoruldu.Swap(true) {
+			continue
+		}
+		pol, err := ayristirVeDogrula(ham)
+		if err != nil {
+			log.Errorf("profil yuklenemedi: %v -- kurallar UYGULANMIYOR, panelden duzeltilip kaydedilene kadar her sey izinli", err)
+			return
+		}
+		Takas(pol)
+		log.Infof("kayitli profil yuklendi (acilista Redis'te bulunamamisti)")
+		return
+	}
 }
 
 // ProfilKaydet, panelden gelen POST govdesini dogrular, basariliysa
@@ -56,6 +98,7 @@ func ProfilKaydet(ctx context.Context, dep Depo, ham []byte) error {
 		return fmt.Errorf("redis'e yazilamadi: %w", err)
 	}
 
+	profilGoruldu.Store(true)
 	Takas(pol)
 	return nil
 }
