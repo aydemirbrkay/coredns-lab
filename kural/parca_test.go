@@ -85,8 +85,27 @@ func TestGruplarKaydetBozukMevcutProfildeKuraliAdlandirir(t *testing.T) {
 	eski := `{"ad":"varsayilan","kurallar":[{"id":1,"ad":"ytb veya tw","aksiyon":"block",` +
 		`"kosul":{"combinator":"or","rules":[{"field":"platform","operator":"=","value":"youtube"}]}}]}`
 	depo := &sahteDepo{govde: []byte(eski), varMi: true}
-	if err := GruplarKaydet(context.Background(), depo, []byte(birGrup)); err == nil || !strings.Contains(err.Error(), "ytb veya tw") {
+	err := GruplarKaydet(context.Background(), depo, []byte(birGrup))
+	if err == nil || !strings.Contains(err.Error(), "ytb veya tw") {
 		t.Fatalf("hata sorunlu kurali adlandirmali, err=%v", err)
+	}
+	// Gruplar sekmesindeki kullanici sorunun KURALLARDA oldugunu ve nereye
+	// bakacagini gormeli.
+	if !strings.Contains(err.Error(), "DNS sorgu kurallari") {
+		t.Fatalf("hata DNS sorgu kurallari sekmesini isaret etmeli, err=%v", err)
+	}
+	perr := PlanlarKaydet(context.Background(), depo, []byte(`[]`))
+	if perr == nil || !strings.Contains(perr.Error(), "DNS sorgu kurallari") {
+		t.Fatalf("plan kaydinda da ayni baglam olmali, err=%v", perr)
+	}
+}
+
+// Profil KENDISI kaydedilirken baglam eklenmez: kullanici zaten kurallar
+// sekmesinde, mesaj kisa kalmali.
+func TestProfilKaydetHatasindaSekmeBaglamiYok(t *testing.T) {
+	err := ProfilKaydet(context.Background(), &sahteDepo{gruplar: []byte(`[]`)}, []byte(grupluProfil))
+	if err == nil || strings.Contains(err.Error(), "DNS sorgu kurallari") {
+		t.Fatalf("profil kaydinda sekme baglami olmamali, err=%v", err)
 	}
 }
 

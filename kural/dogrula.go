@@ -3,6 +3,7 @@ package kural
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -140,6 +141,14 @@ func kaydet(ctx context.Context, dep Depo, parca Parca, ham []byte) error {
 
 	pol, gruplar, planlar, err := derle(profilHam, gruplarHam, planlarHam)
 	if err != nil {
+		// Grup/plan kaydinda dusen hata KURALLARDAN geliyorsa (silinen
+		// gruba bakan kural ya da eski panelin gecersiz kurali) kullanici
+		// Gruplar/Zaman planlari sekmesinde; sorunun nerede oldugunu soyle.
+		var ph *profilHatasi
+		if parca != ParcaProfil && errors.As(err, &ph) {
+			return fmt.Errorf("kayitli DNS sorgu kurallari bu degisiklikle derlenemiyor "+
+				"(once 'DNS sorgu kurallari' sekmesinde duzeltin): %w", err)
+		}
 		return err
 	}
 
@@ -213,10 +222,17 @@ func derle(profilHam, gruplarHam, planlarHam []byte) (*Profil, []Grup, []ZamanPl
 	}
 	pol, err := profiliDerle(profilHam, gruplar, planlar)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, &profilHatasi{err}
 	}
 	return pol, gruplarListe, planlarListe, nil
 }
+
+// profilHatasi, derle'de PROFIL asamasinda dusen hata; mesaji aynen
+// tasir. kaydet bunu grup/plan kaydinda baglamlandirmak icin ayirt eder.
+type profilHatasi struct{ err error }
+
+func (h *profilHatasi) Error() string { return h.err.Error() }
+func (h *profilHatasi) Unwrap() error { return h.err }
 
 // ayristirVeDogrula, profili grup/plan tablosu OLMADAN derler (grup/zaman
 // yapragi varsa hata). Yalnizca profil-icin testler kullanir.
