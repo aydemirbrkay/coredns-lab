@@ -870,3 +870,16 @@ dialog#parola-kutu label, dialog#preset-kutu label, dialog#kategori-yeni-kutu la
   background: none; border: none; padding: 0;
   color: inherit; text-decoration: underline; cursor: pointer; font: inherit;
 }
+
+/* ------------------------------------------------------ ulke dagilimi */
+#ulke-dagilim tr.tiklanir { cursor: pointer; }
+#ulke-dagilim tr.tiklanir:hover td { background: var(--surface-2); }
+.ulke-alanlari {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  columns: 3 14em;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.ulke-arama input { min-width: 14em; }

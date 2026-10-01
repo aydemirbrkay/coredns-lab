@@ -55,3 +55,35 @@ export async function kurallariKaydet(profil) {
     throw new Error(govde || cevap.statusText)
   }
 }
+
+// Ulke dagilimi kartinin uclari. Hepsi hatada BOS doner (atmaz): kart
+// yardimci bir gosterge, baglanti rozetini etkilemez.
+export async function ulkeDagilimiGetir() {
+  try {
+    const cevap = await fetch('/api/ulkeler')
+    if (!cevap.ok) throw new Error(cevap.statusText)
+    return (await cevap.json()) || []
+  } catch {
+    return []
+  }
+}
+
+export async function ulkeAlanlariGetir(kod) {
+  try {
+    const cevap = await fetch(`/api/ulkeler/${encodeURIComponent(kod)}?n=100`)
+    if (!cevap.ok) throw new Error(cevap.statusText)
+    return (await cevap.json()) || []
+  } catch {
+    return []
+  }
+}
+
+export async function alanUlkeleriGetir(alan) {
+  try {
+    const cevap = await fetch(`/api/alan-ulke?alan=${encodeURIComponent(alan)}`)
+    if (!cevap.ok) throw new Error(cevap.statusText)
+    return await cevap.json()
+  } catch {
+    return null
+  }
+}

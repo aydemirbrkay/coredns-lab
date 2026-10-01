@@ -3,6 +3,7 @@ import { useRef } from 'react'
 import CanliAkisTablosu from '../bilesenler/CanliAkisTablosu.jsx'
 import CihazlarTablosu from '../bilesenler/CihazlarTablosu.jsx'
 import OzetKartlari from '../bilesenler/OzetKartlari.jsx'
+import UlkeDagilimi from '../bilesenler/UlkeDagilimi.jsx'
 
 export default function PanelSekmesi({
   gorunenKayitlar,
@@ -74,6 +75,8 @@ export default function PanelSekmesi({
         seciliCihaz={seciliCihaz}
         onTemizle={onTemizle}
       />
+
+      <UlkeDagilimi />
 
       <CihazlarTablosu ref={cihazlarRef} cihazlar={cihazOzetleri} />
 
