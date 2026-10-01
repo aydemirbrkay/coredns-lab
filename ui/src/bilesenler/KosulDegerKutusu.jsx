@@ -16,8 +16,9 @@ const ISTEMCI_ULKE_IPUCU =
 // (controlElements.valueEditor). Eski KuralKutusu.jsx'teki degerKutusu
 // fonksiyonunun AYNI davranisi, RQB'ye tasinmis hali: kategori/platform
 // katalogdan acilir liste, istemci_ip operatore gore CIDR/duz-IP,
-// istemci_ulke/cevap_ulke ulke listesi (ipucuyla), digerleri serbest metin.
-export default function KosulDegerKutusu({ field, operator, value, handleOnChange, kategoriler, platformlar }) {
+// istemci_ulke/cevap_ulke ulke listesi (ipucuyla), grup/zaman ID'li acilir
+// liste, digerleri serbest metin.
+export default function KosulDegerKutusu({ field, operator, value, handleOnChange, kategoriler, platformlar, gruplar = [], planlar = [] }) {
   const oncekiOperatorRef = useRef(operator)
 
   // Operator degisince eski deger yeni operatorle BICIMSEL olarak
@@ -55,6 +56,28 @@ export default function KosulDegerKutusu({ field, operator, value, handleOnChang
           <span
             className="kova kosul-uyari"
             data-ne="Bu koşul, katalogda kaydı olmayan alan adlarını da yakalar. Tek başına kullanma; bir 'eşittir' ya da 'alan adı' koşuluyla birlikte kullan."
+          >⚠</span>
+        )}
+      </span>
+    )
+  }
+
+  if (field === 'grup' || field === 'zaman') {
+    // Deger ID'dir; secenek etiketi grubun/planin adi. Liste bossa uyari:
+    // once ilgili sekmeden olusturulmali.
+    const secenekler = field === 'grup' ? gruplar : planlar
+    return (
+      <span className="kosul-deger-kutusu">
+        <select value={String(value ?? '')} aria-label="Değer" onChange={(e) => handleOnChange(e.target.value)}>
+          <option value="">{field === 'grup' ? '— grup seç —' : '— plan seç —'}</option>
+          {secenekler.map((s) => <option key={s.id} value={String(s.id)}>{s.ad}</option>)}
+        </select>
+        {secenekler.length === 0 && (
+          <span
+            className="kova kosul-uyari"
+            data-ne={field === 'grup'
+              ? 'Henüz grup yok: önce Gruplar sekmesinden oluştur.'
+              : 'Henüz zaman planı yok: önce Zaman planları sekmesinden oluştur.'}
           >⚠</span>
         )}
       </span>

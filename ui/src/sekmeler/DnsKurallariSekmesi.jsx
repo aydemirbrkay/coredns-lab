@@ -4,13 +4,13 @@ import { formatQuery } from 'react-querybuilder/formatQuery'
 
 import KosulDegerKutusu from '../bilesenler/KosulDegerKutusu.jsx'
 import YonlendirmeSecici from '../bilesenler/YonlendirmeSecici.jsx'
-import { kurallariGetir, kurallariKaydet } from '../uclar.js'
+import { gruplariGetir, kurallariGetir, kurallariKaydet, planlariGetir } from '../uclar.js'
 
 // DNS sorgu kurallari sekmesi -- kural listesi, react-querybuilder ile
 // gomulu kosul agaci, gercek /api/kurallar baglantisi.
 //
-// Bu turda grup/zaman alanlari YOK (spec S12.1: motor tarafi Dilim 4'e
-// kadar yok, erken eklemek panelde calismayan bir secenek gosterirdi).
+// grup/zaman alanlarinin degerleri Gruplar ve Zaman planlari sekmelerinden
+// gelir (ID ile); listeler kurallarla birlikte yuklenir (spec S12.4).
 
 const BOS_KOSUL = { combinator: 'and', rules: [] }
 
@@ -35,6 +35,14 @@ const ESIT_OPERATORS = [
 const IP_OPERATORS = [
   { name: 'inCIDR', label: 'şu ağda' },
   { name: '=', label: 'eşittir' },
+]
+const GRUP_OPERATORS = [
+  { name: '=', label: 'üyesi' },
+  { name: '!=', label: 'üyesi değil' },
+]
+const ZAMAN_OPERATORS = [
+  { name: 'icinde', label: 'içinde' },
+  { name: 'disinda', label: 'dışında' },
 ]
 
 const RQB_KOMBINATORLER = [
@@ -67,6 +75,8 @@ const AKSIYON_ACIKLAMA =
 export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = [] }) {
   const [kurallar, setKurallar] = useState([])
   const [yonlendirmeler, setYonlendirmeler] = useState([])
+  const [gruplar, setGruplar] = useState([])
+  const [planlar, setPlanlar] = useState([])
   const [yukleniyor, setYukleniyor] = useState(true)
   const [degisti, setDegisti] = useState(false)
   const [durum, setDurum] = useState('')
@@ -87,13 +97,19 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
     { name: 'platform', label: 'Platform', operators: ESIT_OPERATORS, defaultOperator: '=' },
     { name: 'istemci_ulke', label: 'İstemci ülkesi', operators: ESIT_OPERATORS, defaultOperator: '=' },
     { name: 'cevap_ulke', label: 'Cevap ülkesi (sitenin barındığı yer)', operators: ESIT_OPERATORS, defaultOperator: '=' },
+    { name: 'grup', label: 'İstemci grubu', operators: GRUP_OPERATORS, defaultOperator: '=' },
+    { name: 'zaman', label: 'Zaman', operators: ZAMAN_OPERATORS, defaultOperator: 'icinde' },
   ], [])
 
   // DegerKutusu, kategoriler/platformlar'i RQB'nin OZEL deger
   // kutusuna KAPATIR -- RQB bu ek prop'lari kendisi taşımaz.
   const DegerKutusu = useCallback(
-    (props) => <KosulDegerKutusu {...props} kategoriler={kategoriler} platformlar={platformlar} />,
-    [kategoriler, platformlar],
+    (props) => (
+      <KosulDegerKutusu
+        {...props} kategoriler={kategoriler} platformlar={platformlar} gruplar={gruplar} planlar={planlar}
+      />
+    ),
+    [kategoriler, platformlar, gruplar, planlar],
   )
 
   const yukle = useCallback(async () => {
@@ -114,6 +130,11 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
       })
       setKurallar(kurallar)
       setYonlendirmeler(profil.yonlendirmeler ?? [])
+      // Gruplar/planlar yalnizca deger kutusu icin: yuklenemezse bos liste,
+      // kural listesi yine gorunur.
+      const [g, z] = await Promise.all([gruplariGetir().catch(() => []), planlariGetir().catch(() => [])])
+      setGruplar(g)
+      setPlanlar(z)
       setDegisti(eskiBicimVar)
       setHata('')
       setDurum('')
