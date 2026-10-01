@@ -5,6 +5,8 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/aydemirbrkay/coredns-lab/kural"
 	"github.com/aydemirbrkay/coredns-lab/redis"
@@ -151,6 +153,85 @@ func handleKurallar(depo kural.Depo) http.HandlerFunc {
 	}
 }
 
+// ulkeAlanlariVarsayilan, /api/ulkeler/<KOD>'da n verilmezse kac alan adi
+// donecegi (ust sinir redis.UlkeAlanlari'nda: 500).
+const ulkeAlanlariVarsayilan = 100
+
+// handleUlkeler, iki ucu uretir: /api/ulkeler (son 7 gunde her ulkeye
+// cozulen alan adi sayisi) ve /api/ulkeler/<KOD> (o ulkenin alan adlari,
+// en yeni once). Diger GET uclari gibi: backend erisilemezse 200 + [].
+func handleUlkeler(okuyucu redis.UlkeOkuyucu) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		kod := strings.ToUpper(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/ulkeler"), "/"))
+		if kod == "" {
+			dagilim := []redis.UlkeSayisi{}
+			if okuyucu != nil {
+				if d, ok := okuyucu.UlkeDagilimi(r.Context()); ok {
+					dagilim = d
+				}
+			}
+			jsonYaz(w, dagilim)
+			return
+		}
+		if !ulkeKoduMu(kod) {
+			http.Error(w, "gecersiz ulke kodu", http.StatusBadRequest)
+			return
+		}
+		n := ulkeAlanlariVarsayilan
+		if s := r.URL.Query().Get("n"); s != "" {
+			if v, err := strconv.Atoi(s); err == nil {
+				n = v
+			}
+		}
+		alanlar := []string{}
+		if okuyucu != nil {
+			if a, ok := okuyucu.UlkeAlanlari(r.Context(), kod, n); ok {
+				alanlar = a
+			}
+		}
+		jsonYaz(w, alanlar)
+	}
+}
+
+// handleAlanUlke, /api/alan-ulke?alan=<ad>: bir alan adinin son gorulen
+// ulkeleri. Alan adi kucuk harfe ve sondaki noktasiz bicime cevrilir
+// (haritaya o bicimde yaziliyor).
+func handleAlanUlke(okuyucu redis.UlkeOkuyucu) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		alan := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.URL.Query().Get("alan")), "."))
+		if alan == "" {
+			http.Error(w, "alan parametresi gerekli", http.StatusBadRequest)
+			return
+		}
+		ulkeler := []string{}
+		if okuyucu != nil {
+			if u, ok := okuyucu.AlanUlkeleri(r.Context(), alan); ok {
+				ulkeler = u
+			}
+		}
+		jsonYaz(w, struct {
+			Alan    string   `json:"alan"`
+			Ulkeler []string `json:"ulkeler"`
+		}{alan, ulkeler})
+	}
+}
+
+// ulkeKoduMu: iki BUYUK harf (Redis anahtarlari buyuk harfli).
+func ulkeKoduMu(s string) bool {
+	return len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z'
+}
+
+// jsonYaz, degeri JSON olarak yazar; kodlama hatasinda "[]".
+func jsonYaz(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	veri, err := json.Marshal(v)
+	if err != nil {
+		w.Write([]byte("[]"))
+		return
+	}
+	w.Write(veri)
+}
+
 // uclariBagla, tum HTTP yollarini tek yerde toplar. Yeni bir uc eklerken
 // (orn. /api/kurallar) yalnizca burasi ve yukaridaki desen degisir.
 func uclariBagla(mux *http.ServeMux, istemci *redis.Client, panel http.Handler) {
@@ -158,6 +239,9 @@ func uclariBagla(mux *http.ServeMux, istemci *redis.Client, panel http.Handler) 
 	mux.HandleFunc("/api/sorgular/temizle", handleTemizle(istemci))
 	mux.HandleFunc("/api/katalog", handleKatalog(istemci))
 	mux.HandleFunc("/api/kurallar", handleKurallar(istemci))
+	mux.HandleFunc("/api/ulkeler", handleUlkeler(istemci))
+	mux.HandleFunc("/api/ulkeler/", handleUlkeler(istemci))
+	mux.HandleFunc("/api/alan-ulke", handleAlanUlke(istemci))
 
 	// Kok EN SONA baglanir: ServeMux en uzun eslesen deseni sectigi icin
 	// sira aslinda onemli degil, ama okurken "once API, sonra statik"
