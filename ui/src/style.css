@@ -883,3 +883,14 @@ dialog#parola-kutu label, dialog#preset-kutu label, dialog#kategori-yeni-kutu la
   font-size: 12px;
 }
 .ulke-arama input { min-width: 14em; }
+
+/* -------------------------------------------------------------- gruplar */
+.grup-tablo td { vertical-align: top; }
+.grup-tablo input { width: 100%; min-width: 10em; }
+.grup-uyeleri {
+  width: 100%;
+  min-height: 4.5em;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+}

@@ -1,4 +1,4 @@
-// SEKMELER, gezinti seridindeki alti sekmenin tanimi. id/aria-controls
+// SEKMELER, gezinti seridindeki yedi sekmenin tanimi. id/aria-controls
 // degerleri eski index.html'dekiyle birebir ayni -- DOM karsilastirmali
 // dogrulama bunlara dayaniyor, degistirme.
 export const SEKMELER = [
@@ -6,8 +6,9 @@ export const SEKMELER = [
   { anahtar: 'kayitlar', etiket: 'Kayıtlar' },
   { anahtar: 'dns-kurallari', etiket: 'DNS sorgu kuralları' },
   { anahtar: 'siniflandirma', etiket: 'Kategori ve servisler' },
-  { anahtar: 'kullanicilar', etiket: 'Kullanıcılar' },
+  { anahtar: 'gruplar', etiket: 'Gruplar' },
   { anahtar: 'zaman-planlari', etiket: 'Zaman planları' },
+  { anahtar: 'kullanicilar', etiket: 'Kullanıcılar' },
 ]
 
 export default function Sekmeler({ aktif, onSec }) {

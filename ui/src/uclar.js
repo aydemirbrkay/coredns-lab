@@ -87,3 +87,29 @@ export async function alanUlkeleriGetir(alan) {
     return null
   }
 }
+
+// Gruplar ve zaman planlari: /api/kurallar ile ayni sozlesme. GET hatada
+// ATAR (sekme hata gosterir); POST basarisizsa govdedeki mesajla atar
+// (orn. "kural ... kosulu: grup "3" bulunamadi").
+async function listeGetir(yol) {
+  const cevap = await fetch(yol)
+  if (!cevap.ok) throw new Error(cevap.statusText)
+  return (await cevap.json()) || []
+}
+
+async function listeKaydet(yol, liste) {
+  const cevap = await fetch(yol, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(liste),
+  })
+  if (!cevap.ok) {
+    const govde = await cevap.text()
+    throw new Error(govde || cevap.statusText)
+  }
+}
+
+export const gruplariGetir = () => listeGetir('/api/gruplar')
+export const gruplariKaydet = (liste) => listeKaydet('/api/gruplar', liste)
+export const planlariGetir = () => listeGetir('/api/zamanplanlari')
+export const planlariKaydet = (liste) => listeKaydet('/api/zamanplanlari', liste)

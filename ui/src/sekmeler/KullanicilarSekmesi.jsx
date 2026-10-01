@@ -42,32 +42,6 @@ export default function KullanicilarSekmesi() {
 
       <section className="panelbox">
         <div className="panelbox-head">
-          <h2>Cihaz grupları</h2>
-          <span className="kova" data-ne="Bir gruba kural koymak, o gruptaki tüm cihazları kapsar. Tek bir cihazı ayırmak istersen Filtre atama sekmesinden ona ayrı kural koy — daha özgül olan kazanır.">misafir / admin / çalışan</span>
-        </div>
-        <div className="tablewrap">
-          <table className="grid">
-            <thead>
-              <tr><th></th><th>İstemci IP</th><th>Ad</th><th>Grup</th></tr>
-            </thead>
-            <tbody id="cihazgrup-listesi"></tbody>
-          </table>
-        </div>
-        <div className="filtreler">
-          <label>Seçilenleri ata
-            <select id="cihazgrup-toplu" defaultValue="">
-              <option value="">— grup seç —</option>
-              <option value="misafir">misafir</option>
-              <option value="admin">admin</option>
-              <option value="calisan">çalışan</option>
-            </select>
-          </label>
-          <button id="cihazgrup-uygula" className="ghost">Uygula</button>
-        </div>
-      </section>
-
-      <section className="panelbox">
-        <div className="panelbox-head">
           <h2>Gizli cihazlar</h2>
           <button id="gizli-yenile" className="ghost">Yenile</button>
         </div>
