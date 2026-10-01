@@ -2274,7 +2274,7 @@ await kontrol('panelden yeni grup kaydedilir', async () => {
 
 await sayfa.getByRole('tab', { name: 'Zaman planları' }).click()
 await kontrol('planlar listede, birlesik icerigi uye adlari', async () => {
-  await sayfa.locator('#zp-liste tr', { hasText: 'her an' }).waitFor()
+  await sayfa.locator('#zp-liste tr', { hasText: 'her an' }).first().waitFor()
   const ikisi = await sayfa.locator('#zp-liste tr', { hasText: 'ikisi' }).innerText()
   if (!ikisi.includes('her an + simdi degil')) throw new Error(ikisi)
 })
