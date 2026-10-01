@@ -85,6 +85,8 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
     { name: 'istemci_ip', label: 'İstemci IP', operators: IP_OPERATORS, defaultOperator: 'inCIDR' },
     { name: 'kategori', label: 'Kategori', operators: ESIT_OPERATORS, defaultOperator: '=' },
     { name: 'platform', label: 'Platform', operators: ESIT_OPERATORS, defaultOperator: '=' },
+    { name: 'istemci_ulke', label: 'İstemci ülkesi', operators: ESIT_OPERATORS, defaultOperator: '=' },
+    { name: 'cevap_ulke', label: 'Cevap ülkesi (sitenin barındığı yer)', operators: ESIT_OPERATORS, defaultOperator: '=' },
   ], [])
 
   // DegerKutusu, kategoriler/platformlar'i RQB'nin OZEL deger

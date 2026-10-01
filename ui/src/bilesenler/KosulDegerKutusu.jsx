@@ -1,10 +1,22 @@
 import { useEffect, useRef } from 'react'
 
+import { ULKELER, bayrak } from '../ulke.js'
+
+// Ulke alanlarinin ipuclari (spec GeoIP S2.8): NOT tuzagini da anlatir --
+// sunucu "degil" altindaki ulke kosulunu zaten reddediyor (S5 not 3).
+const CEVAP_ULKE_IPUCU =
+  "Yanıt geldikten sonra değerlendirilir: IP'lerden herhangi biri bu ülkedeyse eşleşir. " +
+  "Ülkesi bilinmeyen yanıtlar (IP içermeyen, yerel IP) hiçbir ülke koşuluyla eşleşmez. " +
+  "'değil' grubunda kullanılamaz; bunun yerine 'eşit değil' seç."
+const ISTEMCI_ULKE_IPUCU =
+  'Yerel ağdaki cihazların ülkesi yoktur: bu alan yalnızca internetten gelen sorgularda eşleşir. ' +
+  "'değil' grubunda kullanılamaz; bunun yerine 'eşit değil' seç."
+
 // KosulDegerKutusu, react-querybuilder'in OZEL deger duzenleyicisi
 // (controlElements.valueEditor). Eski KuralKutusu.jsx'teki degerKutusu
 // fonksiyonunun AYNI davranisi, RQB'ye tasinmis hali: kategori/platform
 // katalogdan acilir liste, istemci_ip operatore gore CIDR/duz-IP,
-// digerleri serbest metin.
+// istemci_ulke/cevap_ulke ulke listesi (ipucuyla), digerleri serbest metin.
 export default function KosulDegerKutusu({ field, operator, value, handleOnChange, kategoriler, platformlar }) {
   const oncekiOperatorRef = useRef(operator)
 
@@ -45,6 +57,25 @@ export default function KosulDegerKutusu({ field, operator, value, handleOnChang
             data-ne="Bu koşul, katalogda kaydı olmayan alan adlarını da yakalar. Tek başına kullanma; bir 'eşittir' ya da 'alan adı' koşuluyla birlikte kullan."
           >⚠</span>
         )}
+      </span>
+    )
+  }
+
+  if (field === 'istemci_ulke' || field === 'cevap_ulke') {
+    // Sunucu degeri kucuk harfle saklar ("de"); liste BUYUK harf kod tutar.
+    return (
+      <span className="kosul-deger-kutusu">
+        <select
+          value={String(value ?? '').toUpperCase()}
+          aria-label="Değer"
+          onChange={(e) => handleOnChange(e.target.value)}
+        >
+          <option value="">— ülke seç —</option>
+          {ULKELER.map(({ kod, ad }) => (
+            <option key={kod} value={kod}>{bayrak(kod)} {ad} ({kod})</option>
+          ))}
+        </select>
+        <span className="kova" data-ne={field === 'cevap_ulke' ? CEVAP_ULKE_IPUCU : ISTEMCI_ULKE_IPUCU}>ⓘ</span>
       </span>
     )
   }
