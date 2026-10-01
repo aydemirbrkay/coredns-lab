@@ -2,6 +2,7 @@ package sorgukaydi
 
 import (
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
@@ -15,6 +16,10 @@ import (
 func init() { plugin.Register("sorgukaydi", setup) }
 
 var log = clog.NewWithPlugin("sorgukaydi")
+
+// budamaBasladi: ogrenilmis ulke haritasinin budamasi surec basina TEK
+// arka plan isinde; her sunucu blogu ayri setup'tan gecse de.
+var budamaBasladi atomic.Bool
 
 const varsayilanRedisAdresi = redis.VarsayilanAdres
 
@@ -75,6 +80,10 @@ func setup(c *caddy.Controller) error {
 	// KatalogOnbellek kendi ic Client'ini tutuyor; go-redis havuzlari
 	// ucuz oldugu icin paylasima gerek yok, basitlik tercih edildi.
 	canliIstemci := redis.Yeni(a.redisAdresi)
+	// Budama sorgu yolunda DEGIL, burada (spec GeoIP S5 not 2).
+	if budamaBasladi.CompareAndSwap(false, true) {
+		go canliIstemci.BudamaDongusu()
+	}
 	katalog := redis.YeniKatalogOnbellek(a.redisAdresi)
 
 	// Arsiv yazicisi interface olarak tutulur: kimlik okunamazsa nil

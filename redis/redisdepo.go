@@ -126,6 +126,7 @@ func (c *Client) KaydiYaz(ctx context.Context, kayit CanliKayit) {
 	pipe := c.rdb.TxPipeline()
 	pipe.LPush(ctx, CanliAnahtari, veri)
 	pipe.LTrim(ctx, CanliAnahtari, 0, canliKapasite-1)
+	ulkeYazimlari(ctx, pipe, kayit)
 	pipe.Exec(ctx)
 }
 
