@@ -8,6 +8,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/aydemirbrkay/coredns-lab/internal/arsiv"
+	"github.com/aydemirbrkay/coredns-lab/internal/geoflag"
 	"github.com/aydemirbrkay/coredns-lab/internal/karar"
 	"github.com/aydemirbrkay/coredns-lab/internal/sorgubaglam"
 	"github.com/aydemirbrkay/coredns-lab/redis"
@@ -57,6 +59,7 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 		}
 	}
 	qc := sorgubaglam.YeniQueryContext(qname, net.ParseIP(state.IP()), kayitliKategori, kayitliPlatform)
+	qc.IstemciUlke = istemciUlkesi(state.IP())
 	ctx = sorgubaglam.Ekle(ctx, &qc)
 
 	// *karar.Karar tasiyicisi NextOrFailure'dan ONCE ctx'e konur --
@@ -93,16 +96,25 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 			sonucKodu = rcode
 		}
 
+		// Engellenen sorguda istemciye 0.0.0.0 gider; kural cozumlediyse
+		// engeli tetikleyen GERCEK ulke kaydedilir (spec GeoIP S2.6).
+		ulkeler := qc.CevapUlkeleri
+		if !qc.CevapCozuldu {
+			ulkeler = geoflag.Varsayilan().MesajUlkeleri(rec.Msg)
+		}
+
 		kayit := redis.CanliKayit{
-			Zaman:    time.Now(),
-			Cihaz:    state.IP(),
-			Tip:      dns.TypeToString[state.QType()],
-			Alan:     qname,
-			Kategori: qc.Kategori,
-			Platform: qc.Platform,
-			Sonuc:    dns.RcodeToString[sonucKodu],
-			Karar:    kararDegeri,
-			Ipler:    ipStrings(ipler),
+			Zaman:       time.Now(),
+			Cihaz:       state.IP(),
+			Tip:         dns.TypeToString[state.QType()],
+			Alan:        qname,
+			Kategori:    qc.Kategori,
+			Platform:    qc.Platform,
+			Sonuc:       dns.RcodeToString[sonucKodu],
+			Karar:       kararDegeri,
+			Ipler:       ipStrings(ipler),
+			Ulke:        strings.ToUpper(strings.Join(ulkeler, ",")),
+			IstemciUlke: strings.ToUpper(qc.IstemciUlke),
 		}
 		if p.CanliYazici != nil {
 			go p.CanliYazici.KaydiYaz(context.WithoutCancel(ctx), kayit)
@@ -141,4 +153,18 @@ func answerIPler(m *dns.Msg) []net.IP {
 		}
 	}
 	return ipler
+}
+
+// istemciUlkesi, istemci IP'sinin ulke kodunu (KUCUK harf, kural icin)
+// doner; LAN adreslerinde ve GeoIP kapaliyken bos.
+func istemciUlkesi(ip string) string {
+	adres, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ""
+	}
+	kod, ok := geoflag.Varsayilan().Lookup(adres.Unmap())
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(kod)
 }

@@ -78,6 +78,11 @@ type CanliKayit struct {
 	Sonuc    string    `json:"sonuc"`
 	Karar    string    `json:"karar"`
 	Ipler    []string  `json:"ipler"`
+	// Ulke, cevap IP'lerinin ulke kodlari: BUYUK harf, tekil, virgulle
+	// ("DE,US"); bilinmiyorsa bos (spec GeoIP S2.6).
+	Ulke string `json:"ulke"`
+	// IstemciUlke, istemci IP'sinin ulkesi (BUYUK harf); LAN'da bos.
+	IstemciUlke string `json:"istemci_ulke"`
 }
 
 // CanliYazici, canlı sorgu satırı yazan tür. KaydiYaz senkron çalışır --

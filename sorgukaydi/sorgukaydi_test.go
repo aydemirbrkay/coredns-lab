@@ -3,6 +3,8 @@ package sorgukaydi
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -11,7 +13,9 @@ import (
 	"github.com/coredns/coredns/plugin/test"
 	"github.com/miekg/dns"
 
+	"github.com/aydemirbrkay/coredns-lab/internal/geoflag"
 	"github.com/aydemirbrkay/coredns-lab/internal/karar"
+	"github.com/aydemirbrkay/coredns-lab/internal/sorgubaglam"
 	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
@@ -363,5 +367,94 @@ func TestServeDNSArsiveKaydiGonderir(t *testing.T) {
 	k := arsiv.kayitlar[0]
 	if k.Alan != "arsivlenen.com" || k.Sonuc != "NXDOMAIN" || k.Karar != karar.Allow || k.Tip != "A" {
 		t.Errorf("arsiv kaydi beklenmedik: %+v", k)
+	}
+}
+
+// Fixture: 81.2.69.142 -> GB, 89.160.20.112 -> SE.
+func geoFixtureYukle(t *testing.T) {
+	t.Helper()
+	veri, err := os.ReadFile(filepath.Join("..", "internal", "geoflag", "testdata", "GeoIP2-Country-Test.mmdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := geoflag.Varsayilan().Reload(veri); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { geoflag.Varsayilan().Close() })
+}
+
+// aNext, sorulan ada verilen A adresiyle cevap veren alt eklenti.
+func aNext(ip string) test.HandlerFunc {
+	return func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		rr, _ := dns.NewRR(r.Question[0].Name + " 60 IN A " + ip)
+		m.Answer = []dns.RR{rr}
+		w.WriteMsg(m)
+		return dns.RcodeSuccess, nil
+	}
+}
+
+func TestServeDNSKayitCevapUlkesiniYazar(t *testing.T) {
+	geoFixtureYukle(t)
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: aNext("81.2.69.142"), Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+	r := new(dns.Msg)
+	r.SetQuestion("ornek.com.", dns.TypeA)
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	kayit := birKayitBekle(t, yazici.geldi)
+	// Varsayilan test yazicisinin istemcisi 10.240.0.1 (LAN): ulkesi yok.
+	if kayit.Ulke != "GB" || kayit.IstemciUlke != "" {
+		t.Fatalf("Ulke=%q IstemciUlke=%q, beklenen GB/bos", kayit.Ulke, kayit.IstemciUlke)
+	}
+}
+
+// Istemci ulkesi NextOrFailure'dan ONCE baglama (kucuk harf, kural icin)
+// ve kayda (BUYUK harf) girer.
+func TestServeDNSIstemciUlkesiBaglamaVeKaydaGirer(t *testing.T) {
+	geoFixtureYukle(t)
+	var gorulen string
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		if qc := sorgubaglam.Oku(ctx); qc != nil {
+			gorulen = qc.IstemciUlke
+		}
+		return aNext("81.2.69.142")(ctx, w, r)
+	})
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+	r := new(dns.Msg)
+	r.SetQuestion("ornek.com.", dns.TypeA)
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{RemoteIP: "89.160.20.112"}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	if gorulen != "se" {
+		t.Fatalf("baglamdaki IstemciUlke = %q, beklenen se", gorulen)
+	}
+	if kayit := birKayitBekle(t, yazici.geldi); kayit.IstemciUlke != "SE" {
+		t.Fatalf("kayittaki IstemciUlke = %q, beklenen SE", kayit.IstemciUlke)
+	}
+}
+
+// kural tembel cozumleyip engellediyse istemciye 0.0.0.0 gider; kayda
+// engeli tetikleyen GERCEK ulke yazilmali.
+func TestServeDNSEngellenenSorgudaGercekUlkeYazilir(t *testing.T) {
+	geoFixtureYukle(t)
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		qc := sorgubaglam.Oku(ctx)
+		qc.CevapUlkeleri = []string{"de"}
+		qc.CevapCozuldu = true
+		return aNext("0.0.0.0")(ctx, w, r)
+	})
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+	r := new(dns.Msg)
+	r.SetQuestion("ornek.com.", dns.TypeA)
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	if kayit := birKayitBekle(t, yazici.geldi); kayit.Ulke != "DE" {
+		t.Fatalf("Ulke = %q, beklenen DE", kayit.Ulke)
 	}
 }
