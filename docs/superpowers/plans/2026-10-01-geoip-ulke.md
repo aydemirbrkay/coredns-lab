@@ -1631,7 +1631,6 @@ import (
 	"testing"
 
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
-	"github.com/coredns/coredns/plugin/pkg/nonwriter"
 	"github.com/coredns/coredns/plugin/test"
 	"github.com/miekg/dns"
 
@@ -1654,26 +1653,31 @@ func geoFixtureYukle(t *testing.T) {
 }
 
 // sayanNext, zincirin asagisini (cache -> forward) taklit eder.
+//
+// Yakalanip yakalanmadigi DAVRANISLA olculur: yazdigi an yanit istemciye
+// (istemci kaydedicisine) ulasti mi? Yazici turune bakilamaz --
+// plugin.NextOrFailure her hopta yaziciyi kendi pluginWriter'iyla sarar.
 type sayanNext struct {
-	cagri  int
-	ip     string // "" ise HICBIR SEY yazmaz
-	rcode  int    // yazilan mesajin rcode'u
-	donus  int
-	hata   error
-	yazici dns.ResponseWriter
+	cagri         int
+	ip            string // "" ise HICBIR SEY yazmaz
+	rcode         int    // yazilan mesajin rcode'u
+	donus         int
+	hata          error
+	istemci       *dnstest.Recorder
+	dogrudanYazdi bool
 }
 
 func (s *sayanNext) Name() string { return "sayan" }
 
 func (s *sayanNext) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
 	s.cagri++
-	s.yazici = w
 	if s.ip != "" {
 		m := new(dns.Msg)
 		m.SetRcode(r, s.rcode)
 		rr, _ := dns.NewRR(r.Question[0].Name + " 60 IN A " + s.ip)
 		m.Answer = []dns.RR{rr}
 		w.WriteMsg(m)
+		s.dogrudanYazdi = s.istemci != nil && s.istemci.Msg != nil
 	}
 	return s.donus, s.hata
 }
@@ -1704,6 +1708,7 @@ func tembelSorgu(next *sayanNext, istemciUlke string) tembelSonuc {
 	kd := &karar.Karar{}
 	ctx := karar.Ekle(sorgubaglam.Ekle(context.Background(), &qc), kd)
 	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	next.istemci = rec
 	rcode, err := Handler{Next: next}.ServeDNS(ctx, rec, r)
 	return tembelSonuc{rec: rec, rcode: rcode, err: err, karar: kd, qc: &qc}
 }
@@ -1735,8 +1740,8 @@ func TestTembelUlkeKuraliYokkenNextYakalamasizBirKezCagrilir(t *testing.T) {
 	if next.cagri != 1 {
 		t.Fatalf("next %d kez cagrildi", next.cagri)
 	}
-	if _, yakalayici := next.yazici.(*nonwriter.Writer); yakalayici {
-		t.Fatal("ulke kurali yokken yanit yakalanmamali")
+	if !next.dogrudanYazdi {
+		t.Fatal("ulke kurali yokken yanit dogrudan istemciye gitmeli, yakalanmamali")
 	}
 	if ip := ilkA(t, s.rec.Msg); ip != "81.2.69.142" {
 		t.Fatalf("yanit = %s", ip)
@@ -1751,8 +1756,8 @@ func TestTembelCevapUlkeEslesinceEngellerYakalananiAtar(t *testing.T) {
 	if next.cagri != 1 {
 		t.Fatalf("next %d kez cagrildi", next.cagri)
 	}
-	if _, yakalayici := next.yazici.(*nonwriter.Writer); !yakalayici {
-		t.Fatal("cevap_ulke kurali icin yanit YAKALANMALIYDI")
+	if next.dogrudanYazdi {
+		t.Fatal("cevap_ulke kurali icin yanit YAKALANMALIYDI (istemciye dogrudan gitti)")
 	}
 	if ip := ilkA(t, s.rec.Msg); ip != "0.0.0.0" {
 		t.Fatalf("engellenen yanit %s, beklenen 0.0.0.0", ip)

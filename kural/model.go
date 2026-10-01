@@ -51,6 +51,11 @@ type Kural struct {
 	BlockBicimi string `json:"block_bicimi,omitempty"`
 	HedefID     int    `json:"hedef_id,omitempty"`
 	Kosul       Dugum  `json:"kosul"`
+
+	// cevapGerekli, kosul agacinda cevap_ulke yapragi olup olmadigi.
+	// ayristirVeDogrula ACILISTA hesaplar; Handler bu kurala gelince
+	// yaniti cozer (spec GeoIP S2.5). Disa aktarilmaz, JSON'a girmez.
+	cevapGerekli bool
 }
 
 // Profil, TEK profilin (spec S13: coklu profil yok) tam icerigi.

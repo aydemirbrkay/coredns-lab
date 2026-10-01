@@ -5,8 +5,10 @@ import (
 	"strconv"
 
 	"github.com/coredns/coredns/plugin"
+	"github.com/coredns/coredns/plugin/pkg/nonwriter"
 	"github.com/miekg/dns"
 
+	"github.com/aydemirbrkay/coredns-lab/internal/geoflag"
 	"github.com/aydemirbrkay/coredns-lab/internal/karar"
 	"github.com/aydemirbrkay/coredns-lab/internal/sorgubaglam"
 )
@@ -30,8 +32,43 @@ func (h Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 		return plugin.NextOrFailure(h.Name(), h.Next, ctx, w, r)
 	}
 
+	// Tembel cozumleme (spec GeoIP S2.5): cevap_ulke iceren bir kurala
+	// gelinince sorgu zincirin asagisina (cache -> forward) gonderilir ama
+	// yanit istemciye YAZILMAZ, yakalanir. Upstream'e EN FAZLA BIR KEZ
+	// gidilir; ulke kuralina ulasmayan sorgular hic etkilenmez.
+	var yakalanan *nonwriter.Writer
+	var yRcode int
+	var yErr error
+	coz := func() {
+		if yakalanan != nil {
+			return
+		}
+		yakalanan = nonwriter.New(w)
+		yRcode, yErr = plugin.NextOrFailure(h.Name(), h.Next, ctx, yakalanan, r)
+		qc.CevapUlkeleri = geoflag.Varsayilan().MesajUlkeleri(yakalanan.Msg)
+		qc.CevapCozuldu = true
+	}
+	// devam: izin ver ya da eslesme yok. Cozulduyse yakalanan YAZILIR,
+	// zincir IKINCI KEZ cagrilmaz.
+	devam := func() (int, error) {
+		if yakalanan == nil {
+			return plugin.NextOrFailure(h.Name(), h.Next, ctx, w, r)
+		}
+		if yakalanan.Msg != nil {
+			w.WriteMsg(yakalanan.Msg)
+			// YAZDIYSAK RcodeSuccess: alt eklentinin kodu ClientWrite disi
+			// olsaydi sunucu ikinci bir paket yazardi (spec GeoIP S5 not 1).
+			// Gercek rcode Msg.Rcode'da; sorgukaydi rec'ten okur.
+			return dns.RcodeSuccess, nil
+		}
+		return yRcode, yErr // yazilmadi (orn. forward SERVFAIL): sunucu yazar
+	}
+
 	for i := range pol.Kurallar {
 		k := &pol.Kurallar[i]
+		if k.cevapGerekli {
+			coz()
+		}
 		if !k.Kosul.Degerlendir(qc) {
 			continue
 		}
@@ -45,9 +82,10 @@ func (h Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 		}
 
 		if k.Aksiyon == Allow {
-			return plugin.NextOrFailure(h.Name(), h.Next, ctx, w, r)
+			return devam()
 		}
 
+		// engelle / yonlendir: yakalanan yanit (varsa) ATILIR.
 		var hedef *Yonlendirme
 		if k.Aksiyon == Yonlendir {
 			hedef = pol.Hedef(k.HedefID)
@@ -59,5 +97,5 @@ func (h Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 		return dns.RcodeSuccess, nil
 	}
 
-	return plugin.NextOrFailure(h.Name(), h.Next, ctx, w, r)
+	return devam()
 }
