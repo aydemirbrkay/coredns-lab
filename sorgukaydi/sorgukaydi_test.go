@@ -458,3 +458,25 @@ func TestServeDNSEngellenenSorgudaGercekUlkeYazilir(t *testing.T) {
 		t.Fatalf("Ulke = %q, beklenen DE", kayit.Ulke)
 	}
 }
+
+// zaman yapragi sorgunun anina bakar: sorgukaydi Simdi'yi NextOrFailure'dan
+// ONCE ve sorgu basina BIR KEZ doldurur (spec S3.7).
+func TestServeDNSSimdiBaglamaGirer(t *testing.T) {
+	var gorulen time.Time
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		if qc := sorgubaglam.Oku(ctx); qc != nil {
+			gorulen = qc.Simdi
+		}
+		return aNext("1.2.3.4")(ctx, w, r)
+	})
+	once := time.Now()
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}}
+	r := new(dns.Msg)
+	r.SetQuestion("ornek.com.", dns.TypeA)
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	if gorulen.Before(once) || time.Since(gorulen) > time.Minute {
+		t.Fatalf("Simdi = %v, sorgu anina yakin olmali", gorulen)
+	}
+}

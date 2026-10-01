@@ -60,6 +60,7 @@ func (p SorguKaydi) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.M
 	}
 	qc := sorgubaglam.YeniQueryContext(qname, net.ParseIP(state.IP()), kayitliKategori, kayitliPlatform)
 	qc.IstemciUlke = istemciUlkesi(state.IP())
+	qc.Simdi = time.Now()
 	ctx = sorgubaglam.Ekle(ctx, &qc)
 
 	// *karar.Karar tasiyicisi NextOrFailure'dan ONCE ctx'e konur --
