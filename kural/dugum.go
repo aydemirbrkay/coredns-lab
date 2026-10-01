@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 
 	clog "github.com/coredns/coredns/plugin/pkg/log"
@@ -42,6 +43,11 @@ type Dugum struct {
 	// Agi -- inCIDR VE "esittir" (tek IP /32 veya /128 olarak) icin,
 	// Bagla() icinde ACILISTA derlenir.
 	Agi *net.IPNet
+
+	// Grubu/Plan -- grup/zaman yapraklari icin, baglaIle'de ACILISTA
+	// derlenmis politikadan cozulur (spec S3.1). Deger bir ID'dir.
+	Grubu *Grup
+	Plan  *ZamanPlani
 }
 
 // UnmarshalJSON, RQB'nin urettigi JSON'u COZER (yalnizca bicimi).
@@ -129,10 +135,14 @@ func (d Dugum) MarshalJSON() ([]byte, error) {
 // Bagla, agactaki yapraklarin dis baglarini (CIDR, IP, subdomainOf
 // modu) cozer. Bozuk deger HATA dondurur, yutulmaz -- yukleme aninda
 // gurultulu, sorgu aninda sessiz ilkesi (spec S10).
-func (d *Dugum) Bagla() error {
+func (d *Dugum) Bagla() error { return d.baglaIle(nil, nil) }
+
+// baglaIle, Bagla'nin grup/zaman tablolariyla calisan hali: grup ve
+// zaman yapraklari verilen tablolardan cozulur; bulunamayan ID HATA.
+func (d *Dugum) baglaIle(gruplar map[int]*Grup, planlar map[int]*ZamanPlani) error {
 	if !d.YaprakMi {
 		for i := range d.Cocuklar {
-			if err := d.Cocuklar[i].Bagla(); err != nil {
+			if err := d.Cocuklar[i].baglaIle(gruplar, planlar); err != nil {
 				return err
 			}
 		}
@@ -197,6 +207,26 @@ func (d *Dugum) Bagla() error {
 		}
 		if d.Operator != "=" && d.Operator != "!=" {
 			log.Warningf("bilinmeyen %s operatoru: %q", d.Alan, d.Operator)
+		}
+
+	case "grup":
+		id, err := strconv.Atoi(d.Deger)
+		if err != nil || gruplar[id] == nil {
+			return fmt.Errorf("grup %q bulunamadi", d.Deger)
+		}
+		d.Grubu = gruplar[id]
+		if d.Operator != "=" && d.Operator != "!=" {
+			log.Warningf("bilinmeyen grup operatoru: %q", d.Operator)
+		}
+
+	case "zaman":
+		id, err := strconv.Atoi(d.Deger)
+		if err != nil || planlar[id] == nil {
+			return fmt.Errorf("zaman plani %q bulunamadi", d.Deger)
+		}
+		d.Plan = planlar[id]
+		if d.Operator != "icinde" && d.Operator != "disinda" {
+			log.Warningf("bilinmeyen zaman operatoru: %q", d.Operator)
 		}
 
 	default:
@@ -326,6 +356,27 @@ func (d *Dugum) yapragiDegerlendir(qc *sorgubaglam.QueryContext) bool {
 		case "!=":
 			return !herhangi
 		}
+
+	// grup: "=" UYELIK demektir (spec S5.2).
+	case "grup":
+		if d.Grubu == nil {
+			return false
+		}
+		uye := d.Grubu.Icerir(qc.IstemciIP)
+		if d.Operator == "!=" {
+			return !uye
+		}
+		return uye
+
+	case "zaman":
+		if d.Plan == nil {
+			return false
+		}
+		icinde := d.Plan.Icerir(qc.Simdi)
+		if d.Operator == "disinda" {
+			return !icinde
+		}
+		return icinde
 	}
 
 	return false // taninmayan alan/operator -- yuklemede uyari verildi (Bagla)

@@ -10,6 +10,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"time"
 )
 
 // QueryContext, kural agacinin degerlendirdigi TEK sorgunun bagalimi.
@@ -42,6 +43,10 @@ type QueryContext struct {
 	// bu durumda CevapUlkeleri'ni kayda yazar (engellenen sorguda istemciye
 	// giden 0.0.0.0 degil, engeli tetikleyen GERCEK ulke kaydedilsin).
 	CevapCozuldu bool
+
+	// Simdi, sorgunun ani -- SORGU BASINA BIR KEZ (sorgukaydi doldurur).
+	// Ayni agacin iki zaman yapragi farkli anlari gormesin (spec S3.7).
+	Simdi time.Time
 }
 
 // YeniQueryContext, ham qname'den normallestirilmis bir baglam kurar.
