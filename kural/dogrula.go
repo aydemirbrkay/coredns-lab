@@ -6,19 +6,25 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
 )
 
-// Depo, profilin HAM JSON'unu tasir. Tipler (Profil vb.) DEGIL --
-// redis paketinin bu tipleri TANIMASINI gerektirmemek icin (import
-// dongusu onlemi, spec S9). *redis.Client bu arayuzu YAPISAL olarak
-// (duck typing) karsilar.
+// Depo, politikanin uc parcasinin (profil, gruplar, planlar) HAM JSON'unu
+// tasir. Tipler (Profil vb.) DEGIL -- redis paketinin bu tipleri
+// TANIMASINI gerektirmemek icin (import dongusu onlemi, spec S9).
+// *redis.Client bu arayuzu YAPISAL olarak karsilar. Gruplar ve planlar
+// birer JSON DIZISI olarak gidip gelir.
 type Depo interface {
 	ProfilJSON(ctx context.Context) ([]byte, bool)
 	ProfilJSONYaz(ctx context.Context, veri []byte) error
+	GruplarJSON(ctx context.Context) ([]byte, bool)
+	GruplarJSONYaz(ctx context.Context, veri []byte) error
+	PlanlarJSON(ctx context.Context) ([]byte, bool)
+	PlanlarJSONYaz(ctx context.Context, veri []byte) error
 }
 
 // profilGoruldu, Redis'te bir profilin (acilista, ProfilBekle'de ya da
@@ -37,7 +43,15 @@ func YuklePolitika(ctx context.Context, dep Depo) error {
 		return nil
 	}
 	profilGoruldu.Store(true)
-	pol, err := ayristirVeDogrula(ham)
+	return politikayiYukle(ctx, dep, ham)
+}
+
+// politikayiYukle, kayitli profili Redis'teki gruplar ve planlarla
+// BIRLIKTE derleyip takas eder; gecersizse eskisi kalir (spec S10).
+func politikayiYukle(ctx context.Context, dep Depo, profilHam []byte) error {
+	gruplarHam, _ := dep.GruplarJSON(ctx)
+	planlarHam, _ := dep.PlanlarJSON(ctx)
+	pol, _, _, err := derle(profilHam, gruplarHam, planlarHam)
 	if err != nil {
 		return fmt.Errorf("profil yuklenemedi: %w", err)
 	}
@@ -67,46 +81,153 @@ func ProfilBekle(ctx context.Context, dep Depo, aralik time.Duration) {
 		if !varMi || profilGoruldu.Swap(true) {
 			continue
 		}
-		pol, err := ayristirVeDogrula(ham)
-		if err != nil {
-			log.Errorf("profil yuklenemedi: %v -- kurallar UYGULANMIYOR, panelden duzeltilip kaydedilene kadar her sey izinli", err)
+		if err := politikayiYukle(ctx, dep, ham); err != nil {
+			log.Errorf("%v -- kurallar UYGULANMIYOR, panelden duzeltilip kaydedilene kadar her sey izinli", err)
 			return
 		}
-		Takas(pol)
 		log.Infof("kayitli profil yuklendi (acilista Redis'te bulunamamisti)")
 		return
 	}
 }
 
-// ProfilKaydet, panelden gelen POST govdesini dogrular, basariliysa
-// Redis'e yazar ve RAM'e atomik takas eder. Dogrulama basarisizsa NE
-// Redis'e NE RAM'e hicbir sey yazilmaz (spec S12.2 "ya hepsi ya hicbiri").
+// Parca, politikanin panelden AYRI AYRI kaydedilen uc parcasi.
+type Parca int
+
+const (
+	ParcaProfil Parca = iota
+	ParcaGruplar
+	ParcaPlanlar
+)
+
+// kaydetKilit, kayitlari SIRALAR: iki eszamanli kayit (orn. grup silme +
+// o gruba bakan kural ekleme) birbirinin ESKI halini okuyup birlikte
+// gecersiz bir duruma yazmasin.
+var kaydetKilit sync.Mutex
+
+// ProfilKaydet, GruplarKaydet, PlanlarKaydet: panelin uc POST'u. Dogrulama
+// basarisizsa NE Redis'e NE RAM'e hicbir sey yazilmaz (spec S12.2).
 func ProfilKaydet(ctx context.Context, dep Depo, ham []byte) error {
-	pol, err := ayristirVeDogrula(ham)
+	return kaydet(ctx, dep, ParcaProfil, ham)
+}
+
+func GruplarKaydet(ctx context.Context, dep Depo, ham []byte) error {
+	return kaydet(ctx, dep, ParcaGruplar, ham)
+}
+
+func PlanlarKaydet(ctx context.Context, dep Depo, ham []byte) error {
+	return kaydet(ctx, dep, ParcaPlanlar, ham)
+}
+
+// kaydet, degisen parcayi digerlerinin Redis'teki MEVCUT halleriyle
+// BIRLIKTE derler (bir grup silinince ona bakan kural da yakalanir).
+// Gecerliyse YALNIZCA degisen parca -- normallestirilmis haliyle --
+// yazilir ve politika tek isaretcide takas edilir (spec S9.2).
+func kaydet(ctx context.Context, dep Depo, parca Parca, ham []byte) error {
+	kaydetKilit.Lock()
+	defer kaydetKilit.Unlock()
+
+	profilHam, _ := dep.ProfilJSON(ctx)
+	gruplarHam, _ := dep.GruplarJSON(ctx)
+	planlarHam, _ := dep.PlanlarJSON(ctx)
+	switch parca {
+	case ParcaProfil:
+		profilHam = ham
+	case ParcaGruplar:
+		gruplarHam = ham
+	case ParcaPlanlar:
+		planlarHam = ham
+	}
+
+	pol, gruplar, planlar, err := derle(profilHam, gruplarHam, planlarHam)
 	if err != nil {
 		return err
 	}
 
-	// Yonlendirmeler FILTRELENMIS (ayristirVeDogrula icinde, spec S3.4)
-	// -- Redis'e admin'in gonderdigi HAM govde degil, temizlenmis govde
-	// yazilir.
-	temizHam, err := json.Marshal(pol)
-	if err != nil {
-		return fmt.Errorf("profil serilestirilemedi: %w", err)
+	// Yonlendirmeler FILTRELENMIS, uyeler/adlar KIRPILMIS: Redis'e
+	// admin'in gonderdigi HAM govde degil, temizlenmis govde yazilir.
+	var veri []byte
+	switch parca {
+	case ParcaProfil:
+		veri, err = json.Marshal(pol)
+	case ParcaGruplar:
+		veri, err = json.Marshal(gruplar)
+	case ParcaPlanlar:
+		veri, err = json.Marshal(planlar)
 	}
-	if err := dep.ProfilJSONYaz(ctx, temizHam); err != nil {
+	if err != nil {
+		return fmt.Errorf("serilestirilemedi: %w", err)
+	}
+	switch parca {
+	case ParcaProfil:
+		err = dep.ProfilJSONYaz(ctx, veri)
+	case ParcaGruplar:
+		err = dep.GruplarJSONYaz(ctx, veri)
+	case ParcaPlanlar:
+		err = dep.PlanlarJSONYaz(ctx, veri)
+	}
+	if err != nil {
 		return fmt.Errorf("redis'e yazilamadi: %w", err)
 	}
 
-	profilGoruldu.Store(true)
+	if parca == ParcaProfil {
+		profilGoruldu.Store(true)
+	}
 	Takas(pol)
 	return nil
 }
 
-// ayristirVeDogrula, HAM JSON'u coker, derler ve spec S12.2'nin TAM
-// listesini uygular. Basarili donerse pol TAMAMEN derlenmis ve
-// Takas'a hazirdir.
+// derle, uc parcayi BIRLIKTE derler: once gruplar ve planlar, sonra
+// profilin agaci onlara baglanir. Bos parca bos sayilir. Herhangi biri
+// gecersizse ya da profil olmayan bir grup/plana bakiyorsa HATA (S10).
+func derle(profilHam, gruplarHam, planlarHam []byte) (*Profil, []Grup, []ZamanPlani, error) {
+	gruplarListe := []Grup{}
+	if len(gruplarHam) > 0 {
+		if err := json.Unmarshal(gruplarHam, &gruplarListe); err != nil {
+			return nil, nil, nil, fmt.Errorf("gruplar JSON gecersiz: %w", err)
+		}
+	}
+	if gruplarListe == nil {
+		gruplarListe = []Grup{}
+	}
+	gruplar, err := gruplariDerle(gruplarListe)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	planlarListe := []ZamanPlani{}
+	if len(planlarHam) > 0 {
+		if err := json.Unmarshal(planlarHam, &planlarListe); err != nil {
+			return nil, nil, nil, fmt.Errorf("planlar JSON gecersiz: %w", err)
+		}
+	}
+	if planlarListe == nil {
+		planlarListe = []ZamanPlani{}
+	}
+	planlar, err := planlariDerle(planlarListe)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	if len(profilHam) == 0 {
+		profilHam = []byte(`{"ad":"varsayilan","yonlendirmeler":[],"kurallar":[]}`)
+	}
+	pol, err := profiliDerle(profilHam, gruplar, planlar)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return pol, gruplarListe, planlarListe, nil
+}
+
+// ayristirVeDogrula, profili grup/plan tablosu OLMADAN derler (grup/zaman
+// yapragi varsa hata). Yalnizca profil-icin testler kullanir.
 func ayristirVeDogrula(ham []byte) (*Profil, error) {
+	return profiliDerle(ham, nil, nil)
+}
+
+// profiliDerle, HAM profil JSON'unu coker, verilen grup/plan tablolarina
+// baglayarak derler ve spec S12.2'nin TAM listesini uygular. Basarili
+// donerse pol TAMAMEN derlenmis ve Takas'a hazirdir.
+func profiliDerle(ham []byte, gruplar map[int]*Grup, planlar map[int]*ZamanPlani) (*Profil, error) {
 	var p Profil
 	if err := json.Unmarshal(ham, &p); err != nil {
 		return nil, fmt.Errorf("profil JSON gecersiz: %w", err)
@@ -142,7 +263,7 @@ func ayristirVeDogrula(ham []byte) (*Profil, error) {
 		if k.Aksiyon == Yonlendir {
 			kullanilanHedefler[k.HedefID] = true
 		}
-		if err := k.Kosul.Bagla(); err != nil {
+		if err := k.Kosul.baglaIle(gruplar, planlar); err != nil {
 			return nil, fmt.Errorf("kural %q kosulu: %w", k.Ad, err)
 		}
 		if err := k.Kosul.ulkeNotKontrol(false); err != nil {

@@ -13,6 +13,8 @@ type esZamanliDepo struct {
 	mu    sync.Mutex
 	govde []byte
 	varMi bool
+
+	gruplar, planlar []byte
 }
 
 func (s *esZamanliDepo) ProfilJSON(ctx context.Context) ([]byte, bool) {
@@ -26,6 +28,29 @@ func (s *esZamanliDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
 	s.govde, s.varMi = veri, true
 	return nil
 }
+func (s *esZamanliDepo) GruplarJSON(context.Context) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gruplar, s.gruplar != nil
+}
+func (s *esZamanliDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gruplar = veri
+	return nil
+}
+func (s *esZamanliDepo) PlanlarJSON(context.Context) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.planlar, s.planlar != nil
+}
+func (s *esZamanliDepo) PlanlarJSONYaz(_ context.Context, veri []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.planlar = veri
+	return nil
+}
+
 func (s *esZamanliDepo) koy(govde []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
