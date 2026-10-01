@@ -244,3 +244,56 @@ func TestHandleAlanUlkeAlanYoksa400(t *testing.T) {
 		t.Fatalf("durum = %d, beklenen 400", k.Code)
 	}
 }
+
+func postIstegi(t *testing.T, h http.HandlerFunc, yol, govde, tip string) *httptest.ResponseRecorder {
+	t.Helper()
+	istek := httptest.NewRequest(http.MethodPost, yol, strings.NewReader(govde))
+	istek.Header.Set("Content-Type", tip)
+	kaydedici := httptest.NewRecorder()
+	h(kaydedici, istek)
+	return kaydedici
+}
+
+func TestHandleGruplarGetBosDizi(t *testing.T) {
+	if govde := getIstegi(t, handleGruplar(&sahteDepo{}), "/api/gruplar").Body.String(); govde != "[]" {
+		t.Fatalf("govde = %q", govde)
+	}
+}
+
+func TestHandleGruplarPostGecerliListeyiYazar(t *testing.T) {
+	depo := &sahteDepo{}
+	k := postIstegi(t, handleGruplar(depo), "/api/gruplar", `[{"id":1,"ad":"misafir","uyeler":["10.0.0.0/24"]}]`, "application/json")
+	if k.Code != http.StatusOK || !strings.Contains(string(depo.sonGruplar), "misafir") {
+		t.Fatalf("durum=%d yazilan=%s", k.Code, depo.sonGruplar)
+	}
+}
+
+func TestHandleGruplarPostBozukUye400(t *testing.T) {
+	depo := &sahteDepo{}
+	k := postIstegi(t, handleGruplar(depo), "/api/gruplar", `[{"id":1,"ad":"a","uyeler":["kotu"]}]`, "application/json")
+	if k.Code != http.StatusBadRequest || depo.sonGruplar != nil {
+		t.Fatalf("durum=%d yazilan=%s, beklenen 400/hicbir sey", k.Code, depo.sonGruplar)
+	}
+}
+
+func TestHandleGruplarPostJSONOlmayan415(t *testing.T) {
+	k := postIstegi(t, handleGruplar(&sahteDepo{}), "/api/gruplar", `[]`, "text/plain")
+	if k.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("durum = %d, beklenen 415", k.Code)
+	}
+}
+
+func TestHandleZamanPlanlariPostGecerliListeyiYazar(t *testing.T) {
+	depo := &sahteDepo{}
+	govde := `[{"id":1,"ad":"ders","tur":"tekil","gunler":["pzt"],"baslangic":"08:30","bitis":"16:00"}]`
+	k := postIstegi(t, handleZamanPlanlari(depo), "/api/zamanplanlari", govde, "application/json")
+	if k.Code != http.StatusOK || !strings.Contains(string(depo.sonPlanlar), "ders") {
+		t.Fatalf("durum=%d yazilan=%s govde=%s", k.Code, depo.sonPlanlar, k.Body.String())
+	}
+}
+
+func TestHandleZamanPlanlariGetDepoNilIkenBosDizi(t *testing.T) {
+	if govde := getIstegi(t, handleZamanPlanlari(nil), "/api/zamanplanlari").Body.String(); govde != "[]" {
+		t.Fatalf("govde = %q", govde)
+	}
+}

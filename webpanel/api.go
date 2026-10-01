@@ -1,6 +1,7 @@
 package webpanel
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"mime"
@@ -100,24 +101,26 @@ func handleKatalog(listeleyici redis.KatalogListeleyici) http.HandlerFunc {
 // dondurdugu govde -- kural.Profil{}'in sifir degeriyle AYNI bicim.
 const bosProfilJSON = `{"ad":"varsayilan","yonlendirmeler":[],"kurallar":[]}`
 
-// handleKurallar, /api/kurallar uc noktasini uretir. depo nil olabilir
-// (Redis kapali) -- GET bos profil doner, POST 503 ile basarisiz olur.
+// parcaUcu, /api/kurallar, /api/gruplar ve /api/zamanplanlari'nin ORTAK
+// davranisi. depo nil olabilir (Redis kapali): GET bos varsayilani doner,
+// POST 503 ile basarisiz olur.
 //
 // Diger handle* fonksiyonlarinin aksine POST bir HATA KODU dondurebilir
-// (400/503): buradaki "hata" panelin degil KULLANICININ girdisinin
+// (400/415/503): buradaki "hata" panelin degil KULLANICININ girdisinin
 // gecersizligi -- panelin gostermesi gereken bir mesaj.
-func handleKurallar(depo kural.Depo) http.HandlerFunc {
+func parcaUcu(depo kural.Depo, oku func(kural.Depo, context.Context) ([]byte, bool), bos string,
+	kaydet func(context.Context, kural.Depo, []byte) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			if depo == nil {
-				w.Write([]byte(bosProfilJSON))
+				w.Write([]byte(bos))
 				return
 			}
-			ham, tamam := depo.ProfilJSON(r.Context())
+			ham, tamam := oku(depo, r.Context())
 			if !tamam {
-				w.Write([]byte(bosProfilJSON))
+				w.Write([]byte(bos))
 				return
 			}
 			w.Write(ham)
@@ -141,7 +144,7 @@ func handleKurallar(depo kural.Depo) http.HandlerFunc {
 				http.Error(w, "govde okunamadi", http.StatusBadRequest)
 				return
 			}
-			if err := kural.ProfilKaydet(r.Context(), depo, ham); err != nil {
+			if err := kaydet(r.Context(), depo, ham); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -151,6 +154,21 @@ func handleKurallar(depo kural.Depo) http.HandlerFunc {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	}
+}
+
+// handleKurallar, /api/kurallar: profil (kural listesi + adres defteri).
+func handleKurallar(depo kural.Depo) http.HandlerFunc {
+	return parcaUcu(depo, kural.Depo.ProfilJSON, bosProfilJSON, kural.ProfilKaydet)
+}
+
+// handleGruplar, /api/gruplar: cihaz gruplarinin TAM listesi (spec S12.4).
+func handleGruplar(depo kural.Depo) http.HandlerFunc {
+	return parcaUcu(depo, kural.Depo.GruplarJSON, "[]", kural.GruplarKaydet)
+}
+
+// handleZamanPlanlari, /api/zamanplanlari: zaman planlarinin TAM listesi.
+func handleZamanPlanlari(depo kural.Depo) http.HandlerFunc {
+	return parcaUcu(depo, kural.Depo.PlanlarJSON, "[]", kural.PlanlarKaydet)
 }
 
 // ulkeAlanlariVarsayilan, /api/ulkeler/<KOD>'da n verilmezse kac alan adi
@@ -239,6 +257,8 @@ func uclariBagla(mux *http.ServeMux, istemci *redis.Client, panel http.Handler) 
 	mux.HandleFunc("/api/sorgular/temizle", handleTemizle(istemci))
 	mux.HandleFunc("/api/katalog", handleKatalog(istemci))
 	mux.HandleFunc("/api/kurallar", handleKurallar(istemci))
+	mux.HandleFunc("/api/gruplar", handleGruplar(istemci))
+	mux.HandleFunc("/api/zamanplanlari", handleZamanPlanlari(istemci))
 	mux.HandleFunc("/api/ulkeler", handleUlkeler(istemci))
 	mux.HandleFunc("/api/ulkeler/", handleUlkeler(istemci))
 	mux.HandleFunc("/api/alan-ulke", handleAlanUlke(istemci))
