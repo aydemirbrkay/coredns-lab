@@ -7,6 +7,11 @@
 .:15353 {
     bind 127.0.0.1
 
+    ulke {
+        dosya GeoLite2-Country.mmdb
+        guncelle 24h
+    }
+
     sorgukaydi {
         openobserve http://127.0.0.1:5080 dns_sorgulari
     }

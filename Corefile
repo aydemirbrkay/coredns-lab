@@ -29,6 +29,14 @@ intersys.local:53 {
     # tutabiliyor. Arayuz adi kullaniliyor: IP degisse de calisir.
     bind Wi-Fi 127.0.0.1
 
+    # ulke: GeoLite2 ulke veritabani -- kural motorunun istemci_ulke/
+    # cevap_ulke kosullari ve kayittaki Ulke sutunu icin. MaxMind kimligi
+    # yanindaki geoip.env'de; gunde bir "degisti mi" denetlenir.
+    ulke {
+        dosya GeoLite2-Country.mmdb
+        guncelle 24h
+    }
+
     sorgukaydi {
         openobserve http://127.0.0.1:5080 dns_sorgulari
     }
