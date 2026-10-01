@@ -894,3 +894,27 @@ dialog#parola-kutu label, dialog#preset-kutu label, dialog#kategori-yeni-kutu la
   font-family: var(--mono);
   font-size: 12px;
 }
+
+/* --------------------------------------------- zaman plani diyaloglari */
+dialog.zp-kutu {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 20px;
+  width: min(460px, calc(100vw - 32px));
+}
+dialog.zp-kutu::backdrop { background: rgb(0 0 0 / 45%); }
+dialog.zp-kutu h2 { margin: 0; font-size: 14px; font-weight: 650; }
+dialog.zp-kutu form, dialog.zp-kutu .dialog-govde { display: flex; flex-direction: column; gap: 12px; }
+dialog.zp-kutu label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+dialog.zp-kutu fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+dialog.zp-kutu fieldset label { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }

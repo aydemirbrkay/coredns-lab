@@ -1,8 +1,10 @@
-// OLU DIYALOGLAR: bes <dialog>, hicbirinin backend'i yok ve hicbiri
+// OLU DIYALOGLAR: uc <dialog>, hicbirinin backend'i yok ve hicbiri
 // acilmiyor -- eski panelde de durum ayniydi. Markup index.html'den
-// birebir tasindi ki React'e geciste DOM degismesin.
+// birebir tasindi ki React'e geciste DOM degismesin. Zaman plani
+// diyaloglari (zp-tekil-kutu, zp-birlesik-kutu) canlandi; artik
+// ZamanPlanlariSekmesi.jsx'te.
 //
-// Hepsi tek dosyada: ayri ayri dosyalara boluneydi bes dosya da olu kod
+// Hepsi tek dosyada: ayri ayri dosyalara boluneydi uc dosya da olu kod
 // olurdu. <dialog> "open" olmadan display:none oldugu icin gorsel etkisi
 // sifir.
 export default function OluDiyaloglar() {
@@ -31,63 +33,6 @@ export default function OluDiyaloglar() {
           <div className="dialog-dugmeler">
             <button type="button" id="parola-vazgec" className="ghost">Vazgeç</button>
             <button type="submit" id="parola-kaydet">Değiştir</button>
-          </div>
-        </form>
-      </dialog>
-
-      <dialog id="zp-tekil-kutu">
-        <form id="zp-tekil-form">
-          <div className="dialog-baslik">
-            <h2>Yeni tekil plan</h2>
-            <button type="button" className="dialog-kapat" id="zp-tekil-kapat" aria-label="Kapat">×</button>
-          </div>
-          <div className="dialog-govde">
-            <label>Plan ismi
-              <input id="zp-tekil-isim" type="text" required maxLength={64} placeholder="örn. Ders saatleri" />
-            </label>
-            <fieldset>
-              <legend>Günler</legend>
-              <label><input type="checkbox" className="zp-gun" value="pzt" /> Pazartesi</label>
-              <label><input type="checkbox" className="zp-gun" value="sal" /> Salı</label>
-              <label><input type="checkbox" className="zp-gun" value="car" /> Çarşamba</label>
-              <label><input type="checkbox" className="zp-gun" value="per" /> Perşembe</label>
-              <label><input type="checkbox" className="zp-gun" value="cum" /> Cuma</label>
-              <label><input type="checkbox" className="zp-gun" value="cmt" /> Cumartesi</label>
-              <label><input type="checkbox" className="zp-gun" value="paz" /> Pazar</label>
-            </fieldset>
-            <label>Başlangıç saati
-              <input id="zp-tekil-baslangic" type="time" required />
-            </label>
-            <label>Bitiş saati
-              <input id="zp-tekil-bitis" type="time" required />
-            </label>
-          </div>
-          <div id="zp-tekil-hata" className="hata" hidden></div>
-          <div className="dialog-dugmeler">
-            <button type="button" id="zp-tekil-vazgec" className="ghost">Vazgeç</button>
-            <button type="submit" id="zp-tekil-kaydet">Kaydet</button>
-          </div>
-        </form>
-      </dialog>
-
-      <dialog id="zp-birlesik-kutu">
-        <form id="zp-birlesik-form">
-          <div className="dialog-baslik">
-            <h2>Yeni birleşik plan</h2>
-            <button type="button" className="dialog-kapat" id="zp-birlesik-kapat" aria-label="Kapat">×</button>
-          </div>
-          <div className="dialog-govde">
-            <label>Plan ismi
-              <input id="zp-birlesik-isim" type="text" required maxLength={64} placeholder="örn. Ders saatleri (tümü)" />
-            </label>
-            <label>Üye planlar (tekil)
-              <select id="zp-birlesik-uyeler" multiple size={6} required defaultValue={[]}></select>
-            </label>
-          </div>
-          <div id="zp-birlesik-hata" className="hata" hidden></div>
-          <div className="dialog-dugmeler">
-            <button type="button" id="zp-birlesik-vazgec" className="ghost">Vazgeç</button>
-            <button type="submit" id="zp-birlesik-kaydet">Kaydet</button>
           </div>
         </form>
       </dialog>
