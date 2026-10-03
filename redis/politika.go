@@ -15,7 +15,7 @@ const (
 	PlanlarAnahtari = "dns:zaman_planlari"
 )
 
-func (c *Client) GruplarJSON(ctx context.Context) ([]byte, bool) {
+func (c *Client) GruplarJSON(ctx context.Context) ([]byte, bool, error) {
 	return c.listeOku(ctx, GruplarAnahtari)
 }
 
@@ -23,7 +23,7 @@ func (c *Client) GruplarJSONYaz(ctx context.Context, veri []byte) error {
 	return c.listeYaz(ctx, GruplarAnahtari, veri)
 }
 
-func (c *Client) PlanlarJSON(ctx context.Context) ([]byte, bool) {
+func (c *Client) PlanlarJSON(ctx context.Context) ([]byte, bool, error) {
 	return c.listeOku(ctx, PlanlarAnahtari)
 }
 
@@ -31,18 +31,20 @@ func (c *Client) PlanlarJSONYaz(ctx context.Context, veri []byte) error {
 	return c.listeYaz(ctx, PlanlarAnahtari, veri)
 }
 
-// listeOku, hash'i id SIRASIYLA bir JSON dizisine cevirir. Anahtar yoksa
-// "[]" (bos liste, hata degil); Redis erisilemezse (nil, false).
-func (c *Client) listeOku(ctx context.Context, anahtar string) ([]byte, bool) {
+// listeOku, hash'i id SIRASIYLA bir JSON dizisine cevirir. Anahtar hic
+// yoksa HGetAll bos bir harita ve hata VERMEZ -- bu yuzden "varMi=false"
+// burada SADECE gercek bir Redis hatasinda (baglanti/zaman asimi) olusur
+// ve ayni zamanda err non-nil doner (bkz. Depo arayuzu, dogrula.go).
+func (c *Client) listeOku(ctx context.Context, anahtar string) ([]byte, bool, error) {
 	if c == nil || c.rdb == nil {
-		return nil, false
+		return nil, false, fmt.Errorf("redis istemcisi yok")
 	}
 	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
 	defer iptal()
 
 	alanlar, err := c.rdb.HGetAll(ctx, anahtar).Result()
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	idler := make([]int, 0, len(alanlar))
 	for k := range alanlar {
@@ -57,9 +59,9 @@ func (c *Client) listeOku(ctx context.Context, anahtar string) ([]byte, bool) {
 	}
 	veri, err := json.Marshal(ogeler)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
-	return veri, true
+	return veri, true, nil
 }
 
 // listeYaz, JSON dizisinin her ogesini kendi "id"siyle yazar; eski alanlar

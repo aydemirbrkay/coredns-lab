@@ -108,7 +108,7 @@ const bosProfilJSON = `{"ad":"varsayilan","yonlendirmeler":[],"kurallar":[]}`
 // Diger handle* fonksiyonlarinin aksine POST bir HATA KODU dondurebilir
 // (400/415/503): buradaki "hata" panelin degil KULLANICININ girdisinin
 // gecersizligi -- panelin gostermesi gereken bir mesaj.
-func parcaUcu(depo kural.Depo, oku func(kural.Depo, context.Context) ([]byte, bool), bos string,
+func parcaUcu(depo kural.Depo, oku func(kural.Depo, context.Context) ([]byte, bool, error), bos string,
 	kaydet func(context.Context, kural.Depo, []byte) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -118,7 +118,10 @@ func parcaUcu(depo kural.Depo, oku func(kural.Depo, context.Context) ([]byte, bo
 				w.Write([]byte(bos))
 				return
 			}
-			ham, tamam := oku(depo, r.Context())
+			// TODO(Gorev 7): err burada 503'e cevrilecek -- "Redis'e
+			// erisilemedi" ile "kayit yok" bu ucta HENUZ ayrilmiyor,
+			// yalnizca Depo imzasi (Gorev 1) burada uyumlu tutuluyor.
+			ham, tamam, _ := oku(depo, r.Context())
 			if !tamam {
 				w.Write([]byte(bos))
 				return

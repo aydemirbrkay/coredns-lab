@@ -15,12 +15,31 @@ type esZamanliDepo struct {
 	varMi bool
 
 	gruplar, planlar []byte
+
+	// kanca, dolu ise ProfilJSON'un ILK cagrisinda, s.mu BIRAKILDIKTAN
+	// SONRA calisir ve TEK SEFERLIK tuketilir -- s.mu'nun KENDISI
+	// yanlislikla bir serilestirme kaynagi OLMASIN diye (esZamanliDepo'nun
+	// kendi kilidi, test edilen seyi MASKELEMEMELI). Gercek serilestirme
+	// SADECE paket seviyesindeki kaydetKilit'ten gelmeli: politikayiYukle
+	// onu okuma+Takas boyunca tutarsa, kanca icinde baska bir goroutine'in
+	// baslattigi kaydet() cagirisi o TAMAMEN bitene kadar bekler (bkz.
+	// TestProfilBekleKayitlaYarismaz).
+	kanca func()
 }
 
-func (s *esZamanliDepo) ProfilJSON(ctx context.Context) ([]byte, bool) {
+func (s *esZamanliDepo) ProfilJSON(ctx context.Context) ([]byte, bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.govde, s.varMi
+	govde, varMi := s.govde, s.varMi
+	var k func()
+	if s.kanca != nil {
+		k = s.kanca
+		s.kanca = nil
+	}
+	s.mu.Unlock()
+	if k != nil {
+		k()
+	}
+	return govde, varMi, nil
 }
 func (s *esZamanliDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
 	s.mu.Lock()
@@ -28,10 +47,10 @@ func (s *esZamanliDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
 	s.govde, s.varMi = veri, true
 	return nil
 }
-func (s *esZamanliDepo) GruplarJSON(context.Context) ([]byte, bool) {
+func (s *esZamanliDepo) GruplarJSON(context.Context) ([]byte, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.gruplar, s.gruplar != nil
+	return s.gruplar, s.gruplar != nil, nil
 }
 func (s *esZamanliDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
 	s.mu.Lock()
@@ -39,10 +58,10 @@ func (s *esZamanliDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
 	s.gruplar = veri
 	return nil
 }
-func (s *esZamanliDepo) PlanlarJSON(context.Context) ([]byte, bool) {
+func (s *esZamanliDepo) PlanlarJSON(context.Context) ([]byte, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.planlar, s.planlar != nil
+	return s.planlar, s.planlar != nil, nil
 }
 func (s *esZamanliDepo) PlanlarJSONYaz(_ context.Context, veri []byte) error {
 	s.mu.Lock()
@@ -105,5 +124,56 @@ func TestProfilBeklePanelKaydiGelinceDurur(t *testing.T) {
 	case <-bitti:
 	case <-ctx.Done():
 		t.Fatal("panel kaydindan sonra ProfilBekle hemen durmaliydi")
+	}
+}
+
+// ProfilBekle, Redis'teki ESKI profili okurken (kaydetKilit zaten
+// elinde) panel TAM O ARADA YENI bir profili kaydetmeye calisirsa, panel
+// kaydi kaydetKilit'i almak icin ProfilBekle'nin TAMAMEN bitmesini
+// bekler -- ikisi de ayni kilidi kullandigi icin "once okuyan, sonra
+// yazan kazanir" degil, kilidi alma SIRASI ne olursa olsun SONUNCU
+// biten kazanir. Boylece ProfilBekle'nin elindeki ESKI veri, panelin
+// YENI kaydinin UZERINE asla yazilmaz (bulgu 1a-4/1c-4).
+func TestProfilBekleKayitlaYarismaz(t *testing.T) {
+	eskiProfil := []byte(`{"ad":"eski","yonlendirmeler":[],"kurallar":[]}`)
+	yeniProfil := []byte(`{"ad":"yeni","yonlendirmeler":[],"kurallar":[]}`)
+
+	depo := &esZamanliDepo{govde: eskiProfil, varMi: true}
+	profilGoruldu.Store(false)
+	t.Cleanup(func() { Takas(nil); profilGoruldu.Store(false) })
+
+	var panelBaslatildi, panelBitti sync.WaitGroup
+	panelBaslatildi.Add(1)
+	panelBitti.Add(1)
+	depo.kanca = func() {
+		go func() {
+			defer panelBitti.Done()
+			panelBaslatildi.Done()
+			if err := ProfilKaydet(context.Background(), depo, yeniProfil); err != nil {
+				t.Errorf("ProfilKaydet: %v", err)
+			}
+		}()
+		panelBaslatildi.Wait()
+		// Goroutine'in kaydetKilit.Lock() cagrisina FIILEN ulasip
+		// bloke olmasini garanti etmek icin kucuk bir pay -- aksi
+		// halde panel kaydi, ProfilBekle kilidi birakmadan ONCE hic
+		// baslamamis olabilir ve test hicbir sey kanitlamaz.
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	ctx, iptal := context.WithTimeout(context.Background(), 3*time.Second)
+	defer iptal()
+	bitti := make(chan struct{})
+	go func() { ProfilBekle(ctx, depo, 5*time.Millisecond); close(bitti) }()
+
+	select {
+	case <-bitti:
+	case <-ctx.Done():
+		t.Fatal("ProfilBekle zaman asimina ugradi")
+	}
+	panelBitti.Wait()
+
+	if Aktif() == nil || Aktif().Ad != "yeni" {
+		t.Fatalf("ProfilBekle'nin ESKI okumasi panelin YENI kaydinin uzerine yazmamaliydi; Aktif() = %+v", Aktif())
 	}
 }

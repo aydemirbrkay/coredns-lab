@@ -3,23 +3,32 @@ package kural
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
 
 // sahteDepo, Depo arayuzunu bellekte karsilar -- redis.Client'a
-// BAGIMLI OLMADAN dogrulama mantigini test etmek icin.
+// BAGIMLI OLMADAN dogrulama mantigini test etmek icin. okuHatasi/
+// gruplarOkuHatasi/planlarOkuHatasi set edilirse o parcanin okuma
+// metodu (nil,false,hata) doner -- Redis'e erisilemedigi durumu
+// taklit eder, "anahtar yok" (varMi=false, err=nil) ile KARISTIRILMAZ.
 type sahteDepo struct {
 	govde      []byte
 	varMi      bool
+	okuHatasi  error
 	yazHatasi  error
 	sonYazilan []byte
 
 	gruplar, planlar, sonGruplar, sonPlanlar []byte
+	gruplarOkuHatasi, planlarOkuHatasi       error
 }
 
-func (s *sahteDepo) ProfilJSON(ctx context.Context) ([]byte, bool) {
-	return s.govde, s.varMi
+func (s *sahteDepo) ProfilJSON(ctx context.Context) ([]byte, bool, error) {
+	if s.okuHatasi != nil {
+		return nil, false, s.okuHatasi
+	}
+	return s.govde, s.varMi, nil
 }
 func (s *sahteDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
 	if s.yazHatasi != nil {
@@ -29,7 +38,12 @@ func (s *sahteDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
 	return nil
 }
 
-func (s *sahteDepo) GruplarJSON(context.Context) ([]byte, bool) { return s.gruplar, s.gruplar != nil }
+func (s *sahteDepo) GruplarJSON(context.Context) ([]byte, bool, error) {
+	if s.gruplarOkuHatasi != nil {
+		return nil, false, s.gruplarOkuHatasi
+	}
+	return s.gruplar, s.gruplar != nil, nil
+}
 func (s *sahteDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
 	if s.yazHatasi != nil {
 		return s.yazHatasi
@@ -37,7 +51,12 @@ func (s *sahteDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
 	s.sonGruplar = veri
 	return nil
 }
-func (s *sahteDepo) PlanlarJSON(context.Context) ([]byte, bool) { return s.planlar, s.planlar != nil }
+func (s *sahteDepo) PlanlarJSON(context.Context) ([]byte, bool, error) {
+	if s.planlarOkuHatasi != nil {
+		return nil, false, s.planlarOkuHatasi
+	}
+	return s.planlar, s.planlar != nil, nil
+}
 func (s *sahteDepo) PlanlarJSONYaz(_ context.Context, veri []byte) error {
 	if s.yazHatasi != nil {
 		return s.yazHatasi
@@ -110,6 +129,28 @@ func TestYuklePolitikaBozukJSONHataDonerEskiKalir(t *testing.T) {
 	}
 	if Aktif().Ad != "eski-gecerli" {
 		t.Fatalf("hata durumunda ESKI profil KORUNMALIYDI, gelen: %+v", Aktif())
+	}
+}
+
+// Redis'e GECICI olarak erisilemezse (baglanti/zaman asimi) mevcut
+// politika KORUNUR -- "anahtar yok" ile "Redis hatasi" ARTIK ayni
+// (nil,false) ile donup bos profili devreye SOKMAZ (bulgu
+// Ö1/1a-2/1c-1/2a-1).
+func TestYuklePolitikaGeciciHatadaMevcutPolitikayiKorur(t *testing.T) {
+	depo := &sahteDepo{govde: gecerliProfilJSON(), varMi: true}
+	if err := YuklePolitika(context.Background(), depo); err != nil {
+		t.Fatalf("once basarili yukleme bekleniyordu: %v", err)
+	}
+	if len(Aktif().Kurallar) != 3 {
+		t.Fatalf("3 kural bekleniyordu, gelen: %d", len(Aktif().Kurallar))
+	}
+
+	depo.okuHatasi = context.DeadlineExceeded
+	if err := YuklePolitika(context.Background(), depo); err == nil {
+		t.Fatal("Redis hatasinda YuklePolitika hata DONMELIYDI")
+	}
+	if len(Aktif().Kurallar) != 3 {
+		t.Fatalf("Redis hatasinda MEVCUT politika kalmaliydi, gelen kural sayisi: %d", len(Aktif().Kurallar))
 	}
 }
 
@@ -190,6 +231,29 @@ func TestProfilKaydetBosKuralAdiHataDoner(t *testing.T) {
 	ham := []byte(`{"ad":"x","kurallar":[{"id":1,"ad":"","aksiyon":"allow","kosul":{"combinator":"and","rules":[]}}]}`)
 	if err := ProfilKaydet(context.Background(), depo, ham); err == nil {
 		t.Fatal("bos kural adi icin hata bekleniyordu")
+	}
+}
+
+// Gruplar/Zaman planlari kaydinda profil OKUNAMAZSA (Redis hatasi)
+// hicbir sey yazilmaz, politika takas edilmez -- eskiden bu hata
+// "profil yok" sayilip BOS profil derlenip Redis'e YAZILIYORDU, bu da
+// kullanilan bir grubun korumasini atlatiyordu (bulgu Ö1/1a-2/1c-1/2a-1).
+func TestKaydetProfilOkumaHatasindaYazmazTakasEtmez(t *testing.T) {
+	Takas(&Profil{Ad: "korunan", Kurallar: []Kural{{ID: 1, Ad: "k", Aksiyon: Allow}}})
+	depo := &sahteDepo{okuHatasi: context.DeadlineExceeded, gruplar: []byte(birGrup)}
+
+	err := GruplarKaydet(context.Background(), depo, []byte(`[]`))
+	if err == nil {
+		t.Fatal("profil okunamazken GruplarKaydet hata DONMELIYDI")
+	}
+	if !errors.Is(err, ErrDepoOkunamadi) {
+		t.Fatalf("hata ErrDepoOkunamadi ile sarilmaliydi, gelen: %v", err)
+	}
+	if depo.sonGruplar != nil {
+		t.Fatalf("profil okunamazken gruplar Redis'e YAZILMAMALIYDI, gelen: %s", depo.sonGruplar)
+	}
+	if len(Aktif().Kurallar) != 1 || Aktif().Ad != "korunan" {
+		t.Fatalf("RAM'deki politika DEGISMEMELIYDI, gelen: %+v", Aktif())
 	}
 }
 

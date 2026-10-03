@@ -20,8 +20,8 @@ type sahteDepo struct {
 	gruplar, planlar, sonGruplar, sonPlanlar []byte
 }
 
-func (s *sahteDepo) ProfilJSON(ctx context.Context) ([]byte, bool) {
-	return s.govde, s.varMi
+func (s *sahteDepo) ProfilJSON(ctx context.Context) ([]byte, bool, error) {
+	return s.govde, s.varMi, nil
 }
 func (s *sahteDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
 	if s.yazHatasi != nil {
@@ -31,7 +31,9 @@ func (s *sahteDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
 	return nil
 }
 
-func (s *sahteDepo) GruplarJSON(context.Context) ([]byte, bool) { return s.gruplar, s.gruplar != nil }
+func (s *sahteDepo) GruplarJSON(context.Context) ([]byte, bool, error) {
+	return s.gruplar, s.gruplar != nil, nil
+}
 func (s *sahteDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
 	if s.yazHatasi != nil {
 		return s.yazHatasi
@@ -39,7 +41,9 @@ func (s *sahteDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
 	s.sonGruplar = veri
 	return nil
 }
-func (s *sahteDepo) PlanlarJSON(context.Context) ([]byte, bool) { return s.planlar, s.planlar != nil }
+func (s *sahteDepo) PlanlarJSON(context.Context) ([]byte, bool, error) {
+	return s.planlar, s.planlar != nil, nil
+}
 func (s *sahteDepo) PlanlarJSONYaz(_ context.Context, veri []byte) error {
 	if s.yazHatasi != nil {
 		return s.yazHatasi

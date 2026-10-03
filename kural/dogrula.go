@@ -19,14 +19,28 @@ import (
 // TANIMASINI gerektirmemek icin (import dongusu onlemi, spec S9).
 // *redis.Client bu arayuzu YAPISAL olarak karsilar. Gruplar ve planlar
 // birer JSON DIZISI olarak gidip gelir.
+//
+// Okuma metotlari UC deger doner: (veri, varMi, err). err != nil SADECE
+// Redis'e erisilemediginde/zaman asiminda olusur -- "anahtar hic
+// yazilmamis" (varMi=false, err=nil) ile "Redis'e simdi erisilemiyor"
+// (err!=nil) KARISTIRILMAMALI (inceleme bulgusu: ikisi ayni (nil,false)
+// ile donunce grup/plan kaydi gecici bir Redis hatasinda BOS profili
+// kalici olarak yaziyordu). Uygulama redis.Client: redis.Nil ->
+// (nil,false,nil); baska her hata -> err.
 type Depo interface {
-	ProfilJSON(ctx context.Context) ([]byte, bool)
+	ProfilJSON(ctx context.Context) ([]byte, bool, error)
 	ProfilJSONYaz(ctx context.Context, veri []byte) error
-	GruplarJSON(ctx context.Context) ([]byte, bool)
+	GruplarJSON(ctx context.Context) ([]byte, bool, error)
 	GruplarJSONYaz(ctx context.Context, veri []byte) error
-	PlanlarJSON(ctx context.Context) ([]byte, bool)
+	PlanlarJSON(ctx context.Context) ([]byte, bool, error)
 	PlanlarJSONYaz(ctx context.Context, veri []byte) error
 }
+
+// ErrDepoOkunamadi, kaydet'in profil/gruplar/planlar UCUNDEN birini
+// OKUYAMADIGINDA (Redis hatasi ya da zaman asimi) dondurdugu sentinel
+// hata -- kullanicinin govdesiyle ilgisi yok, gecici bir ortam sorunu.
+// webpanel bunu 503'e cevirir (Gorev 7); burada sadece tanimlanir.
+var ErrDepoOkunamadi = errors.New("depo okunamadi, az sonra tekrar deneyin")
 
 // profilGoruldu, Redis'te bir profilin (acilista, ProfilBekle'de ya da
 // panel kaydinda) en az bir kez goruldugunu soyler. ProfilBekle'nin
@@ -36,28 +50,56 @@ var profilGoruldu atomic.Bool
 
 // YuklePolitika, CoreDNS acilisinda (setup.go) cagrilir. Redis'e
 // erisilemezse ya da hic profil yoksa BOS bir profil devreye girer --
-// "hicbir sey engelli degil" varsayilan ilkesi (spec S1).
+// "hicbir sey engelli degil" varsayilan ilkesi (spec S1). Redis'e
+// GECICI olarak erisilemezse (inceleme bulgusu Ö1/1a-2/1c-1/2a-1) ESKI
+// politika varsa ONA DOKUNULMAZ -- boylece ayni sureçte ikinci bir
+// sunucu blogunun setup'i, birincinin zaten yukledigi politikayi bos
+// profille ezemez (bulgu 1c-5).
 func YuklePolitika(ctx context.Context, dep Depo) error {
-	ham, varMi := dep.ProfilJSON(ctx)
-	if !varMi {
-		Takas(&Profil{Ad: "varsayilan"})
-		return nil
-	}
-	profilGoruldu.Store(true)
-	return politikayiYukle(ctx, dep, ham)
+	_, err := politikayiYukle(ctx, dep)
+	return err
 }
 
-// politikayiYukle, kayitli profili Redis'teki gruplar ve planlarla
-// BIRLIKTE derleyip takas eder; gecersizse eskisi kalir (spec S10).
-func politikayiYukle(ctx context.Context, dep Depo, profilHam []byte) error {
-	gruplarHam, _ := dep.GruplarJSON(ctx)
-	planlarHam, _ := dep.PlanlarJSON(ctx)
+// politikayiYukle, Redis'teki profili, gruplari ve planlari BIRLIKTE
+// okuyup derler ve basariliysa TEK SEFERDE takas eder. Okuma hatasinda
+// (err!=nil) Takas HIC CAGRILMAZ -- mevcut politika oldugu gibi kalir.
+// Profil hic yoksa (varMi=false, err=nil) bos varsayilan profille
+// takas edilir (spec S1) ve (false,nil) donulur: cagiran (ProfilBekle)
+// bunu "henuz profil yok, beklemeye devam" olarak okur.
+//
+// kaydetKilit'i ALIR: okuma ile takas arasina baska bir kaydet() ya da
+// politikayiYukle cagirisi GIREMEZ. Bu, ProfilBekle'nin ESKI bir
+// profili okuyup panelin TAM O ARADA kaydettigi YENI profilin UZERINE
+// yazmasini (bulgu 1a-4/1c-4) yapisal olarak onler: ikisi de ayni
+// kilidi aldigi icin biri digerini TAMAMEN bekler, "once okuyan, sonra
+// yazan kazanir" degil "once kilidi alan, TAMAMEN biten kazanir" olur.
+func politikayiYukle(ctx context.Context, dep Depo) (varMi bool, err error) {
+	kaydetKilit.Lock()
+	defer kaydetKilit.Unlock()
+
+	profilHam, varMi, err := dep.ProfilJSON(ctx)
+	if err != nil {
+		return false, fmt.Errorf("profil okunamadi: %w", err)
+	}
+	if varMi {
+		profilGoruldu.Store(true)
+	}
+
+	gruplarHam, _, err := dep.GruplarJSON(ctx)
+	if err != nil {
+		return varMi, fmt.Errorf("gruplar okunamadi: %w", err)
+	}
+	planlarHam, _, err := dep.PlanlarJSON(ctx)
+	if err != nil {
+		return varMi, fmt.Errorf("planlar okunamadi: %w", err)
+	}
+
 	pol, _, _, err := derle(profilHam, gruplarHam, planlarHam)
 	if err != nil {
-		return fmt.Errorf("profil yuklenemedi: %w", err)
+		return varMi, fmt.Errorf("profil yuklenemedi: %w", err)
 	}
 	Takas(pol)
-	return nil
+	return varMi, nil
 }
 
 // ProfilBekle, acilista Redis'te profil BULUNAMADIYSA arka planda aralik
@@ -78,16 +120,16 @@ func ProfilBekle(ctx context.Context, dep Depo, aralik time.Duration) {
 			return
 		case <-tik.C:
 		}
-		ham, varMi := dep.ProfilJSON(ctx)
-		if !varMi || profilGoruldu.Swap(true) {
-			continue
-		}
-		if err := politikayiYukle(ctx, dep, ham); err != nil {
+		varMi, err := politikayiYukle(ctx, dep)
+		if err != nil {
 			log.Errorf("%v -- kurallar UYGULANMIYOR, panelden duzeltilip kaydedilene kadar her sey izinli", err)
 			return
 		}
-		log.Infof("kayitli profil yuklendi (acilista Redis'te bulunamamisti)")
-		return
+		if varMi {
+			log.Infof("kayitli profil yuklendi (acilista Redis'te bulunamamisti)")
+			return
+		}
+		// varMi=false: profil hala yok, bir sonraki tikte tekrar bak.
 	}
 }
 
@@ -127,9 +169,24 @@ func kaydet(ctx context.Context, dep Depo, parca Parca, ham []byte) error {
 	kaydetKilit.Lock()
 	defer kaydetKilit.Unlock()
 
-	profilHam, _ := dep.ProfilJSON(ctx)
-	gruplarHam, _ := dep.GruplarJSON(ctx)
-	planlarHam, _ := dep.PlanlarJSON(ctx)
+	// Ucunden biri OKUNAMAZSA (Redis hatasi/zaman asimi) burada DURULUR:
+	// ne yazilir ne takas edilir. Eskiden bu hata "anahtar yok" ile ayni
+	// sayilip BOS profil derlenip Redis'e YAZILIYORDU -- gecici bir
+	// baglanti sorununda kullanilan bir grup/plan sessizce silinebiliyor,
+	// kurallar RAM'de kapanip yeniden acilista hic yuklenemiyordu
+	// (bulgu Ö1/1a-2/1c-1/2a-1).
+	profilHam, _, err := dep.ProfilJSON(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: profil okunamadi: %v", ErrDepoOkunamadi, err)
+	}
+	gruplarHam, _, err := dep.GruplarJSON(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: gruplar okunamadi: %v", ErrDepoOkunamadi, err)
+	}
+	planlarHam, _, err := dep.PlanlarJSON(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: planlar okunamadi: %v", ErrDepoOkunamadi, err)
+	}
 	switch parca {
 	case ParcaProfil:
 		profilHam = ham

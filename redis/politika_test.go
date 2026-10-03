@@ -14,9 +14,9 @@ func TestListeOkuIdSirasiyla(t *testing.T) {
 	if err := c.GruplarJSONYaz(ctx, []byte(`[{"id":10,"ad":"b"},{"id":2,"ad":"a"}]`)); err != nil {
 		t.Fatalf("GruplarJSONYaz: %v", err)
 	}
-	veri, ok := c.GruplarJSON(ctx)
-	if !ok || string(veri) != `[{"id":2,"ad":"a"},{"id":10,"ad":"b"}]` {
-		t.Fatalf("GruplarJSON = %s (%v)", veri, ok)
+	veri, ok, err := c.GruplarJSON(ctx)
+	if !ok || err != nil || string(veri) != `[{"id":2,"ad":"a"},{"id":10,"ad":"b"}]` {
+		t.Fatalf("GruplarJSON = %s (%v, %v)", veri, ok, err)
 	}
 }
 
@@ -45,8 +45,8 @@ func TestListeYazBosListeAnahtariSiler(t *testing.T) {
 	if mr.Exists(GruplarAnahtari) {
 		t.Fatal("bos liste anahtari silmeli")
 	}
-	if veri, ok := c.GruplarJSON(ctx); !ok || string(veri) != "[]" {
-		t.Fatalf("bos okuma = %s (%v), beklenen [] / true", veri, ok)
+	if veri, ok, err := c.GruplarJSON(ctx); !ok || err != nil || string(veri) != "[]" {
+		t.Fatalf("bos okuma = %s (%v, %v), beklenen [] / true / nil", veri, ok, err)
 	}
 }
 
@@ -61,7 +61,11 @@ func TestListeYazIdsizVeBozukGovdeyiReddeder(t *testing.T) {
 }
 
 func TestListeOkuRedisYokkenBasarisiz(t *testing.T) {
-	if _, ok := Yeni("127.0.0.1:1").PlanlarJSON(context.Background()); ok {
+	_, ok, err := Yeni("127.0.0.1:1").PlanlarJSON(context.Background())
+	if ok {
 		t.Fatal("Redis yokken ok=false olmali")
+	}
+	if err == nil {
+		t.Fatal("Redis yokken err NON-NIL olmali (anahtar yok ile karistirilmamali)")
 	}
 }
