@@ -69,6 +69,25 @@ func TestMesajUlkeleriIPv4EslenmisIPv6yiCozer(t *testing.T) {
 	}
 }
 
+// HTTPS/SVCB kaydindaki ipv4hint/ipv6hint parametreleri de okunmali --
+// bu IP'ler A/AAAA kaydi OLARAK GELMEZ, eskiden cevap_ulke engeli bu
+// sorgu turunde sessizce atlaniyordu (bulgu 1c-2).
+func TestMesajUlkeleriHTTPSIpucu(t *testing.T) {
+	m := yanit(t, "x.com. 60 IN HTTPS 1 . alpn=h2,h3 ipv4hint=81.2.69.142")
+	if got := yukluCozumleyici(t).MesajUlkeleri(m); !slices.Equal(got, []string{"gb"}) {
+		t.Fatalf("MesajUlkeleri = %v, beklenen [gb]", got)
+	}
+}
+
+// Ciplak SVCB kaydi da (HTTPS'in genellestirilmis hali) ayni sekilde
+// okunmali.
+func TestMesajUlkeleriSVCBIpucu(t *testing.T) {
+	m := yanit(t, "x.com. 60 IN SVCB 1 . ipv6hint=2a02:d900::1")
+	if got := yukluCozumleyici(t).MesajUlkeleri(m); !slices.Equal(got, []string{"se"}) {
+		t.Fatalf("MesajUlkeleri = %v, beklenen [se]", got)
+	}
+}
+
 func TestMesajUlkeleriYuklenmemisCozumleyicideNil(t *testing.T) {
 	m := yanit(t, "x.com. 60 IN A 81.2.69.142")
 	if got := (&CountryResolver{}).MesajUlkeleri(m); got != nil {
