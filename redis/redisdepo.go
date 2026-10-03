@@ -77,7 +77,12 @@ type CanliKayit struct {
 	Platform string    `json:"platform"`
 	Sonuc    string    `json:"sonuc"`
 	Karar    string    `json:"karar"`
-	Ipler    []string  `json:"ipler"`
+	// KuralID, eslesen kuralin ID'si (karar.Karar.KuralID'den); hicbir
+	// kural eslesmediyse ("allow" varsayilani) bos. Birden fazla kural
+	// AYNI alani engelleyebildigi icin, kaydin HANGI kural tarafindan
+	// uretildigini gostermenin tek yolu bu (bulgu 1b-5).
+	KuralID string   `json:"kural_id,omitempty"`
+	Ipler   []string `json:"ipler"`
 	// Ulke, cevap IP'lerinin ulke kodlari: BUYUK harf, tekil, virgulle
 	// ("DE,US"); bilinmiyorsa bos (spec GeoIP S2.6).
 	Ulke string `json:"ulke"`

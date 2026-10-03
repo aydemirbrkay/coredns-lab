@@ -3,6 +3,7 @@ package sorgukaydi
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,6 +277,35 @@ func TestServeDNSCanliKaydiKararAlaniniDolduruyor(t *testing.T) {
 	}
 }
 
+// Eslesen kuralin ID'si (karar.Karar.KuralID) kayda GECMELIYDI --
+// eskiden hicbir yere yazilmiyordu; iki ayri kural AYNI alani
+// engelleyebildigi icin bu, kaydin HANGI kural tarafindan
+// uretildigini gostermenin tek yoluydu (bulgu 1b-5).
+func TestServeDNSCanliKaydiKuralIDDolduruyor(t *testing.T) {
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		if k := karar.Oku(ctx); k != nil {
+			k.Aksiyon = "block"
+			k.KuralID = "7"
+		}
+		return dns.RcodeSuccess, w.WriteMsg(cevapMsg())
+	})
+
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+
+	r := new(dns.Msg)
+	r.SetQuestion("instagram.com.", dns.TypeA)
+
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+
+	kayit := birKayitBekle(t, yazici.geldi)
+	if kayit.KuralID != "7" {
+		t.Errorf("kayit.KuralID = %q, beklenen \"7\"", kayit.KuralID)
+	}
+}
+
 // Hicbir kural eslesmediginde (alt eklenti karar.Oku(ctx)'e hic
 // yazmaz -- siradan izin verilen trafigin yolu budur) k.Aksiyon Go
 // sifir degerinde ("") kalir. internal/karar.Karar'in kendi
@@ -456,6 +486,59 @@ func TestServeDNSEngellenenSorgudaGercekUlkeYazilir(t *testing.T) {
 	}
 	if kayit := birKayitBekle(t, yazici.geldi); kayit.Ulke != "DE" {
 		t.Fatalf("Ulke = %q, beklenen DE", kayit.Ulke)
+	}
+}
+
+// ZONE'LU (link-local) bir IPv6 istemci adresi ("fe80::1%eth0", bind
+// Wi-Fi gibi bir arayuzde dinlerken olusur) net.ParseIP ile nil olup
+// istemci_ip/grup kurallarini SESSIZCE devre disi birakiyordu (bulgu
+// 1b-6/1c-3). netip tabanli ayristirma zone'u anlamali, net.IP'ye
+// zone ATILMIS (ama adresin KENDISI aynen kalmis) halde gecmeli.
+func TestServeDNSZoneluIPv6IstemciIPAyristirilir(t *testing.T) {
+	var gorulenIP net.IP
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		if qc := sorgubaglam.Oku(ctx); qc != nil {
+			gorulenIP = qc.IstemciIP
+		}
+		return aNext("1.2.3.4")(ctx, w, r)
+	})
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}}
+	r := new(dns.Msg)
+	r.SetQuestion("ornek.com.", dns.TypeA)
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{RemoteIP: "fe80::1", Zone: "eth0"}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	if gorulenIP == nil {
+		t.Fatal("zone'lu IPv6 adresi net.ParseIP ile nil oluyordu -- istemci_ip/grup kurallari bu istemciyi hic goremiyordu")
+	}
+	if !gorulenIP.Equal(net.ParseIP("fe80::1")) {
+		t.Fatalf("IstemciIP = %v, beklenen fe80::1 (zone atilmis, adres AYNI)", gorulenIP)
+	}
+}
+
+// Yonlendirmede (karar=deny) istemciye giden IP GERCEK bir cevap degil,
+// YONLENDIRME HEDEFIDIR -- bu IP'nin ulkesini ogrenilmis haritaya
+// (dns:alan_ulke) yazmak sorgulanan alan adini YANLIS ulkeye baglardi
+// (bulgu 1b-4). cevap_ulke kurali tetiklenmediyse (CevapCozuldu=false)
+// Ulke BOS kalmali.
+func TestServeDNSYonlendirmedeUlkeOgrenilmez(t *testing.T) {
+	geoFixtureYukle(t)
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		if k := karar.Oku(ctx); k != nil {
+			k.Aksiyon = karar.Deny
+		}
+		return aNext("81.2.69.142")(ctx, w, r) // yonlendirme hedefi; GB'de
+	})
+	yazici := &sahteCanliYazici{geldi: make(chan redis.CanliKayit, 1)}
+	p := SorguKaydi{Next: next, Cikti: &bytes.Buffer{}, CanliYazici: yazici}
+	r := new(dns.Msg)
+	r.SetQuestion("ornek.com.", dns.TypeA)
+	if _, err := p.ServeDNS(context.Background(), &test.ResponseWriter{}, r); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	kayit := birKayitBekle(t, yazici.geldi)
+	if kayit.Ulke != "" {
+		t.Fatalf("yonlendirme hedefinin ulkesi OGRENILMEMELIYDI, gelen: %q", kayit.Ulke)
 	}
 }
 
