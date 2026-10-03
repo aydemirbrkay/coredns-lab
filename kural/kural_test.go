@@ -199,6 +199,66 @@ func TestServeDNSBaglamYoksaPanikAtmazAllowGibiCalisir(t *testing.T) {
 	}
 }
 
+// Yonlendirme hedefi bir ALAN ADIYSA ve istemci o hedefin KENDISINI
+// sorguluyorsa, kural ATLANIR -- hedef kendine isaret eden bir CNAME
+// almaz, aksi halde uyari sayfasi (yonlendirme hedefi) HIC acilmazdi
+// (bulgu 1b-2).
+func TestYonlendirmeHedefiKendiKuralinaTakilmaz(t *testing.T) {
+	basitProfilKur(Kural{
+		ID: 1, Ad: "genis-yonlendirme", Aksiyon: Yonlendir, HedefID: 1,
+		Kosul: grup(yaprak("istemci_ip", "inCIDR", "10.0.0.0/8")),
+	})
+	Aktif().Yonlendirmeler = []Yonlendirme{{ID: 1, Ad: "uyari", Hedef: "uyari.intersys.local"}}
+
+	cagrildi := false
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		cagrildi = true
+		return dns.RcodeSuccess, nil
+	})
+	h := Handler{Next: next}
+
+	ctx, k := ctxKur("uyari.intersys.local", "10.0.0.5", "", "")
+	r := new(dns.Msg)
+	r.SetQuestion("uyari.intersys.local.", dns.TypeA)
+
+	h.ServeDNS(ctx, &test.ResponseWriter{}, r)
+	if !cagrildi {
+		t.Fatal("hedefin kendi sorgusu zincire GECMELIYDI (kural atlanmali)")
+	}
+	if k.Aksiyon != "" {
+		t.Fatalf("kural atlanip hicbir sey eslesmemis sayilmali, karar=%q", k.Aksiyon)
+	}
+}
+
+// Ayni genis yonlendirme kurali, HEDEFIN DISINDAKI bir ad icin normal
+// calismaya devam etmeli (regresyon korumasi).
+func TestYonlendirmeBaskaAdaHalaUygulanir(t *testing.T) {
+	basitProfilKur(Kural{
+		ID: 1, Ad: "genis-yonlendirme", Aksiyon: Yonlendir, HedefID: 1,
+		Kosul: grup(yaprak("istemci_ip", "inCIDR", "10.0.0.0/8")),
+	})
+	Aktif().Yonlendirmeler = []Yonlendirme{{ID: 1, Ad: "uyari", Hedef: "uyari.intersys.local"}}
+
+	cagrildi := false
+	next := test.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		cagrildi = true
+		return dns.RcodeSuccess, nil
+	})
+	h := Handler{Next: next}
+
+	ctx, k := ctxKur("instagram.com", "10.0.0.5", "", "")
+	r := new(dns.Msg)
+	r.SetQuestion("instagram.com.", dns.TypeA)
+
+	h.ServeDNS(ctx, &test.ResponseWriter{}, r)
+	if cagrildi {
+		t.Fatal("hedef DISINDAKI bir ad icin yonlendirme yine UYGULANMALIYDI")
+	}
+	if k.Aksiyon != karar.Deny {
+		t.Fatalf("karar = %q, beklenen deny", k.Aksiyon)
+	}
+}
+
 func TestNameKuralDoner(t *testing.T) {
 	if (Handler{}).Name() != "kural" {
 		t.Fatalf("Name() = %q, beklenen kural", (Handler{}).Name())

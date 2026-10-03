@@ -1127,11 +1127,17 @@ func EngellemeYaniti(req *dns.Msg, bicim string, hedef *Yonlendirme) *dns.Msg {
 	m.Authoritative = true
 	m.RecursionAvailable = true // sunucu baska yerde zaten recursive calisiyor
 
-	// EDNS0 YANSITILIR ama DO=false ZORLANIR: DNSSEC imzalamiyoruz (§7.2),
-	// istemcinin DO istegini yansitmak dogrulanmis bir yanit iddia ediyormus
-	// izlenimi verebilirdi -- OPT boyutu yansir, DO bilerek yansitilmaz.
+	// EDNS0 OPT kaydi eklenir (UDP boyutu + istemcinin DO biti). DO'yu
+	// burada sabitlemenin bir etkisi YOK: CoreDNS'in sunucu sarmalayicisi
+	// (request.ScrubWriter -> Request.SizeAndDo) OPT kaydini KENDI
+	// mantigiyla yeniden isler ve istemcinin ASIL DO istegini HER ZAMAN
+	// geri YUKLER -- telde CLIENT'IN ISTEDIGI DO cikar (inceleme bulgusu
+	// 1b-3; eski "DO bilerek yansitilmaz" notu bu yuzden KALDIRILDI).
+	// Bu ZARARSIZDIR: DNSSEC imzalamiyoruz (§7.2), yanitta RRSIG YOK --
+	// DO=1 geri gelmesi "dogrulanmis yanit" iddiasi degil, sadece
+	// "istemci DO istedi" bayragi.
 	if opt := req.IsEdns0(); opt != nil {
-		m.SetEdns0(opt.UDPSize(), false)
+		m.SetEdns0(opt.UDPSize(), opt.Do())
 	}
 
 	q := req.Question[0] // q.Name HAM wire-format, sonda nokta VAR -- qc.Domain DEGIL

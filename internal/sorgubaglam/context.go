@@ -44,6 +44,18 @@ type QueryContext struct {
 	// giden 0.0.0.0 degil, engeli tetikleyen GERCEK ulke kaydedilsin).
 	CevapCozuldu bool
 
+	// CevapCoz, kural.Handler tarafindan doldurulur; cagrildiginda
+	// upstream'e EN FAZLA BIR KEZ gidip CevapUlkeleri/CevapCozuldu'yu
+	// doldurur (idempotent). cevap_ulke YAPRAGI bunu YALNIZCA KENDISI
+	// degerlendirildiginde cagirir -- boylece bir kuralin BASKA bir
+	// kosulu (ornegin domain) zaten sonucu belirlemisse (VE'de once
+	// yanlis, VEYA'da once dogru) upstream'e HIC gidilmez (bulgu
+	// 1b-1/Ana1-4: eskiden kural DUZEYINDE, kosul degerlendirilmeden
+	// ONCE kosulsuzca cagriliyordu). nil ise (test/baglamsiz kullanim)
+	// cevap_ulke yapragi CevapUlkeleri'nin onceden doldurulmus halini
+	// kullanir.
+	CevapCoz func()
+
 	// Simdi, sorgunun ani -- SORGU BASINA BIR KEZ (sorgukaydi doldurur).
 	// Ayni agacin iki zaman yapragi farkli anlari gormesin (spec S3.7).
 	Simdi time.Time

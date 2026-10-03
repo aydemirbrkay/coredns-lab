@@ -4,6 +4,9 @@ import (
 	"net"
 	"testing"
 
+	"github.com/coredns/coredns/plugin/pkg/dnstest"
+	"github.com/coredns/coredns/plugin/test"
+	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 )
 
@@ -167,7 +170,7 @@ func TestEngellemeYanitiYonlendirIPv6HedefAmaASoruldu(t *testing.T) {
 	}
 }
 
-func TestEngellemeYanitiEDNS0DoBilindi(t *testing.T) {
+func TestEngellemeYanitiEDNS0DoYansitilir(t *testing.T) {
 	req := sorguKur("instagram.com", dns.TypeA)
 	req.SetEdns0(4096, true) // istemci DO=true istedi
 
@@ -176,7 +179,35 @@ func TestEngellemeYanitiEDNS0DoBilindi(t *testing.T) {
 	if opt == nil {
 		t.Fatal("istemci EDNS0 ile sordu, yanitta OPT olmali")
 	}
-	if opt.Do() {
-		t.Fatal("DO=true istense bile yanitta DO=false olmali (DNSSEC imzalamiyoruz)")
+	if !opt.Do() {
+		t.Fatal("DO burada istemcinin istegini yansitmali -- CoreDNS'in " +
+			"sunucu katmani (ScrubWriter) zaten boyle yapiyor, bkz. TestEngellemeYanitiTeldeDO")
+	}
+}
+
+// Telde GERCEKTE ne ciktigini sabitler: CoreDNS'in sunucu katmani
+// (request.ScrubWriter -> SizeAndDo) istemcinin DO istegini --
+// EngellemeYaniti ne yazarsa yazsin -- HER ZAMAN aynen geri yansitir.
+// Bu ZARARSIZDIR (DNSSEC imzalanmiyor, yanitta RRSIG yok); spec'teki
+// eski "DO bilerek yansitilmaz" notu bu nedenle KALDIRILDI (bulgu 1b-3).
+func TestEngellemeYanitiTeldeDO(t *testing.T) {
+	for _, istenenDO := range []bool{true, false} {
+		req := sorguKur("instagram.com", dns.TypeA)
+		req.SetEdns0(1232, istenenDO)
+
+		m := EngellemeYaniti(req, "ZERO_IP", nil)
+		rec := dnstest.NewRecorder(&test.ResponseWriter{})
+		sw := request.NewScrubWriter(req, rec)
+		if err := sw.WriteMsg(m); err != nil {
+			t.Fatalf("WriteMsg: %v", err)
+		}
+		opt := rec.Msg.IsEdns0()
+		if opt == nil {
+			t.Fatal("telde OPT olmali")
+		}
+		if opt.Do() != istenenDO {
+			t.Fatalf("istenenDO=%v icin telde DO=%v, CoreDNS'in sunucu katmani "+
+				"istemcinin istegini yansitmali", istenenDO, opt.Do())
+		}
 	}
 }

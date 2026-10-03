@@ -539,8 +539,14 @@ func (d *Dugum) yapragiDegerlendir(qc *sorgubaglam.QueryContext) bool {
 		}
 
 	// K3: "=" yanittaki IP'lerden HERHANGI BIRI X'teyse; "!=" bilinen
-	// ulkelerin HICBIRI X degilse.
+	// ulkelerin HICBIRI X degilse. Tembel cozum BURADA, YAPRAK
+	// SEVIYESINDE tetiklenir -- kuralin BASKA bir kosulu zaten sonucu
+	// belirlemisse (kisa devre) qc.CevapCoz hic cagrilmaz, upstream'e
+	// gidilmez (bulgu 1b-1/Ana1-4).
 	case "cevap_ulke":
+		if qc.CevapCoz != nil {
+			qc.CevapCoz()
+		}
 		if len(qc.CevapUlkeleri) == 0 {
 			return false
 		}
@@ -587,21 +593,6 @@ func (d *Dugum) yapragiDegerlendir(qc *sorgubaglam.QueryContext) bool {
 // (UnmarshalJSON degeri zaten kucultmus olur).
 func ulkeKoduMu(s string) bool {
 	return len(s) == 2 && s[0] >= 'a' && s[0] <= 'z' && s[1] >= 'a' && s[1] <= 'z'
-}
-
-// CevapGerektirir, agacta cevap_ulke yapragi olup olmadigini soyler --
-// varsa kural.Handler bu kurali degerlendirmeden ONCE yaniti cozer
-// (spec GeoIP S2.5).
-func (d *Dugum) CevapGerektirir() bool {
-	if d.YaprakMi {
-		return d.Alan == "cevap_ulke"
-	}
-	for i := range d.Cocuklar {
-		if d.Cocuklar[i].CevapGerektirir() {
-			return true
-		}
-	}
-	return false
 }
 
 // ulkeNotKontrol, hicbir ulke yapraginin bir NOT altinda (kendisinde ya da

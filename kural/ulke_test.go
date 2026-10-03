@@ -110,19 +110,6 @@ func TestAyristirNotOlmayanUlkeKuraliKabulEdilir(t *testing.T) {
 	}
 }
 
-func TestCevapGerektirir(t *testing.T) {
-	var derin, yalnizIstemci Dugum
-	json.Unmarshal([]byte(`{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"},`+
-		`{"combinator":"or","rules":[{"field":"cevap_ulke","operator":"=","value":"DE"}]}]}`), &derin)
-	json.Unmarshal([]byte(`{"combinator":"and","rules":[{"field":"istemci_ulke","operator":"=","value":"DE"}]}`), &yalnizIstemci)
-	if !derin.CevapGerektirir() {
-		t.Error("derindeki cevap_ulke yapragi gorulmeliydi")
-	}
-	if yalnizIstemci.CevapGerektirir() {
-		t.Error("istemci_ulke yaniti gerektirmez")
-	}
-}
-
 // Review Focus: kaydedilen deger Redis'e kucuk harfle yazilir ("de") ve
 // yeniden yuklemede ayni kural calisir.
 func TestUlkeKuraliKaydetYukleGidisDonus(t *testing.T) {

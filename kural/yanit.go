@@ -18,11 +18,17 @@ func EngellemeYaniti(req *dns.Msg, bicim string, hedef *Yonlendirme) *dns.Msg {
 	m.Authoritative = true
 	m.RecursionAvailable = true
 
-	// EDNS0 YANSITILIR, DO=false ZORLANIR: DNSSEC imzalamiyoruz,
-	// istemcinin DO istegini yansitmak dogrulanmis bir yanit iddia
-	// ediyormus izlenimi verebilirdi.
+	// EDNS0 OPT kaydi eklenir (UDP boyutu + istemcinin DO biti). DO'yu
+	// burada false'a sabitlemenin bir etkisi YOK: CoreDNS'in sunucu
+	// sarmalayicisi (request.ScrubWriter -> Request.SizeAndDo) OPT
+	// kaydini KENDI mantigiyla yeniden isler ve istemcinin ASIL DO
+	// istegini HER ZAMAN geri YUKLER -- burada ne yazarsak yazalim
+	// telde CLIENT'IN ISTEDIGI DO cikar (bulgu 1b-3, kanit:
+	// TestEngellemeYanitiTeldeDO). Bu ZARARSIZDIR: DNSSEC
+	// imzalamiyoruz, yanitta RRSIG YOK -- DO=1 geri gelmesi "dogrulanmis
+	// yanit" iddiasi degil, sadece "istemci DO istedi" bayragi.
 	if opt := req.IsEdns0(); opt != nil {
-		m.SetEdns0(opt.UDPSize(), false)
+		m.SetEdns0(opt.UDPSize(), opt.Do())
 	}
 
 	q := req.Question[0]
@@ -72,8 +78,8 @@ func EngellemeYaniti(req *dns.Msg, bicim string, hedef *Yonlendirme) *dns.Msg {
 			AAAA: ip,
 		}}
 
-	// default: HTTPS/SVCB/MX/TXT ve digerleri -- Answer BOS kalir,
-	// asagida SOA eklenir.
+		// default: HTTPS/SVCB/MX/TXT ve digerleri -- Answer BOS kalir,
+		// asagida SOA eklenir.
 	}
 
 	if len(m.Answer) == 0 {

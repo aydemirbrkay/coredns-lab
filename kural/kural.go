@@ -3,6 +3,7 @@ package kural
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/pkg/nonwriter"
@@ -48,6 +49,11 @@ func (h Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 		qc.CevapUlkeleri = geoflag.Varsayilan().MesajUlkeleri(yakalanan.Msg)
 		qc.CevapCozuldu = true
 	}
+	// coz, qc.CevapCoz UZERINDEN YAPRAK SEVIYESINDE (cevap_ulke, bkz.
+	// dugum.go) cagrilir -- kural DUZEYINDE kosulsuzca cagirmak, kuralin
+	// BASKA bir kosulu zaten sonucu belirlemisken (kisa devre) bile
+	// upstream'e gidiyordu (bulgu 1b-1/Ana1-4).
+	qc.CevapCoz = coz
 	// devam: izin ver ya da eslesme yok. Cozulduyse yakalanan YAZILIR,
 	// zincir IKINCI KEZ cagrilmaz.
 	devam := func() (int, error) {
@@ -66,11 +72,21 @@ func (h Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 
 	for i := range pol.Kurallar {
 		k := &pol.Kurallar[i]
-		if k.cevapGerekli {
-			coz()
-		}
 		if !k.Kosul.Degerlendir(qc) {
 			continue
+		}
+
+		// Yonlendirme hedefi bir ALAN ADIYSA ve sorgulanan ad TAM OLARAK
+		// o hedefse, bu kural ATLANIR (sonraki kurallara gecilir): istemci
+		// uyari sayfasini (yonlendirme hedefini) KENDISI sorarken hedef
+		// kendine isaret eden bir CNAME alirsa tarayici sonsuz donguye
+		// girer, sayfa hic acilmaz (bulgu 1b-2).
+		var hedef *Yonlendirme
+		if k.Aksiyon == Yonlendir {
+			hedef = pol.Hedef(k.HedefID)
+			if hedef != nil && hedef.IP == nil && strings.EqualFold(hedef.Hedef, qc.Domain) {
+				continue
+			}
 		}
 
 		// ILK ESLESEN KAZANDI. Alttaki kurallar HIC denenmeyecek (spec S6).
@@ -86,10 +102,6 @@ func (h Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 		}
 
 		// engelle / yonlendir: yakalanan yanit (varsa) ATILIR.
-		var hedef *Yonlendirme
-		if k.Aksiyon == Yonlendir {
-			hedef = pol.Hedef(k.HedefID)
-		}
 		w.WriteMsg(EngellemeYaniti(r, k.BlockBicimi, hedef))
 
 		// CoreDNS gelenegi: kendi yanitini yazan eklenti RcodeSuccess

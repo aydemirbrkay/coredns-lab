@@ -226,6 +226,36 @@ func TestTembelYazanAltEklentininHataKoduYutulur(t *testing.T) {
 	}
 }
 
+// Tembel cozum artik YAPRAK seviyesinde: kuralin BASKA bir kosulu
+// (domain) zaten sonucu belirlemisse (kisa devre), cevap_ulke yapragina
+// hic ULASILMAZ ve upstream'e HIC GIDILMEZ. Eskiden bu, KURAL
+// DUZEYINDE kosulsuzca tetikleniyordu -- site.ornek gibi ALAKASIZ bir
+// sorgu, ustteki kuralin domain kosulu tutmasa bile upstream'in
+// gecikmesini (yavaş/cokmus olabilir) yasiyordu (bulgu 1b-1/Ana1-4).
+func TestTembelCozumKisaDevredeUpstreamaGitmez(t *testing.T) {
+	geoFixtureYukle(t)
+	tembelProfil(t, `[
+		{"id":1,"ad":"ulke","aksiyon":"block","block_bicimi":"ZERO_IP","kosul":{"combinator":"and","rules":[
+			{"field":"domain","operator":"=","value":"baska.com"},
+			{"field":"cevap_ulke","operator":"=","value":"GB"}
+		]}},
+		{"id":2,"ad":"direkt","aksiyon":"block","block_bicimi":"NXDOMAIN","kosul":{"combinator":"and","rules":[
+			{"field":"domain","operator":"=","value":"site.ornek"}
+		]}}
+	]`)
+	next := &sayanNext{ip: "81.2.69.142"}
+	s := tembelSorgu(next, "")
+	if next.cagri != 0 {
+		t.Fatalf("ilk kuralin domain kosulu eslesmezken (kisa devre) upstream'e HIC gidilmemeliydi, cagri=%d", next.cagri)
+	}
+	if s.rcode != dns.RcodeSuccess {
+		t.Fatalf("rcode=%d", s.rcode)
+	}
+	if s.karar.Aksiyon != karar.Block {
+		t.Fatalf("ikinci kural (direkt domain eslesmesi) engellemeliydi, karar=%q", s.karar.Aksiyon)
+	}
+}
+
 func TestTembelIstemciUlkesiCozumlemeGerektirmez(t *testing.T) {
 	geoFixtureYukle(t)
 	tembelProfil(t, `[{"id":1,"ad":"i","aksiyon":"block","block_bicimi":"ZERO_IP","kosul":{"combinator":"and","rules":[{"field":"istemci_ulke","operator":"=","value":"GB"}]}}]`)

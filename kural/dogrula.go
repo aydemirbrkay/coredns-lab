@@ -379,7 +379,6 @@ func profiliDerle(ham []byte, gruplar map[int]*Grup, planlar map[int]*ZamanPlani
 		if err := k.Kosul.ulkeNotKontrol(false); err != nil {
 			return nil, fmt.Errorf("kural %q kosulu: %w", k.Ad, err)
 		}
-		k.cevapGerekli = k.Kosul.CevapGerektirir()
 	}
 
 	// Kullanilmayan adresleri ele (spec S3.4): POST sirasinda hicbir
