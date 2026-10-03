@@ -9,11 +9,15 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// surumAnahtari, dns:katalog:surum -- her katalogaYaz'da ATOMIK artan
-// sayac. KatalogOnbellek.Nabiz bunu okuyarak "degisti mi" diye kontrol
-// eder; API DISINDAN (redis-cli, tohumlama araci) yapilan yazmalari da
-// yakalar (spec §0.4 "emniyet agi").
-const surumAnahtari = "dns:katalog:surum"
+// KatalogSurumAnahtari, dns:katalog:surum -- her katalogaYaz'da ATOMIK
+// artan sayac. KatalogOnbellek.Nabiz bunu okuyarak "degisti mi" diye
+// kontrol eder; API DISINDAN (redis-cli, tohumlama araci) yapilan
+// yazmalari da yakalar (spec §0.4 "emniyet agi"). DISA ACIK: tohumlama
+// araci (redis/ornek-domainler) kendi HSet/HDel pipeline'inda AYNI
+// anahtari artirmak icin bunu kullanir -- aksi halde "emniyet agi"
+// yalnizca bu paketin KENDI yazdigi degisiklikleri yakalar, DISARIDAN
+// yapilan senkronu asla goremez (bulgu 2a-2).
+const KatalogSurumAnahtari = "dns:katalog:surum"
 
 // Katalog, RAM'deki katalog anlik goruntusu. ACILISTA ve her yazmada
 // YENIDEN KURULUR, yerinde degistirilmez -- Politika ile ayni desen
@@ -71,7 +75,7 @@ func (c *Client) katalogaYaz(ctx context.Context, alanAdi string, kayit Kayit) e
 
 	pipe := c.rdb.TxPipeline()
 	pipe.HSet(ctx, KatalogAnahtari, alanAdi, veri)
-	pipe.Incr(ctx, surumAnahtari)
+	pipe.Incr(ctx, KatalogSurumAnahtari)
 	_, err = pipe.Exec(ctx)
 	return err
 }
@@ -86,7 +90,7 @@ func (c *Client) katalogSurumu(ctx context.Context) (uint64, error) {
 	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
 	defer iptal()
 
-	deger, err := c.rdb.Get(ctx, surumAnahtari).Uint64()
+	deger, err := c.rdb.Get(ctx, KatalogSurumAnahtari).Uint64()
 	if err != nil {
 		if err == goredis.Nil {
 			return 0, nil

@@ -5,6 +5,7 @@ package redis
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"time"
 
 	// goredis takma adi: bu paketin kendisi de "redis".
@@ -21,6 +22,14 @@ const VarsayilanAdres = "127.0.0.1:6379"
 // kisaZamanAsimi, bağlantı/okuma zaman aşımı -- DNS sıcak yolu Redis
 // erişilemezken uzun süre beklemesin.
 const kisaZamanAsimi = 100 * time.Millisecond
+
+// katalogZamanAsimi, TumKatalog'un KENDI zaman asimi. kisaZamanAsimi'nin
+// aksine bu cagiri DNS sicak yolunda calismaz -- arka planda
+// (KatalogOnbellek.Nabiz, en fazla 30 saniyede bir) ya da bir panel
+// isteginde calisir. 100 ms, buyuk bir katalogda (spec §11: 100k+
+// kayit) HGetAll'i yarida kesip SESSIZCE "basarisiz" sayiyordu (bulgu
+// 2a-6).
+const katalogZamanAsimi = 10 * time.Second
 
 // Kayit, dns_veritabani hash'indeki bir alan adı kaydının JSON karşılığı.
 type Kayit struct {
@@ -211,18 +220,26 @@ type KatalogListeleyici interface {
 	TumKatalog(ctx context.Context) ([]KatalogGirdi, bool)
 }
 
-// TumKatalog, katalogdaki tüm kayıtları döner. Hatada (nil, false) döner;
+// TumKatalog, katalogdaki tüm kayıtları döner. Hatada (nil, false) döner
+// ve bir Warning loglar (eskiden sessizce yutuluyordu, bulgu 2a-6);
 // bozuk JSON içeren kayıt atlanır.
 func (c *Client) TumKatalog(ctx context.Context) ([]KatalogGirdi, bool) {
 	if c == nil || c.rdb == nil {
 		return nil, false
 	}
 
-	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
+	ctx, iptal := context.WithTimeout(ctx, katalogZamanAsimi)
 	defer iptal()
 
-	degerler, err := c.rdb.HGetAll(ctx, KatalogAnahtari).Result()
+	// c.rdb.WithTimeout: BAGLANTI HAVUZUNUN kendi ReadTimeout/WriteTimeout'u
+	// (kisaZamanAsimi, 100ms) ctx'in deadline'indan KISAYSA go-redis HER
+	// ZAMAN kisa olani kullanir (bkz. go-redis internal/pool.Conn.deadline)
+	// -- ctx'i uzatmak TEK BASINA YETMEZ, baglanti klonunun kendi suresini
+	// de katalogZamanAsimi'na UZATMAK gerekir. WithTimeout AYNI havuzu
+	// paylasan bir klon dondurur, c.rdb'nin varsayilan suresini DEGISTIRMEZ.
+	degerler, err := c.rdb.WithTimeout(katalogZamanAsimi).HGetAll(ctx, KatalogAnahtari).Result()
 	if err != nil {
+		log.Printf("[WARNING] redis: katalog okunamadi: %v", err)
 		return nil, false
 	}
 

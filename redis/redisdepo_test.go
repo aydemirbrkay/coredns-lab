@@ -2,6 +2,8 @@ package redis
 
 import (
 	"context"
+	"io"
+	"net"
 	"strconv"
 	"testing"
 	"time"
@@ -395,6 +397,69 @@ func TestTumKatalogRedisErisilemezFailOpen(t *testing.T) {
 	}
 	if sure > time.Second {
 		t.Fatalf("fail-open cok yavas: %v", sure)
+	}
+}
+
+// yeniGecikmeliVekil, hedef'e giden bir TCP ara katmani acar; SUNUCUDAN
+// GELEN yanit yonune (buyuk bir HGetAll cevabini taklit etmek icin)
+// gecikme ekler, ISTEK yonu ANINDA gecer. Gercek bir buyuk katalogdaki
+// (yuzbinlerce kayit) TEK HGetAll cevabinin TRANSFERININ kisaZamanAsimi
+// (100ms) gibi kisa bir sureyi asabildigini -- gercek bir Redis'i
+// yuzbinlerce kayitla doldurmadan -- DETERMINISTIK olarak kurar.
+func yeniGecikmeliVekil(t *testing.T, hedef string, gecikme time.Duration) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("vekil dinleyicisi acilamadi: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				s, err := net.Dial("tcp", hedef)
+				if err != nil {
+					c.Close()
+					return
+				}
+				go func() { io.Copy(s, c); s.Close() }() // istek yonu: aninda
+				go func() {
+					time.Sleep(gecikme) // yanit yonu: GECIKMELI
+					io.Copy(c, s)
+					c.Close()
+				}()
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// TumKatalog'un KENDI zaman asimi (katalogZamanAsimi, 10s) var: DNS
+// sicak yolunun kisaZamanAsimi'ni (100ms) asan ama yine de makul bir
+// yanit suresi (300ms) BASARISIZ sayilmamali -- eskiden 100ms'yi asan
+// buyuk katalog yanitlari sessizce "basarisiz" donuyordu (bulgu 2a-6).
+func TestTumKatalogUzunZamanAsimi(t *testing.T) {
+	mr := miniredisSunucusu(t)
+	mr.HSet(KatalogAnahtari, "a.com", `{"kategori":"x","platform":"y"}`)
+
+	vekilAdres := yeniGecikmeliVekil(t, mr.Addr(), 300*time.Millisecond)
+	istemci := Yeni(vekilAdres)
+
+	basla := time.Now()
+	girdiler, tamam := istemci.TumKatalog(context.Background())
+	gecenSure := time.Since(basla)
+
+	if gecenSure < 300*time.Millisecond {
+		t.Fatalf("test gecikmeyi gercekten yasamadi (sure=%v), kanit gecersiz", gecenSure)
+	}
+	if !tamam {
+		t.Fatalf("300ms'de gelen bir yanit BASARILI sayilmaliydi (katalogZamanAsimi=%v)", katalogZamanAsimi)
+	}
+	if len(girdiler) != 1 || girdiler[0].Alan != "a.com" {
+		t.Fatalf("girdiler = %+v, beklenen [a.com]", girdiler)
 	}
 }
 

@@ -98,6 +98,66 @@ func TestUlkeHaritasiniBudaPencereDisiniSiler(t *testing.T) {
 	}
 }
 
+// dns:alan_ulke (HASH) hic budanmiyordu -- yalnizca ulke bazli zset'ler
+// budaniyordu. Pencere disina dusmus bir alan artik HEM zset'ten (bkz.
+// yukarisi) HEM hash'ten silinmeli (bulgu Ö9).
+func TestAlanUlkeBudanir(t *testing.T) {
+	mr := miniredisSunucusu(t)
+	c := Yeni(mr.Addr())
+	ctx := context.Background()
+	simdi := time.Now()
+	c.KaydiYaz(ctx, ulkeKaydi("eski.com", "DE", simdi.Add(-8*24*time.Hour)))
+	c.KaydiYaz(ctx, ulkeKaydi("yeni.com", "FR", simdi))
+
+	c.UlkeHaritasiniBuda(ctx, simdi)
+
+	if mr.HGet(AlanUlkeAnahtari, "eski.com") != "" {
+		t.Fatal("pencere disindaki alan dns:alan_ulke'den SILINMELIYDI")
+	}
+	if mr.HGet(AlanUlkeAnahtari, "yeni.com") != "FR" {
+		t.Fatal("pencere icindeki alan dns:alan_ulke'de KALMALIYDI")
+	}
+	// NOT: miniredis.ZScore yalnizca ANAHTARIN varligina bakar; var olan
+	// bir zset'te SILINMIS bir uye icin (0, nil) doner, hata DEGIL --
+	// skorun 0 olmasi (gercek bir Unix zaman damgasi asla 0 olmaz) burada
+	// "uye yok" anlamina gelir.
+	if skor, _ := mr.ZScore(AlanUlkeZamanAnahtari, "eski.com"); skor != 0 {
+		t.Fatalf("pencere disindaki alan dns:alan_ulke:zaman'dan SILINMELIYDI, skor=%v", skor)
+	}
+	if _, err := mr.ZScore(AlanUlkeZamanAnahtari, "yeni.com"); err != nil {
+		t.Fatalf("pencere icindeki alan dns:alan_ulke:zaman'da KALMALIYDI: %v", err)
+	}
+}
+
+// dns:alan_ulke, pencere icinde kalsalar bile ust sinirin (alanUlkeAzami)
+// UZERINE cikamaz -- aksi halde acik bir ag arayuzundeki herhangi bir
+// istemci rastgele alan adlari sorgulayip haritayi sinirsiz
+// buyutebilirdi (bulgu Ö9). Asilirsa EN ESKI alanlar silinir.
+func TestAlanUlkeUstSinir(t *testing.T) {
+	eskiAzami := alanUlkeAzami
+	alanUlkeAzami = 2
+	t.Cleanup(func() { alanUlkeAzami = eskiAzami })
+
+	mr := miniredisSunucusu(t)
+	c := Yeni(mr.Addr())
+	ctx := context.Background()
+	simdi := time.Now()
+	// Ucu de PENCERE ICINDE (budanmazlar), ama ust sinir 2 -- en eski
+	// (a.com) silinmeli.
+	c.KaydiYaz(ctx, ulkeKaydi("a.com", "DE", simdi.Add(-3*time.Hour)))
+	c.KaydiYaz(ctx, ulkeKaydi("b.com", "DE", simdi.Add(-2*time.Hour)))
+	c.KaydiYaz(ctx, ulkeKaydi("c.com", "DE", simdi.Add(-1*time.Hour)))
+
+	c.UlkeHaritasiniBuda(ctx, simdi)
+
+	if mr.HGet(AlanUlkeAnahtari, "a.com") != "" {
+		t.Fatal("ust sinir asilinca EN ESKI alan (a.com) silinmeliydi")
+	}
+	if mr.HGet(AlanUlkeAnahtari, "b.com") == "" || mr.HGet(AlanUlkeAnahtari, "c.com") == "" {
+		t.Fatal("ust sinira kadar olan daha yeni alanlar KALMALIYDI")
+	}
+}
+
 func TestUlkeOkumalariRedisYokkenBasarisiz(t *testing.T) {
 	c := Yeni("127.0.0.1:1")
 	if _, ok := c.UlkeDagilimi(context.Background()); ok {

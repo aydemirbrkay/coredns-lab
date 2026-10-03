@@ -22,12 +22,26 @@ const (
 	// gorulme (Unix sn).
 	ulkeAnahtarOneki = "dns:ulke:"
 
+	// AlanUlkeZamanAnahtari: Sorted set, uye = alan adi, skor = o alanin
+	// AlanUlkeAnahtari'ndaki (dns:alan_ulke HASH) son GORULME zamani
+	// (Unix sn). dns:alan_ulke'nin KENDISI hic budanmiyordu -- bu zset,
+	// hangi alanin ESKI oldugunu bilmenin tek yolu (bulgu Ö9).
+	AlanUlkeZamanAnahtari = "dns:alan_ulke:zaman"
+
 	// UlkePenceresi, dagilimin kapsadigi sure.
 	UlkePenceresi = 7 * 24 * time.Hour
 
 	budamaAraligi     = 10 * time.Minute
 	ulkeAlanlariAzami = 500
 )
+
+// alanUlkeAzami, dns:alan_ulke'nin tasiyabilecegi en fazla alan adi --
+// pencere disina dusmemis olsa bile. Acik olmayan bir ag arayuzunde
+// (bind Wi-Fi, acl yok) HERHANGI bir istemci rastgele alan adlari
+// sorgulayip haritayi doldurabilir (bulgu Ö9); asilirsa EN ESKI
+// alanlar silinir. var: testler 100k'yi beklemeden sinamak icin
+// kucultebilsin diye (const degil).
+var alanUlkeAzami int64 = 100_000
 
 // UlkeSayisi, /api/ulkeler'in bir satiri.
 type UlkeSayisi struct {
@@ -50,8 +64,9 @@ func ulkeYazimlari(ctx context.Context, pipe goredis.Pipeliner, kayit CanliKayit
 	if kayit.Ulke == "" {
 		return
 	}
-	pipe.HSet(ctx, AlanUlkeAnahtari, kayit.Alan, kayit.Ulke)
 	skor := float64(kayit.Zaman.Unix())
+	pipe.HSet(ctx, AlanUlkeAnahtari, kayit.Alan, kayit.Ulke)
+	pipe.ZAdd(ctx, AlanUlkeZamanAnahtari, goredis.Z{Score: skor, Member: kayit.Alan})
 	for _, kod := range strings.Split(kayit.Ulke, ",") {
 		pipe.ZAdd(ctx, ulkeAnahtarOneki+kod, goredis.Z{Score: skor, Member: kayit.Alan})
 		pipe.SAdd(ctx, UlkelerAnahtari, kod)
@@ -142,7 +157,9 @@ func (c *Client) AlanUlkeleri(ctx context.Context, alan string) ([]string, bool)
 
 // UlkeHaritasiniBuda, pencere disina dusmus uyeleri siler. Sorgu yolunda
 // DEGIL, BudamaDongusu'nden cagrilir. Okuma zaten pencereyle sinirli
-// oldugu icin budama yalnizca bellek icindir.
+// oldugu icin ulke zset'lerindeki budama yalnizca bellek icindir --
+// ama dns:alan_ulke HASH'i (AlanUlkeAnahtari) ayni korumadan FAYDALANMAZ,
+// o yuzden AYRICA budanir (bulgu Ö9).
 func (c *Client) UlkeHaritasiniBuda(ctx context.Context, simdi time.Time) {
 	if c == nil || c.rdb == nil {
 		return
@@ -150,16 +167,62 @@ func (c *Client) UlkeHaritasiniBuda(ctx context.Context, simdi time.Time) {
 	ctx, iptal := context.WithTimeout(ctx, kisaZamanAsimi)
 	defer iptal()
 
-	kodlar, err := c.rdb.SMembers(ctx, UlkelerAnahtari).Result()
-	if err != nil || len(kodlar) == 0 {
+	if kodlar, err := c.rdb.SMembers(ctx, UlkelerAnahtari).Result(); err == nil && len(kodlar) > 0 {
+		ust := "(" + pencereAlti(simdi) // pencere sinirindaki uye kalsin
+		pipe := c.rdb.Pipeline()
+		for _, kod := range kodlar {
+			pipe.ZRemRangeByScore(ctx, ulkeAnahtarOneki+kod, "-inf", ust)
+		}
+		pipe.Exec(ctx)
+	}
+
+	c.alanUlkeHaritasiniBuda(ctx, simdi)
+}
+
+// alanUlkeHaritasiniBuda, dns:alan_ulke HASH'ini dns:alan_ulke:zaman
+// zset'iyle AYNI pencereye gore buda; AYRICA ust sinira (alanUlkeAzami)
+// gore kalan en eski fazlalik uyeleri siler. Her iki durumda da silinen
+// uyeler HEM zset'ten HEM hash'ten KALDIRILIR -- biri eksik kalirsa
+// zset hash'siz uyeler tasir ya da hash sonsuza kadar buyur.
+func (c *Client) alanUlkeHaritasiniBuda(ctx context.Context, simdi time.Time) {
+	ust := "(" + pencereAlti(simdi)
+	eskiler, err := c.rdb.ZRangeByScore(ctx, AlanUlkeZamanAnahtari, &goredis.ZRangeBy{
+		Min: "-inf", Max: ust,
+	}).Result()
+	if err != nil {
 		return
 	}
-	ust := "(" + pencereAlti(simdi) // pencere sinirindaki uye kalsin
-	pipe := c.rdb.Pipeline()
-	for _, kod := range kodlar {
-		pipe.ZRemRangeByScore(ctx, ulkeAnahtarOneki+kod, "-inf", ust)
+
+	silinecek := eskiler
+	if toplam, err := c.rdb.ZCard(ctx, AlanUlkeZamanAnahtari).Result(); err == nil {
+		if fazlalik := toplam - int64(len(eskiler)) - alanUlkeAzami; fazlalik > 0 {
+			// Pencere ici KALANLARIN en eskilerinden fazlalik kadarini al
+			// -- eskiler ZATEN silinecek, onlari Offset ile ATLA.
+			if fazlaUyeler, err := c.rdb.ZRangeByScore(ctx, AlanUlkeZamanAnahtari, &goredis.ZRangeBy{
+				Min: "-inf", Max: "+inf", Offset: int64(len(eskiler)), Count: fazlalik,
+			}).Result(); err == nil {
+				silinecek = append(silinecek, fazlaUyeler...)
+			}
+		}
 	}
+
+	if len(silinecek) == 0 {
+		return
+	}
+	pipe := c.rdb.Pipeline()
+	pipe.ZRem(ctx, AlanUlkeZamanAnahtari, dizgileriAnySlice(silinecek)...)
+	pipe.HDel(ctx, AlanUlkeAnahtari, silinecek...)
 	pipe.Exec(ctx)
+}
+
+// dizgileriAnySlice, ZRem gibi variadic'leri interface{} isteyen
+// metotlara bir []string gecirmek icin.
+func dizgileriAnySlice(ss []string) []any {
+	out := make([]any, len(ss))
+	for i, s := range ss {
+		out[i] = s
+	}
+	return out
 }
 
 // BudamaDongusu, UlkeHaritasiniBuda'yi budamaAraligi'nda bir cagirir;
