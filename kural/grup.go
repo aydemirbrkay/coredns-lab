@@ -63,6 +63,12 @@ func gruplariDerle(liste []Grup) (map[int]*Grup, error) {
 			temiz = append(temiz, u)
 			g.aglar = append(g.aglar, ag)
 		}
+		// Uyesiz grup REDDEDILIR: aksi halde "grup != bos-grup" TUM
+		// istemcilerle eslesiyordu (belgelenmemis, panelde uyarisi yok
+		// bir tuzak -- bulgu 1a-8).
+		if len(temiz) == 0 {
+			return nil, fmt.Errorf("grup %q en az bir uye icermeli", g.Ad)
+		}
 		g.Uyeler = temiz
 		gruplar[g.ID] = g
 	}

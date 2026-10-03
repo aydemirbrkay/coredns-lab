@@ -36,16 +36,28 @@ func TestGrupTekIPVeCIDRUyesi(t *testing.T) {
 	}
 }
 
-func TestBosGrupHicbirIPIcermez(t *testing.T) {
-	gruplar, err := gruplariDerle([]Grup{{ID: 1, Ad: "bos"}})
-	if err != nil {
-		t.Fatalf("gruplariDerle: %v", err)
+// Uyesiz grup REDDEDILIR: aksi halde "grup != bos-grup" TUM istemcilerle
+// eslesen, belgelenmemis bir tuzak oluyordu (bulgu 1a-8).
+func TestUyesizGrupReddedilir(t *testing.T) {
+	testler := map[string][]Grup{
+		"uyeler hic verilmemis":         {{ID: 1, Ad: "bos"}},
+		"uyeler hepsi bosluk/bos satir": {{ID: 1, Ad: "bos", Uyeler: []string{"", "   "}}},
 	}
-	if gruplar[1].Icerir(net.ParseIP("10.0.0.1")) {
-		t.Fatal("bos grup hicbir IP'yi icermemeli")
+	for ad, liste := range testler {
+		if _, err := gruplariDerle(liste); err == nil {
+			t.Errorf("%s: uyesiz grup icin hata bekleniyordu", ad)
+		}
 	}
-	if gruplar[1].Uyeler == nil {
-		t.Fatal("Uyeler nil degil bos dilim olmali (JSON'da [] yazilsin)")
+}
+
+// Grup.Icerir, aglar hic derlenmemisse (sifir deger) PANIK ATMADAN
+// false doner -- uyesiz grup artik olusturulamadigi icin bu durum
+// yalnizca dogrudan struct kurulan (derlemeden gecmemis) bir Grup'ta
+// ortaya cikar.
+func TestIcerirDerlenmemisGrupdaFalseDoner(t *testing.T) {
+	var g Grup
+	if g.Icerir(net.ParseIP("10.0.0.1")) {
+		t.Fatal("aglari olmayan grup hicbir IP'yi icermemeli")
 	}
 }
 

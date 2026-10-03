@@ -348,3 +348,110 @@ func TestProfilKaydetRedisteRQBBiciminiKorurVeYenidenYuklenir(t *testing.T) {
 		t.Error("google.com eslesmemeliydi")
 	}
 }
+
+// --------------------------------------------------------------------
+// Gorev 2: kural agaci ve politika dogrulamasi -- reddedilen girdiler
+// --------------------------------------------------------------------
+
+// TestDogrulaReddeder, Gorev 2 kararlarindan REDDEDILMESI gereken her
+// girdiyi tek tek sinar. Alt test adlari ilgili bulgu kodunu tasir.
+func TestDogrulaReddeder(t *testing.T) {
+	kosulluProfil := func(kosulJSON string) []byte {
+		return []byte(`{"ad":"x","kurallar":[{"id":1,"ad":"k","aksiyon":"allow","kosul":` + kosulJSON + `}]}`)
+	}
+
+	testler := map[string]func() error{
+		"Ana1-2_1a-1_ic_ice_bos_alt_grup": func() error {
+			ham := kosulluProfil(`{"combinator":"and","not":true,"rules":[
+				{"combinator":"and","rules":[]}
+			]}`)
+			return ProfilKaydet(context.Background(), &sahteDepo{}, ham)
+		},
+		"1a-6_bilinmeyen_field": func() error {
+			ham := kosulluProfil(`{"combinator":"and","rules":[
+				{"field":"domian","operator":"=","value":"a.com"}
+			]}`)
+			return ProfilKaydet(context.Background(), &sahteDepo{}, ham)
+		},
+		"1a-7_gecersiz_combinator": func() error {
+			ham := kosulluProfil(`{"combinator":"xor","rules":[
+				{"field":"domain","operator":"=","value":"a.com"}
+			]}`)
+			return ProfilKaydet(context.Background(), &sahteDepo{}, ham)
+		},
+		"1a-8_uyesiz_grup": func() error {
+			return GruplarKaydet(context.Background(), &sahteDepo{}, []byte(`[{"id":1,"ad":"bos","uyeler":[]}]`))
+		},
+		"Ana1-5_yinelenen_kural_id": func() error {
+			ham := []byte(`{"ad":"x","kurallar":[
+				{"id":1,"ad":"a","aksiyon":"allow","kosul":{"combinator":"and","rules":[]}},
+				{"id":1,"ad":"b","aksiyon":"allow","kosul":{"combinator":"and","rules":[]}}
+			]}`)
+			return ProfilKaydet(context.Background(), &sahteDepo{}, ham)
+		},
+		"Ana1-5_yinelenen_yonlendirme_id": func() error {
+			ham := []byte(`{"ad":"x","yonlendirmeler":[
+				{"id":1,"ad":"a","hedef":"10.0.0.1"},
+				{"id":1,"ad":"b","hedef":"10.0.0.2"}
+			],"kurallar":[
+				{"id":1,"ad":"k","aksiyon":"yonlendir","hedef_id":1,
+				 "kosul":{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"}]}}
+			]}`)
+			return ProfilKaydet(context.Background(), &sahteDepo{}, ham)
+		},
+		"3c_loopback_hedef": func() error {
+			ham := []byte(`{"ad":"x","yonlendirmeler":[{"id":1,"ad":"a","hedef":"127.0.0.1"}],"kurallar":[
+				{"id":1,"ad":"k","aksiyon":"yonlendir","hedef_id":1,
+				 "kosul":{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"}]}}
+			]}`)
+			return ProfilKaydet(context.Background(), &sahteDepo{}, ham)
+		},
+		"3c_unspecified_hedef": func() error {
+			ham := []byte(`{"ad":"x","yonlendirmeler":[{"id":1,"ad":"a","hedef":"0.0.0.0"}],"kurallar":[
+				{"id":1,"ad":"k","aksiyon":"yonlendir","hedef_id":1,
+				 "kosul":{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"}]}}
+			]}`)
+			return ProfilKaydet(context.Background(), &sahteDepo{}, ham)
+		},
+		"3a_bos_govde_profil": func() error {
+			return ProfilKaydet(context.Background(), &sahteDepo{}, []byte(""))
+		},
+		"3a_null_govde_profil": func() error {
+			return ProfilKaydet(context.Background(), &sahteDepo{}, []byte("null"))
+		},
+		"3a_null_govde_gruplar": func() error {
+			return GruplarKaydet(context.Background(), &sahteDepo{}, []byte("null"))
+		},
+		"3a_null_govde_planlar": func() error {
+			return PlanlarKaydet(context.Background(), &sahteDepo{}, []byte("null"))
+		},
+	}
+	for ad, yap := range testler {
+		t.Run(ad, func(t *testing.T) {
+			if err := yap(); err == nil {
+				t.Fatalf("%s: hata bekleniyordu", ad)
+			}
+		})
+	}
+}
+
+// Bastaki/sondaki bosluklu bir IP hedef KIRPILIR ve kirpilmis haliyle
+// ayristirilir -- aksi halde ne IP ne alan adi sayilip bozuk bir CNAME
+// uretiyordu (bulgu 1a-9).
+func TestProfiliDerleYonlendirmeHedefiKirpilirVeEslesir(t *testing.T) {
+	ham := []byte(`{"ad":"x","yonlendirmeler":[{"id":1,"ad":"a","hedef":" 10.0.0.2 "}],"kurallar":[
+		{"id":1,"ad":"k","aksiyon":"yonlendir","hedef_id":1,
+		 "kosul":{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"}]}}
+	]}`)
+	pol, err := ayristirVeDogrula(ham)
+	if err != nil {
+		t.Fatalf("ayristirVeDogrula: %v", err)
+	}
+	hedef := pol.Hedef(1)
+	if hedef == nil || hedef.Hedef != "10.0.0.2" {
+		t.Fatalf("hedef kirpilmis olarak saklanmaliydi, gelen: %+v", hedef)
+	}
+	if hedef.IP == nil || hedef.IP.String() != "10.0.0.2" {
+		t.Fatalf("IP dogru ayristirilmamis: %+v", hedef)
+	}
+}

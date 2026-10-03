@@ -93,7 +93,6 @@ func TestPlanlariDerleHatalar(t *testing.T) {
 		"tekrar id":             {tekil("a", []string{"pzt"}, "01:00", "02:00"), tekil("b", []string{"pzt"}, "01:00", "02:00")},
 		"bilinmeyen tur":        {{ID: 1, Ad: "a", Tur: "haftalik"}},
 		"bilinmeyen gun":        {tekil("a", []string{"pazartesi"}, "01:00", "02:00")},
-		"gun yok":               {tekil("a", nil, "01:00", "02:00")},
 		"gecersiz saat":         {tekil("a", []string{"pzt"}, "25:00", "02:00")},
 		"tek haneli saat":       {tekil("a", []string{"pzt"}, "8:30", "09:00")},
 		"bas bit esit":          {tekil("a", []string{"pzt"}, "09:00", "09:00")},
@@ -104,6 +103,24 @@ func TestPlanlariDerleHatalar(t *testing.T) {
 	for ad, liste := range testler {
 		if _, err := planlariDerle(liste); err == nil {
 			t.Errorf("%s: hata bekleniyordu", ad)
+		}
+	}
+}
+
+// Gunsuz plan (Gunler bos/nil) REDDEDILMEZ, spec S11'e gore kabul edilir
+// ve HER ZAMAN false doner -- eskiden yukleme aninda hata verip tum
+// profili dusuruyordu (bulgu 1a-10).
+func TestPlanlariDerleGunsuzPlanKabulEdilirHerZamanFalse(t *testing.T) {
+	planlar, err := planlariDerle([]ZamanPlani{
+		{ID: 1, Ad: "gunsuz", Tur: TekilPlan, Gunler: nil, Baslangic: "08:00", Bitis: "17:00"},
+	})
+	if err != nil {
+		t.Fatalf("gunsuz plan kabul edilmeliydi, gelen hata: %v", err)
+	}
+	z := planlar[1]
+	for _, gun := range []string{"pzt", "sal", "car", "per", "cum", "cmt", "paz"} {
+		if z.Icerir(an(t, gun, "09:00")) {
+			t.Fatalf("gunsuz plan %s 09:00'da bile false donmeliydi", gun)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package kural
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -166,6 +167,17 @@ func PlanlarKaydet(ctx context.Context, dep Depo, ham []byte) error {
 // Gecerliyse YALNIZCA degisen parca -- normallestirilmis haliyle --
 // yazilir ve politika tek isaretcide takas edilir (spec S9.2).
 func kaydet(ctx context.Context, dep Depo, parca Parca, ham []byte) error {
+	// Bos govde ya da literal "null" (Content-Type json olsa bile)
+	// ESKIDEN sessizce "bos profil/liste" sayilip basariyla yaziliyordu
+	// -- profil icin bu, Profil.Kurallar'in Go nil sliceına, dolayisiyla
+	// bir sonraki GET'te "kurallar":null'a yol aciyordu (bulgu 3a, API
+	// sozlesmesindeki "[]" garantisiyle celisiyordu). Silme ARTIK acik
+	// bir "[]" ya da {"kurallar":[]} gonderimiyle yapilmali.
+	if bosGovdeMi(ham) {
+		return fmt.Errorf(`bos govde: silmek icin acik bir "[]" (gruplar/planlar) ` +
+			`ya da {"kurallar":[]} (profil) gonderin`)
+	}
+
 	kaydetKilit.Lock()
 	defer kaydetKilit.Unlock()
 
@@ -242,6 +254,13 @@ func kaydet(ctx context.Context, dep Depo, parca Parca, ham []byte) error {
 	return nil
 }
 
+// bosGovdeMi, ham POST govdesinin (bosluktan kirpilince) bos ya da
+// literal JSON "null" olup olmadigini soyler.
+func bosGovdeMi(ham []byte) bool {
+	t := bytes.TrimSpace(ham)
+	return len(t) == 0 || string(t) == "null"
+}
+
 // derle, uc parcayi BIRLIKTE derler: once gruplar ve planlar, sonra
 // profilin agaci onlara baglanir. Bos parca bos sayilir. Herhangi biri
 // gecersizse ya da profil olmayan bir grup/plana bakiyorsa HATA (S10).
@@ -309,7 +328,11 @@ func profiliDerle(ham []byte, gruplar map[int]*Grup, planlar map[int]*ZamanPlani
 	yonMap := map[int]*Yonlendirme{}
 	for i := range p.Yonlendirmeler {
 		y := &p.Yonlendirmeler[i]
-		if strings.TrimSpace(y.Hedef) == "" {
+		// Hedef KIRPILIR ve KALICI olarak geri yazilir -- aksi halde
+		// " 10.0.0.1" gibi kirpilmamis bir deger ne IP ne gecerli bir
+		// alan adi sayilip bozuk bir CNAME uretiyordu (bulgu 1a-9).
+		y.Hedef = strings.TrimSpace(y.Hedef)
+		if y.Hedef == "" {
 			return nil, fmt.Errorf("yonlendirme %q: hedef bos olamaz", y.Ad)
 		}
 		y.IP = net.ParseIP(y.Hedef)
@@ -323,20 +346,34 @@ func profiliDerle(ham []byte, gruplar map[int]*Grup, planlar map[int]*ZamanPlani
 			if _, gecerli := dns.IsDomainName(y.Hedef); !gecerli {
 				return nil, fmt.Errorf("yonlendirme %q: %q ne gecerli IP ne gecerli alan adi", y.Ad, y.Hedef)
 			}
+		} else if y.IP.IsUnspecified() || y.IP.IsLoopback() {
+			// 0.0.0.0/::  ve  127.0.0.0/8/::1: bunlar "engelleme" demek,
+			// "yonlendirme" degil -- kullaniciyi yanlis aksiyona yonlendirir
+			// (bulgu 3c).
+			return nil, fmt.Errorf(`yonlendirme %q: %s hedefi kullanilamaz; `+
+				`engellemek icin "block" aksiyonunu kullanin`, y.Ad, y.Hedef)
+		}
+		if _, tekrar := yonMap[y.ID]; tekrar {
+			return nil, fmt.Errorf("yonlendirme id %d iki kez kullanilmis", y.ID)
 		}
 		yonMap[y.ID] = y
 	}
 
 	kullanilanHedefler := map[int]bool{}
+	kuralIDGorulen := map[int]bool{}
 	for i := range p.Kurallar {
 		k := &p.Kurallar[i]
+		if kuralIDGorulen[k.ID] {
+			return nil, fmt.Errorf("kural id %d iki kez kullanilmis", k.ID)
+		}
+		kuralIDGorulen[k.ID] = true
 		if err := kuralDogrula(k, yonMap); err != nil {
 			return nil, fmt.Errorf("kural %q: %w", k.Ad, err)
 		}
 		if k.Aksiyon == Yonlendir {
 			kullanilanHedefler[k.HedefID] = true
 		}
-		if err := k.Kosul.baglaIle(gruplar, planlar); err != nil {
+		if err := k.Kosul.baglaIle(gruplar, planlar, true); err != nil {
 			return nil, fmt.Errorf("kural %q kosulu: %w", k.Ad, err)
 		}
 		if err := k.Kosul.ulkeNotKontrol(false); err != nil {

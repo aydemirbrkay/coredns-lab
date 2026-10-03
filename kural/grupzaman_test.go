@@ -12,7 +12,7 @@ func bagliYaprak(t *testing.T, alan, op, deger string, gruplar map[int]*Grup, pl
 	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"field":%q,"operator":%q,"value":%q}`, alan, op, deger)), &d); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.baglaIle(gruplar, planlar); err != nil {
+	if err := d.baglaIle(gruplar, planlar, true); err != nil {
 		t.Fatalf("baglaIle: %v", err)
 	}
 	return &d

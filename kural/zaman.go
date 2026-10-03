@@ -120,9 +120,11 @@ func planlariDerle(liste []ZamanPlani) (map[int]*ZamanPlani, error) {
 				}
 				maske |= bit
 			}
-			if maske == 0 {
-				return nil, fmt.Errorf("plan %q: en az bir gun secilmeli", z.Ad)
-			}
+			// Gunsuz plan (maske==0) REDDEDILMEZ: spec S11 "hicbir gunu
+			// secilmemis plan -> her zaman false" diyor (bulgu 1a-10).
+			// dilim{gunler:0,...}.icerir hicbir gun maskesiyle ESLESMEZ,
+			// bu yuzden Icerir dogal olarak hep false doner -- ayrica bir
+			// ozel durum GEREKMEZ.
 			bas, err := saatDakika(z.Baslangic)
 			if err != nil {
 				return nil, fmt.Errorf("plan %q: %w", z.Ad, err)

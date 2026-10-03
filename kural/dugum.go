@@ -1,6 +1,7 @@
 package kural
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -19,9 +20,8 @@ var log = clog.NewWithPlugin("kural")
 // yaprak kosul. RQB'nin cok bicimli "rules" dizisi UnmarshalJSON ile
 // BIR KEZ cozulur, sicak yolda yalnizca bu yapi gezilir.
 //
-// NOT: Bu tur, spec S3.1'deki tam modelin TRIMLENMIS hali -- Grubu/Plan
-// alanlari (grup/zaman kosullari) bu turde YOK, kullanicinin acik
-// karariyla ertelendi (Dilim 4).
+// NOT: grup/zaman kosullari Dilim 4'te eklendi (Grubu/Plan alanlari
+// asagida) -- bu dosyadaki fonksiyonlar artik bunlari da cozuyor.
 type Dugum struct {
 	YaprakMi bool
 
@@ -50,58 +50,205 @@ type Dugum struct {
 	Plan  *ZamanPlani
 }
 
-// UnmarshalJSON, RQB'nin urettigi JSON'u COZER (yalnizca bicimi).
-// Bagla, dis baglari (Agi, Noktasiz) ayri bir geciste kurar -- JSON
-// paketi UnmarshalJSON'un imzasini sabitledigi icin ek parametre
-// gecirilemez.
+// dugumAzamiDerinlik, bir kosul agacinda KOKTEN itibaren izin verilen
+// en fazla ic ice GRUP duzeyi (kok=1. duzey). Asimi reddedilir --
+// aksi halde derin/zincirleme bir agacta ayristirma karesel suruyordu
+// (bulgu 3c: 155 KB'lik bir govde ~13.7s CPU harciyordu, bkz. asagisi).
+const dugumAzamiDerinlik = 32
+
+// UnmarshalJSON, RQB'nin urettigi JSON'u TEK GECISTE cozer (yalnizca
+// bicimi; Bagla dis baglari -- Agi, Noktasiz -- AYRI bir geciste kurar,
+// JSON paketi UnmarshalJSON'un imzasini sabitledigi icin ek parametre
+// gecirilemez).
+//
+// ESKI uygulama her duzeyde HAM BAYTI (map[string]json.RawMessage +
+// struct) IKI KEZ tarıyordu; "rules" degerinin RawMessage'ini uretmek
+// o alt agacin TAMAMINI dengeli-parantez taramasindan geciriyordu.
+// Zincirleme (tek cocuklu) derin bir agacta bu, her duzeyde kalan alt
+// agacin TAMAMINI yeniden taramaya denk geliyor -- derinlik D, toplam
+// boyut N icin O(D*N), D~N oldugunda O(N^2). Buradaki tek-geciş
+// json.Decoder cozumu TUM agaci TEK token akisinda okur: toplam is
+// O(N), derinlikten bagimsiz.
 func (d *Dugum) UnmarshalJSON(b []byte) error {
-	// Tip ayrimi "rules" ANAHTARININ VARLIGINA gore. Ham baytlarda dizi
-	// aramak yanlis pozitif verirdi: degeri tam olarak "rules" olan bir
-	// yaprak kural grup sanilirdi.
-	var ham map[string]json.RawMessage
-	if err := json.Unmarshal(b, &ham); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	nd, err := dugumOku(dec, 1)
+	if err != nil {
 		return err
 	}
+	*d = *nd
+	return nil
+}
 
-	if rulesHam, grupMu := ham["rules"]; grupMu {
-		var govde struct {
-			Combinator string `json:"combinator"`
-			Not        bool   `json:"not"`
+// dugumOku, decoder'in akis konumundan TEK bir Dugum nesnesi okur --
+// konum, cagrildiginda bu nesnenin acilis "{"sinin TAM ONCESINDE olmali.
+// Tum agac AYNI decoder uzerinden okunur, hicbir alt dilim yeniden
+// dilimlenmez/taranmaz.
+func dugumOku(dec *json.Decoder, derinlik int) (*Dugum, error) {
+	if derinlik > dugumAzamiDerinlik {
+		return nil, fmt.Errorf("kural agaci cok derin (en fazla %d ic ice grup duzeyi)", dugumAzamiDerinlik)
+	}
+	if err := dugumBekle(dec, json.Delim('{')); err != nil {
+		return nil, fmt.Errorf("kosul dugumu bir JSON nesnesi olmali: %w", err)
+	}
+
+	var (
+		combinator, field, operator, value string
+		not                                bool
+		rulesGorulduMu                     bool
+		cocuklar                           []Dugum
+	)
+	for dec.More() {
+		anahtarTok, err := dec.Token()
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal(b, &govde); err != nil {
-			return err
+		anahtar, ok := anahtarTok.(string)
+		if !ok {
+			return nil, fmt.Errorf("beklenmeyen anahtar turu: %v", anahtarTok)
 		}
-		var cocukHamlari []json.RawMessage
-		if err := json.Unmarshal(rulesHam, &cocukHamlari); err != nil {
-			return fmt.Errorf("rules dizisi cozulemedi: %w", err)
-		}
-		cocuklar := make([]Dugum, len(cocukHamlari))
-		for i, ch := range cocukHamlari {
-			if err := json.Unmarshal(ch, &cocuklar[i]); err != nil {
-				return fmt.Errorf("rules[%d] cozulemedi: %w", i, err)
+		// Tip ayrimi "rules" ANAHTARININ VARLIGINA gore, HARF DUYARSIZ
+		// (encoding/json struct alanlarini da harf duyarsiz eslesir;
+		// map[string]json.RawMessage ile yapilan ESKI arama bunu
+		// kacırıyordu -- bulgu 1a-7: "Rules" yaprak sanılıyordu).
+		switch strings.ToLower(anahtar) {
+		case "combinator":
+			if combinator, err = dugumDizgiOku(dec); err != nil {
+				return nil, err
+			}
+		case "not":
+			if not, err = dugumBoolOku(dec); err != nil {
+				return nil, err
+			}
+		case "field":
+			if field, err = dugumDizgiOku(dec); err != nil {
+				return nil, err
+			}
+		case "operator":
+			if operator, err = dugumDizgiOku(dec); err != nil {
+				return nil, err
+			}
+		case "value":
+			if value, err = dugumDizgiOku(dec); err != nil {
+				return nil, err
+			}
+		case "rules":
+			rulesGorulduMu = true
+			if cocuklar, err = dugumRulesOku(dec, derinlik+1); err != nil {
+				return nil, err
+			}
+		default:
+			// Bilinmeyen alan: degerini ATLA (ileride RQB yeni bir alan
+			// eklerse eski kurallar bozulmasin) -- ama okumadan GECMEK
+			// gerekir, aksi halde decoder konumu kayar.
+			if err := dugumAtla(dec); err != nil {
+				return nil, err
 			}
 		}
-		d.YaprakMi = false
-		d.Combinator = strings.ToLower(strings.TrimSpace(govde.Combinator))
-		d.Not = govde.Not
-		d.Cocuklar = cocuklar
-		return nil
+	}
+	if err := dugumBekle(dec, json.Delim('}')); err != nil {
+		return nil, err
 	}
 
-	var yaprak struct {
-		Field    string `json:"field"`
-		Operator string `json:"operator"`
-		Value    string `json:"value"`
-		Not      bool   `json:"not"`
+	d := &Dugum{Not: not}
+	if rulesGorulduMu {
+		d.YaprakMi = false
+		d.Combinator = strings.ToLower(strings.TrimSpace(combinator))
+		d.Cocuklar = cocuklar
+	} else {
+		d.YaprakMi = true
+		d.Alan = field
+		d.Operator = operator
+		d.Deger = strings.ToLower(strings.TrimSpace(value))
 	}
-	if err := json.Unmarshal(b, &yaprak); err != nil {
+	return d, nil
+}
+
+// dugumRulesOku, "rules" anahtarinin degerini ([Dugum, ...]) okur.
+func dugumRulesOku(dec *json.Decoder, derinlik int) ([]Dugum, error) {
+	if err := dugumBekle(dec, json.Delim('[')); err != nil {
+		return nil, fmt.Errorf("rules bir JSON dizisi olmali: %w", err)
+	}
+	var cocuklar []Dugum
+	for dec.More() {
+		cocuk, err := dugumOku(dec, derinlik)
+		if err != nil {
+			return nil, fmt.Errorf("rules[%d] cozulemedi: %w", len(cocuklar), err)
+		}
+		cocuklar = append(cocuklar, *cocuk)
+	}
+	if err := dugumBekle(dec, json.Delim(']')); err != nil {
+		return nil, err
+	}
+	return cocuklar, nil
+}
+
+// dugumBekle, decoder'in SONRAKI token'inin verilen ayracla (delim)
+// eslestigini dogrular ve onu tuketir.
+func dugumBekle(dec *json.Decoder, delim json.Delim) error {
+	tok, err := dec.Token()
+	if err != nil {
 		return err
 	}
-	d.YaprakMi = true
-	d.Alan = yaprak.Field
-	d.Operator = yaprak.Operator
-	d.Deger = strings.ToLower(strings.TrimSpace(yaprak.Value))
-	d.Not = yaprak.Not
+	d, ok := tok.(json.Delim)
+	if !ok || d != delim {
+		return fmt.Errorf("beklenen %q, gelen %v", delim, tok)
+	}
+	return nil
+}
+
+// dugumDizgiOku, sonraki token'i STRING olarak okur (eski struct-bazli
+// cozumle AYNI katilikta: baska bir tur gelirse hata).
+func dugumDizgiOku(dec *json.Decoder) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	s, ok := tok.(string)
+	if !ok {
+		return "", fmt.Errorf("dizgi (string) bekleniyordu, gelen: %v", tok)
+	}
+	return s, nil
+}
+
+// dugumBoolOku, sonraki token'i BOOL olarak okur.
+func dugumBoolOku(dec *json.Decoder) (bool, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return false, err
+	}
+	b, ok := tok.(bool)
+	if !ok {
+		return false, fmt.Errorf("bool bekleniyordu, gelen: %v", tok)
+	}
+	return b, nil
+}
+
+// dugumAtla, decoder'in konumundaki TEK bir JSON degerini (nesne, dizi
+// ya da skaler) OKUMADAN GECER -- konum dengeli parantez/kose parantez
+// sayimiyla korunur.
+func dugumAtla(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if _, ok := tok.(json.Delim); !ok {
+		return nil // skaler deger (string/sayi/bool/null) zaten TUKETILDI
+	}
+	derinlik := 1
+	for derinlik > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d2, ok := tok.(json.Delim); ok {
+			switch d2 {
+			case '{', '[':
+				derinlik++
+			case '}', ']':
+				derinlik--
+			}
+		}
+	}
 	return nil
 }
 
@@ -134,15 +281,32 @@ func (d Dugum) MarshalJSON() ([]byte, error) {
 
 // Bagla, agactaki yapraklarin dis baglarini (CIDR, IP, subdomainOf
 // modu) cozer. Bozuk deger HATA dondurur, yutulmaz -- yukleme aninda
-// gurultulu, sorgu aninda sessiz ilkesi (spec S10).
-func (d *Dugum) Bagla() error { return d.baglaIle(nil, nil) }
+// gurultulu, sorgu aninda sessiz ilkesi (spec S10). d KOKTUR: kok
+// seviyede bos grup bugunku gibi "hic eslesmez" kalir (bkz. baglaIle).
+func (d *Dugum) Bagla() error { return d.baglaIle(nil, nil, true) }
 
 // baglaIle, Bagla'nin grup/zaman tablolariyla calisan hali: grup ve
 // zaman yapraklari verilen tablolardan cozulur; bulunamayan ID HATA.
-func (d *Dugum) baglaIle(gruplar map[int]*Grup, planlar map[int]*ZamanPlani) error {
+// kok=true SADECE en disteki cagiride (Bagla ya da profiliDerle'nin
+// kural.Kosul'u icin) verilir; ic ice cocuklar HER ZAMAN false alir.
+func (d *Dugum) baglaIle(gruplar map[int]*Grup, planlar map[int]*ZamanPlani, kok bool) error {
 	if !d.YaprakMi {
+		if d.Combinator != "and" && d.Combinator != "or" {
+			return fmt.Errorf("gecersiz combinator: %q (and/or olmali)", d.Combinator)
+		}
+		// Bos KOK grup bugunku gibi kabul edilir ("hic eslesmez" --
+		// kullanici yeni bir kural olusturup HENUZ kosul eklemediyse
+		// kaydetmeye calismasi dogal). Ic ice bos bir alt grup ise
+		// REDDEDILIR: Degerlendir'de boyle bir grup "bilinmiyor" sonucunu
+		// bir ust NOT'a tasir ve NOT onu "true"ya cevirebilir -- yarim/
+		// bozuk bir agac SESSIZCE her sorguyla eslesen bir kurala
+		// donusurdu (bulgu Ana1-2/1a-1). Kokte bu risk yok: kok dugumun
+		// kendisi bir NOT altinda DEGILDIR.
+		if len(d.Cocuklar) == 0 && !kok {
+			return fmt.Errorf("bos alt grup (kosul ekleyin ya da grubu silin)")
+		}
 		for i := range d.Cocuklar {
-			if err := d.Cocuklar[i].baglaIle(gruplar, planlar); err != nil {
+			if err := d.Cocuklar[i].baglaIle(gruplar, planlar, false); err != nil {
 				return err
 			}
 		}
@@ -151,11 +315,27 @@ func (d *Dugum) baglaIle(gruplar map[int]*Grup, planlar map[int]*ZamanPlani) err
 
 	switch d.Alan {
 	case "domain":
+		// Sondaki nokta SESSIZCE atilir ("instagram.com." == "instagram.com"
+		// -- qc.Domain hic nokta tasimaz, bkz. sorgubaglam). Butun domain
+		// operatorleri icin dogru (bir metin kalibi olarak da kullanilan
+		// endsWith/contains/beginsWith DAHIL -- sondaki nokta onlarda da
+		// anlamsiz gurultu).
+		d.Deger = strings.TrimSuffix(d.Deger, ".")
 		if strings.TrimSpace(d.Deger) == "" {
 			return fmt.Errorf("domain yapragi bos deger tasiyamaz")
 		}
 		switch d.Operator {
-		case "subdomainOf", "=", "!=", "contains", "doesNotContain", "beginsWith", "endsWith":
+		case "subdomainOf", "=", "!=":
+			// Bu UC OPERATORDE deger "TAM bir alan adi" anlamina gelir;
+			// baştaki "*" ya da "." RQB/wildcard sentaksiyla KARISTIRILMIS
+			// bir deger -- hic eslesmeyen sessiz bir kural yerine REDDEDILIR
+			// (bulgu 1a-3/Ana1-3). contains/beginsWith/endsWith icin bu
+			// karakterler GECERLI birer metin kalibi parcasidir, oraya
+			// uygulanmaz (ornegin endsWith=".com" dogru bir kullanimdir).
+			if strings.HasPrefix(d.Deger, "*") || strings.HasPrefix(d.Deger, ".") {
+				return fmt.Errorf("domain yapragi %q ile baslayamaz; alt alan adlari icin \"subdomainOf\" kullanin", d.Deger[:1])
+			}
+		case "contains", "doesNotContain", "beginsWith", "endsWith":
 		default:
 			log.Warningf("bilinmeyen domain operatoru: %q", d.Operator)
 		}
@@ -230,7 +410,11 @@ func (d *Dugum) baglaIle(gruplar map[int]*Grup, planlar map[int]*ZamanPlani) err
 		}
 
 	default:
-		log.Warningf("bilinmeyen alan: %q", d.Alan)
+		// Taninmayan field artik yukleme aninda REDDEDILIR (spec S12.2,
+		// 400) -- eskiden sadece uyari basilip kural sessizce hic
+		// eslesmeyen bir kurala donusuyordu (bulgu 1a-6).
+		return fmt.Errorf("bilinmeyen alan: %q (domain, kategori, platform, istemci_ip, "+
+			"istemci_ulke, cevap_ulke, grup, zaman olabilir)", d.Alan)
 	}
 
 	return nil
@@ -320,15 +504,26 @@ func (d *Dugum) yapragiDegerlendir(qc *sorgubaglam.QueryContext) bool {
 			return qc.Platform != d.Deger
 		}
 
+	// istemci_ip: "inCIDR" ve "=" AYNI eslesmeyi uretir (ikisi de Agi'yi
+	// ayni sekilde derler, bkz. baglaIle). Taninmayan bir operatorde
+	// baglaIle zaten Agi'yi HIC DERLEMEZ (yalnizca inCIDR/=/!= icin
+	// derliyor), bu yuzden yukaridaki "Agi==nil->false" kontrolu bu
+	// durumu PRATIKTE zaten yakaliyor -- buradaki acik switch, 1a-5'in
+	// grup/zaman'daki GERCEK bug'iyla ayni SEKLI izleyen, savunma amacli
+	// bir ek netlik (TDD ile dogrulandi: Agi==nil kontrolu olmasa bile
+	// bu switch ayni sonucu verir, ama gelecekte Agi derleme kurallari
+	// degisirse sessizce "=" davranisina geri DUSMEZ).
 	case "istemci_ip":
 		if d.Agi == nil {
 			return false
 		}
 		eslesme := d.Agi.Contains(qc.IstemciIP)
-		if d.Operator == "!=" {
+		switch d.Operator {
+		case "inCIDR", "=":
+			return eslesme
+		case "!=":
 			return !eslesme
 		}
-		return eslesme
 
 	// K4 (spec GeoIP): ulke BILINMIYORSA iki operator de YANLIS -- "!= TR"
 	// GeoIP kapaliyken ya da IP'siz yanitta herkesle eslesmesin.
@@ -357,26 +552,32 @@ func (d *Dugum) yapragiDegerlendir(qc *sorgubaglam.QueryContext) bool {
 			return !herhangi
 		}
 
-	// grup: "=" UYELIK demektir (spec S5.2).
+	// grup: "=" UYELIK demektir (spec S5.2). Taninmayan bir operator
+	// (orn. "uyeDegil") eskiden SESSIZCE "=" gibi davranip herkesi uye
+	// sayiyordu -- false donmeli (bulgu 1a-5).
 	case "grup":
 		if d.Grubu == nil {
 			return false
 		}
 		uye := d.Grubu.Icerir(qc.IstemciIP)
-		if d.Operator == "!=" {
+		switch d.Operator {
+		case "=":
+			return uye
+		case "!=":
 			return !uye
 		}
-		return uye
 
 	case "zaman":
 		if d.Plan == nil {
 			return false
 		}
 		icinde := d.Plan.Icerir(qc.Simdi)
-		if d.Operator == "disinda" {
+		switch d.Operator {
+		case "icinde":
+			return icinde
+		case "disinda":
 			return !icinde
 		}
-		return icinde
 	}
 
 	return false // taninmayan alan/operator -- yuklemede uyari verildi (Bagla)
