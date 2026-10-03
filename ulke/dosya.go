@@ -32,6 +32,13 @@ func mmdbYaz(yol string, veri []byte) error {
 	if _, err := f.Write(veri); err != nil {
 		return fmt.Errorf("ulke gecici dosyasi yazilamadi: %w", err)
 	}
+	// Rename'den ONCE veriyi DISKE ZORLA yaz: Sync olmadan guc
+	// kesintisinde hedef adda sifir uzunlukta/bozuk bir dosya kalabilir
+	// (bulgu 2c-9) -- isletim sistemi Write'i sayfa onbellekte tutup
+	// Rename'i gercek veriden ONCE kalici hale getirebilir.
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("ulke gecici dosyasi diske yazilamadi (fsync): %w", err)
+	}
 	// Rename'den ONCE kapat: Windows acik bir dosyayi yeniden adlandirmaz.
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("ulke gecici dosyasi kapatilamadi: %w", err)

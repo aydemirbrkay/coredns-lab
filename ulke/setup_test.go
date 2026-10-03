@@ -45,6 +45,30 @@ func TestParseHatalar(t *testing.T) {
 	}
 }
 
+// guncelle suresi 1 saatin ALTINDAYSA (0 haric) reddedilmeli -- aksi
+// halde MaxMind'a dakikada/saniyede bir HEAD istegi gidebilirdi (bulgu
+// 2c-10). Tam 1 saat ve 0 (kapali) KABUL edilmeli.
+func TestGuncelleAltSinir(t *testing.T) {
+	for _, girdi := range []string{
+		"ulke {\n dosya a\n guncelle 1h\n}",
+		"ulke {\n dosya a\n guncelle 2h\n}",
+		"ulke {\n dosya a\n guncelle 0\n}",
+		"ulke {\n dosya a\n}", // varsayilan (24h)
+	} {
+		if _, err := parse(caddy.NewTestController("dns", girdi)); err != nil {
+			t.Errorf("%q icin hata beklenmiyordu: %v", girdi, err)
+		}
+	}
+	for _, girdi := range []string{
+		"ulke {\n dosya a\n guncelle 1m\n}",
+		"ulke {\n dosya a\n guncelle 59m\n}",
+	} {
+		if _, err := parse(caddy.NewTestController("dns", girdi)); err == nil {
+			t.Errorf("%q icin hata bekleniyordu (1 saatin altinda)", girdi)
+		}
+	}
+}
+
 // Review Focus: geoip.env yok ama mmdb var -> guncelleyici kapali, ulke
 // ozellikleri dosyadan CALISIR. Corefile adi testte "Testfile", dizini
 // calisma dizini.
@@ -57,6 +81,8 @@ func TestSetupDosyayiYuklerKimlikYokken(t *testing.T) {
 	}
 	geoflag.Varsayilan().Close()
 	t.Cleanup(func() { geoflag.Varsayilan().Close() })
+	ilkYol.Store(nil) // her test BAGIMSIZ bir CoreDNS surecini taklit eder
+	t.Cleanup(func() { ilkYol.Store(nil) })
 
 	if err := setup(caddy.NewTestController("dns", "ulke {\n dosya ulke.mmdb\n}")); err != nil {
 		t.Fatalf("setup: %v", err)
@@ -70,11 +96,37 @@ func TestSetupDosyayiYuklerKimlikYokken(t *testing.T) {
 func TestSetupDosyaVeKimlikYokkenAcilisDurmaz(t *testing.T) {
 	t.Chdir(t.TempDir())
 	geoflag.Varsayilan().Close()
+	ilkYol.Store(nil) // her test BAGIMSIZ bir CoreDNS surecini taklit eder
+	t.Cleanup(func() { ilkYol.Store(nil) })
 	if err := setup(caddy.NewTestController("dns", "ulke {\n dosya yok.mmdb\n}")); err != nil {
 		t.Fatalf("setup hata vermemeli: %v", err)
 	}
 	if geoflag.Varsayilan().Yuklu() {
 		t.Fatal("dosya yokken cozumleyici yuklenmemeli")
+	}
+}
+
+// Ikinci (ucuncu, ...) "ulke" blogu FARKLI bir dosya VEREMEZ: tum
+// bloklar ayni surec-geneli cozumleyiciyi (geoflag.Varsayilan())
+// paylasir -- aksi halde biri Reload ederken digeri farkli bir
+// dosyanin guncelleme dongusunu kurar ve ikisi birbirinin
+// cozumlemesini EZER (bulgu 2c-12).
+func TestFarkliDosyaliIkinciBlokReddedilir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	geoflag.Varsayilan().Close()
+	ilkYol.Store(nil)
+	t.Cleanup(func() { ilkYol.Store(nil) })
+
+	if err := setup(caddy.NewTestController("dns", "ulke {\n dosya birinci.mmdb\n}")); err != nil {
+		t.Fatalf("ilk blok basarili olmaliydi: %v", err)
+	}
+	if err := setup(caddy.NewTestController("dns", "ulke {\n dosya ikinci.mmdb\n}")); err == nil {
+		t.Fatal("farkli dosyali ikinci blok reddedilmeliydi")
+	}
+	// AYNI dosyayla ucuncu bir blok ise KABUL edilmeli (coklu sunucu
+	// blogu, ayni ulke yapilandirmasi -- bugunku kullanim).
+	if err := setup(caddy.NewTestController("dns", "ulke {\n dosya birinci.mmdb\n}")); err != nil {
+		t.Fatalf("ayni dosyali ucuncu blok kabul edilmeliydi: %v", err)
 	}
 }
 

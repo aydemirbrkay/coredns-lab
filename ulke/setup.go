@@ -6,6 +6,8 @@ package ulke
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -26,11 +28,24 @@ var log = clog.NewWithPlugin("ulke")
 const (
 	varsayilanGuncelleme = 24 * time.Hour
 	kimlikDosyasi        = "geoip.env"
+
+	// guncelleAzamiAlti, "guncelle" icin izin verilen en kisa pozitif
+	// deger (0 ayri bir anlam tasir: kapali). Daha kisa bir deger
+	// MaxMind'a dakikada/saniyede bir HEAD istegi anlamina gelirdi
+	// (bulgu 2c-10).
+	guncelleAzamiAlti = time.Hour
 )
 
 // donguBasladi: "ulke" birden fazla sunucu blogunda yazilsa da guncelleme
 // dongusu surec basina TEK kez baslar (cozumleyici zaten tekil).
 var donguBasladi atomic.Bool
+
+// ilkYol: ilk "ulke" blogunun cozumledigi (mutlak) dosya yolu. Tum
+// bloklar AYNI surec-geneli cozumleyiciyi (geoflag.Varsayilan())
+// paylastigi icin ikinci bir blok FARKLI bir dosya veremez -- biri
+// Reload ederken digeri farkli bir dosyanin guncelleme dongusunu
+// kurar ve ikisi birbirinin cozumlemesini EZER (bulgu 2c-12).
+var ilkYol atomic.Pointer[string]
 
 // ayarlar, Corefile'daki "ulke" blogu.
 type ayarlar struct {
@@ -72,6 +87,9 @@ func parse(c *caddy.Controller) (ayarlar, error) {
 				if d < 0 {
 					return ayarlar{}, c.Errf("ulke guncelle suresi negatif olamaz: %q", args[0])
 				}
+				if d != 0 && d < guncelleAzamiAlti {
+					return ayarlar{}, c.Errf("ulke guncelle suresi en az %s olmali (ya da kapatmak icin 0): %q", guncelleAzamiAlti, args[0])
+				}
 				a.guncelle = d
 			default:
 				return ayarlar{}, c.Errf("bilinmeyen ulke ayari %q", c.Val())
@@ -97,9 +115,21 @@ func setup(c *caddy.Controller) error {
 		yol = filepath.Join(dizin, yol)
 	}
 
+	// Ikinci (ucuncu, ...) "ulke" blogu FARKLI bir dosya veremez: tum
+	// bloklar ayni surec-geneli cozumleyiciyi paylasir (bulgu 2c-12).
+	if onceki := ilkYol.CompareAndSwap(nil, &yol); !onceki {
+		if mevcut := ilkYol.Load(); mevcut != nil && *mevcut != yol {
+			return plugin.Error("ulke", fmt.Errorf(
+				"ikinci 'ulke' blogu farkli bir dosya veremez (%q != %q); tum bloklar AYNI cozumleyiciyi paylasir", yol, *mevcut))
+		}
+	}
+
 	cr := geoflag.Varsayilan()
 	if veri, err := os.ReadFile(yol); err != nil {
-		log.Warningf("ulke veritabani okunamadi (%v); indirilene kadar ulke kosullari eslesmez", err)
+		// spec GeoIP §3: "mmdb yok ya da bozuk" -- kimlik olsun ya da
+		// olmasin -- ERROR'dur (bulgu 2c-11); asagidaki guncelleyiciKur
+		// otomatik indirmenin calisip calismayacagini AYRICA logluyor.
+		log.Errorf("ulke veritabani yok (%v); indirilene kadar ulke kosullari eslesmez", err)
 	} else if err := cr.Reload(veri); err != nil {
 		log.Errorf("ulke veritabani bozuk (%s): %v", yol, err)
 	} else {
@@ -138,11 +168,17 @@ func guncelleyiciKur(dizin string) *geoflag.Guncelleyici {
 
 // dongu, ilk turu HEMEN (yerel dosya bayat olabilir), sonra her aralikta
 // bir calistirir; hatada geri cekilir (spec GeoIP S2.2 madde 5-6).
+// sonBasariliUzak surec boyunca TASINIR (bkz. guncelleTur) -- kismi
+// basarili (bellekte guncellendi, diske yazilamadi) bir turdan sonra
+// ayni surumun TEKRAR indirilmesini onler.
 func dongu(k kaynak, cr *geoflag.CountryResolver, yol string, aralik time.Duration) {
+	var sonBasariliUzak time.Time
 	hata := 0
 	for bekleme := time.Duration(0); ; bekleme = sonrakiAralik(hata, aralik) {
 		time.Sleep(bekleme)
-		if turCalistir(k, cr, yol) {
+		var basarili bool
+		basarili, sonBasariliUzak = turCalistir(k, cr, yol, sonBasariliUzak)
+		if basarili {
 			hata = 0
 		} else {
 			hata++
@@ -151,21 +187,29 @@ func dongu(k kaynak, cr *geoflag.CountryResolver, yol string, aralik time.Durati
 }
 
 // turCalistir, bir turu panik korumasiyla calistirir ve sonucu loglar.
-// Bir arka plan isinin paniği CoreDNS surecini dusurmemeli.
-func turCalistir(k kaynak, cr *geoflag.CountryResolver, yol string) (basarili bool) {
+// Bir arka plan isinin paniği CoreDNS surecini dusurmemeli. kismiHata
+// (bellekte guncellendi ama diske/zamana yansitilamadi) BASARILI
+// sayilir -- GERI CEKILME tetiklemez, TEK bir Warning'le yetinilir
+// (karar: Gorev 5).
+func turCalistir(k kaynak, cr *geoflag.CountryResolver, yol string, sonBasariliUzak time.Time) (basarili bool, yeniSonBasariliUzak time.Time) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Errorf("ulke guncelleme turu panikledi: %v", r)
-			basarili = false
+			basarili, yeniSonBasariliUzak = false, sonBasariliUzak
 		}
 	}()
-	guncellendi, err := guncelleTur(context.Background(), k, cr, yol)
+	guncellendi, yeni, err := guncelleTur(context.Background(), k, cr, yol, sonBasariliUzak)
+	var kh *kismiHata
+	if errors.As(err, &kh) {
+		log.Warningf("ulke veritabani bellekte guncellendi ama diske yansitilamadi: %v", err)
+		return true, yeni
+	}
 	if err != nil {
 		log.Warningf("ulke veritabani guncellenemedi, mevcut kullaniliyor: %v", err)
-		return false
+		return false, yeni
 	}
 	if guncellendi {
 		log.Infof("ulke veritabani guncellendi: %s", yol)
 	}
-	return true
+	return true, yeni
 }
