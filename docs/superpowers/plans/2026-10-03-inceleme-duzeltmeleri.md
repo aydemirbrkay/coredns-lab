@@ -30,7 +30,7 @@
 
 ---
 
-### Görev 1: Depo, "kayıt yok" ile "Redis hatası"nı ayırır
+### Task 1: Depo, "kayıt yok" ile "Redis hatası"nı ayırır
 
 **Bulgular:** Ö1/1a-2/1c-1/2a-1 (profil okunamazken grup/plan kaydı boş profili derleyip RAM'e takıyor ve Redis'i tutarsız bırakıyor), 1c-5 (ikinci blok setup'ı politikayı boşla eziyor), 1a-4/1c-4 (ProfilBekle ile panel kaydı yarışı), 2a "açılışta yarım okuma".
 
@@ -49,7 +49,7 @@
 - [ ] `TestRestartSonrasiIlkKomutKaydiBozmaz`: TCP vekiliyle restart taklidi (scratchpad `2a/proxy_test.go` deseninden). Kayıt ya hata döner ya doğru çalışır; ASLA boş profil takası yok.
 - [ ] Commit: `kural: depo okuma hatasi kayit yok sayilmaz; hata varken yazma/takas yok`
 
-### Görev 2: Kural ağacı ve politika doğrulaması
+### Task 2: Kural ağacı ve politika doğrulaması
 
 **Bulgular:** Ana1-2/1a-1 (NOT altında boş alt grup her şeyle eşleşir), 1a-3/Ana1-3 (alan adı değerinde sondaki nokta, `*.`, baştaki nokta), 1a-5 (grup/zaman bilinmeyen operatör "=" gibi), 1a-6 (bilinmeyen field 400 değil), 1a-7 (combinator doğrulanmıyor; `"Rules"` yaprak sayılıyor), 1a-8 (üyesiz grup), 1a-9/1b-7/Ana1-5 (hedef kırpılmıyor; yinelenen kural ve yönlendirme id'leri), 3c (derin iç içe ağaçta karesel ayrıştırma; loopback/0.0.0.0 hedef), 1a-10 (günsüz plan; bayat yorum), 3a (`null` gövde her şeyi siler; `kurallar:null`).
 
@@ -72,7 +72,7 @@
 - [ ] `TestDerinAgacSinirlanir` (33 düzey → hata) ve `BenchmarkBuyukGovdeAyristirma` (1 MB < 100 ms).
 - [ ] Commit(ler): `kural: bos alt grup, alan adi bicimi, combinator ve derinlik dogrulamasi`, `kural: yonlendirme hedefi ve yinelenen id dogrulamasi`
 
-### Görev 3: DNS yolu davranışı
+### Task 3: DNS yolu davranışı
 
 **Bulgular:** 1b-1/Ana1-4 (tembel çözüm kural düzeyinde), 1c-2 (HTTPS/SVCB ipv4hint/ipv6hint ülke engelini atlıyor), 1b-2 (alan adı hedefi kendi kuralına takılıp kendine CNAME dönüyor), 1b-6/1c-3 (zone'lu IPv6 → nil IP), 1b-4 (IP'ye yönlendirmede hedef IP'nin ülkesi öğrenilmiş haritaya yazılıyor), 1b-5 (KuralID kayda yazılmıyor), 1b-3 (DO biti telde yansıyor).
 
@@ -91,7 +91,7 @@
 - [ ] `TestMesajUlkeleriHTTPSIpucu`, `TestYonlendirmeHedefiKendiKuralinaTakilmaz`, `TestZoneluIPv6IstemciIP`, `TestYonlendirmedeUlkeOgrenilmez`, `TestKayittaKuralID`, `TestEngellemeYanitiTeldeDO`.
 - [ ] Commit(ler): `kural: tembel cozum yaprak duzeyinde`, `geoflag: HTTPS/SVCB ipuclarindan ulke`, `kural: yonlendirme hedefi kendi kuralindan muaf`, `sorgukaydi: zone'lu IPv6, yonlendirmede ulke ogrenme yok, kural_id kaydi`
 
-### Görev 4: Redis katalog ve öğrenilmiş ülke haritası
+### Task 4: Redis katalog ve öğrenilmiş ülke haritası
 
 **Bulgular:** 2a-2 (tohumlama aracı INCR yapmıyor; spec §0.4), 2a-6 (200k katalog 100 ms'ye takılıp sessizce boş), Ö9 (`dns:alan_ulke` sınırsız büyüyor).
 
@@ -103,7 +103,7 @@
 - [ ] `TestTohumlamaSurumuArtirir` (atılabilir Memurai ya da miniredis yerine mevcut test deseni), `TestTumKatalogUzunZamanAsimi`, `TestAlanUlkeBudanir`, `TestAlanUlkeUstSinir`.
 - [ ] Commit: `redis: tohumlama surumu artirir, katalog zaman asimi, alan_ulke budamasi`
 
-### Görev 5: GeoIP güncelleyici
+### Task 5: GeoIP güncelleyici
 
 **Bulgular:** 2c-3 (yazma/Chtimes hatasında aynı veritabanını tekrar tekrar indirme), 2c-9 (fsync yok), 2c-10 (`guncelle` alt sınırı yok), 2c-11 (ERROR yerine Warning), 2c-12 (çok blokta farklı `dosya`), `guncelle.go:58` yanlış mesaj.
 
@@ -117,7 +117,7 @@
 - [ ] `TestDiskeYazilamayincaTekrarIndirmez` (24 saatlik simülasyon: indirme sayısı ≤ 1), `TestMmdbYazSync` (kod yolu), `TestGuncelleAltSinir`, `TestFarkliDosyaliIkinciBlokReddedilir`.
 - [ ] Commit: `ulke: diske yazilamayan surum yeniden indirilmez; fsync; aralik alt siniri`
 
-### Görev 6: Arşiv ve env
+### Task 6: Arşiv ve env
 
 **Bulgular:** 2b-4 (envdosya tırnak/`export`/harf, ps1 ile ayrışma), 2b-5 (openobserve argümanları doğrulanmıyor), 2b-8 (red nedeni loglanmıyor).
 
@@ -129,7 +129,7 @@
 - [ ] `TestEnvdosyaPs1IleAyni` (tablo: tırnak, export, küçük harf anahtar), `TestOpenobserveArgumanDogrulama`, `TestKismiRedNedeniLoglanir`.
 - [ ] Commit: `envdosya: ps1 ile ayni ayristirma; arsiv: arguman dogrulama ve red nedeni`
 
-### Görev 7: Web panel sunucusu
+### Task 7: Web panel sunucusu
 
 **Bulgular:** Ö2 (GET hata ile "kayıt yok"u ayırt edemiyor), Ö7 (yaşam döngüsü kancası yok, reload kırık; bayat metrics yorumu), Ö8 (Redis adresi sabit), Ö10 (clickjacking), bilinen DNS rebinding (3c derece itirazı), 3a küçükler (400 yerine 503, iç hata sızıyor; metot kontrolü/`Allow`; POST /api/katalog; `/api/ulkeler` yol tutarsızlıkları; `/api/kurallar/`; ReadHeaderTimeout; paket yorumu), 3c (0.0.0.0 uyarısız), 3a test kalitesi.
 
@@ -148,7 +148,7 @@
 - [ ] Her karar için test: `TestGetRedisHatasi503`, `TestKayitRedisYazmaHatasi503IcMetinSizmaz`, `TestGuvenlikBasliklari`, `TestYabanciHost421`, `TestSaltOkunurUcMetot405Allow`, `TestUlkeYoluKatı`, `TestSetupRedisAltAyari`, `TestYasamDongusuIkinciSetupPortCakismasiz` (OnShutdown sonrası aynı port yeniden açılır).
 - [ ] Commit(ler): `webpanel: 503 ve ic hata gizleme`, `webpanel: yasam dongusu, redis/host alt ayarlari, zaman asimlari`, `webpanel: guvenlik basliklari ve Host denetimi`, `webpanel: metot ve yol katiligi`
 
-### Görev 8: UI — DNS kuralları sekmesi
+### Task 8: UI — DNS kuralları sekmesi
 
 **Bulgular:** K1 (RQB her render'da yeni id, her tuşta odak kaybı), Ö5 (kategori kutusu ilk seçeneği gösteriyor ama değer boş), Ö6 (çift kaydet; arada yapılan düzenleme "kaydedildi" sayılıyor), 3b küçükler (istemci tarafı doğrulama yok, spec S12.1; `istemci_ip` için `!=` yok; "(kategorisiz)" değer olarak sunuluyor; boş koşul uyarısı yok), Ö10'un hafifletmesi (kural silmede onay yok).
 
@@ -164,7 +164,7 @@
 - [ ] `npm run build`, `webpanel/web/` commit'i.
 - [ ] Commit: `ui: RQB id'leri korunur, kaydet kilidi, istemci dogrulamasi, kategori yer tutucusu`
 
-### Görev 9: UI — genel
+### Task 9: UI — genel
 
 **Bulgular:** Ö3 (silinen id yeniden kullanılıyor; dört yerde aynı desen: kural, grup, plan, yönlendirme), Ö4 (sekme değişince taslak kayboluyor), Ö2'nin UI yarısı ("Henüz kural yok" ekranından kayıt her şeyi siliyor), 3b küçükler (Gruplar'da yükleniyor durumu yok; plan silme onaysız; UlkeDagilimi yarışı ve klavye erişimi; yoklamada koruma yok; sekme ok tuşları, `aria-controls`, etiketsiz girdiler, diyaloğun `aria-labelledby` eksiği), Görev 3'ün "Kural" sütunu, günsüz plan uyarısı.
 
@@ -182,7 +182,7 @@
 - [ ] `npm run build`, `webpanel/web/` commit'i.
 - [ ] Commit(ler): `ui: monoton id, bagli sekmeler, 503 durumu`, `ui: yoklama korumasi, ulke dagilimi yarisi, erisilebilirlik`
 
-### Görev 10: Betikler
+### Task 10: Betikler
 
 **Bulgular:** Ö11 (sır dosyaları ve ikili tüm yerel kullanıcılara yazılabilir; `geoip.env` hiç sıkılaştırılmıyor; servis LocalSystem), 2b-13 (`docs/openobserve.md` atfı).
 
@@ -194,14 +194,14 @@
 - [ ] Doğrulama: atılabilir bir geçici dizinde betik fonksiyonları çağrılır, `icacls` çıktısı kontrol edilir. Gerçek env dosyalarının içeriği okunmaz.
 - [ ] Commit: `tools: izin sikilastirma her calistirmada, geoip.env dahil; servis kurulumu ACL denetimi`
 
-### Görev 11: Belgeler
+### Task 11: Belgeler
 
 - [ ] Kural motoru spec'i: §0.4 (POST /api/katalog yok, tohumlama INCR), §7 (DO notu), §9.2 (politika tek `*Profil` işaretçisi), §11 (GET 503, günsüz plan), §12.2 (yeni doğrulama hataları).
 - [ ] GeoIP spec'i: §2.2 (diske yazılamayan tur), alan_ulke budaması (satır ~219'daki gerekçe değişir), HTTPS ipuçları.
 - [ ] Dilim 3 planı §8.2: "doğrulanmamış" notu kaldırılır, kısmi red sayımı eklenir, `ArsivYazici` → `Arsiv`.
 - [ ] Commit: `docs: inceleme duzeltmeleriyle spec guncellemesi`
 
-### Görev 12: Canlı doğrulama ve son inceleme
+### Task 12: Canlı doğrulama ve son inceleme
 
 - [ ] `Corefile.test` ile CoreDNS (DNS 127.0.0.1:15353, panel 127.0.0.1:18080). Canlı Redis profili önce `HGET` ile yedeklenir.
 - [ ] Tarayıcı: kural koşuluna tuş tuş değer yazma, sekme değiştirip dönme, grup sil+ekle, Kaydet çift tıklama.
