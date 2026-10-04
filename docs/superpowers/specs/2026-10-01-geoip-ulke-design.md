@@ -74,7 +74,8 @@ ulke {
 ```
 
 - `dosya` zorunlu. Göreli yol Corefile'ın dizinine göre çözülür (`filepath.Dir(c.File())`, `openobserve.env` ile aynı).
-- `guncelle` varsayılanı `24h`. `0` otomatik güncellemeyi kapatır.
+- `guncelle` varsayılanı `24h`. `0` otomatik güncellemeyi kapatır; `0`'dan farklı bir değer **en az 1 saat** olmalı (`guncelleAzamiAlti`, Görev 5) — daha kısa bir değer MaxMind'in günlük indirme sınırını (günde 30) hızla tüketebilirdi.
+- Birden fazla `ulke` bloğu VARSA hepsi **aynı** `dosya`'yı çözmeli; ilk blok çözdüğü (mutlak) yolu süreç ömrü boyunca tutar, farklı bir yola çözen ikinci blok setup hatası verir (Görev 5).
 - Kimlik `geoip.env`'den okunur (Corefile'ın yanında, `.gitignore`'da): `MAXMIND_HESAP_ID`, `MAXMIND_ANAHTAR`. Ayrıştırıcı `internal/arsiv.KimlikOku` ile aynı kurallara uyar: ilk `=`, yorum/boş satır, CRLF, BOM.
 - `webpanel` gibi `ServeDNS`'i yoktur. `main.go`'daki `ourPlugins` listesine eklenir, zincirdeki yeri önemsizdir.
 - `setup` dosyayı **eşzamanlı** okur ve `geoflag.Varsayilan().Reload` eder (~9 MB, milisaniyeler). Güncelleme döngüsünü goroutine'de başlatır. Döngü süreç başına bir kez başlar (`atomic.Bool`, `kural.bekleyiciBasladi` deseni).
@@ -82,10 +83,26 @@ ulke {
 **Günlük güncelleme turu:**
 1. `HEAD` ile uzak `Last-Modified` alınır.
 2. Yerel dosya yoksa ya da `Last-Modified` dosyanın `ModTime`'ından yeniyse `GET` ile indirilir (`geoflag.Guncelleyici.Indir`). Başlık yoksa ya da çözülemiyorsa da indirilir: günde en fazla bir indirme, limit 30.
-3. İndirilen içerik `Reload` ile **önce bellekte doğrulanır**. Geçersizse eski veritabanı kalır.
-4. Geçerliyse dosyaya atomik yazılır (geçici dosya + yeniden adlandırma, eski `mmdbYaz`). Ardından `os.Chtimes` ile dosyanın zamanı uzak `Last-Modified`'a eşitlenir, böylece sonraki HEAD "değişmedi" der.
+3. İndirilen içerik `Reload` ile **önce bellekte doğrulanır**. Geçersizse eski veritabanı ve dosya DOKUNULMADAN kalır.
+4. Geçerliyse dosyaya **atomik** yazılır (geçici dosya + `f.Sync()` + yeniden adlandırma — `fsync`, Görev 5'te eklendi: rename'den önce verinin diske GERÇEKTEN ulaştığından emin olmak için). Ardından `os.Chtimes` ile dosyanın zamanı uzak `Last-Modified`'a eşitlenir, böylece sonraki HEAD "değişmedi" der.
+
+   **DÜZELTME (Görev 5/11 incelemesi) — diske yazılamayan tur:** Adım 4
+   (dosya yazma ya da `Chtimes`) başarısız olursa (örn. disk dolu, izin
+   sorunu) bu bir **kısmi hata** (`kismiHata`) sayılır, TAM bir hata
+   DEĞİL: bellek (adım 3) ZATEN başarıyla güncellenmiş ve DNS yanıtları
+   bu yeni veriyi kullanıyor; yalnızca dosya/zaman senkron değil. Eski
+   mantık bu ayrımı yapmıyordu — dosyaya yazma sürekli başarısız olsaydı
+   dosyanın `ModTime`'ı asla ilerlemez, bu da AYNI (zaten bellekte olan)
+   sürümün HER turda yeniden indirilmesine yol açardı (bulgu 2c-3,
+   MaxMind'in günlük 30 indirme sınırını tüketebilir). Çözüm: ilerleme
+   eşiği dosyanın `ModTime`'ı DEĞİL, ayrı tutulan `sonBasariliUzak`
+   (son başarıyla BELLEĞE alınan sürümün uzak `Last-Modified`'ı) —
+   bu, dosya yazımı başarısız olsa bile BELLEK güncellemesiyle birlikte
+   ilerler. `turCalistir` bu durumu TEK bir `Warning` log'uyla bildirir
+   ve geri çekilmeli yeniden deneme sayacını ARTIRMAZ (adım 6) — veri
+   zaten geçerli ve bellekte, bu bir "başarısızlık" değil.
 5. İlk tur **setup'tan hemen sonra** çalışır, 24 saat beklenmez: yerel dosya bayat olabilir (bugün öyle).
-6. Başarısız turdan sonra geri çekilmeli yeniden deneme: 1 dk → … → 1 sa (eski `geoipSonrakiAralik`). Başarılı turdan sonra `guncelle` aralığı.
+6. Başarısız (bellek güncellemesi de başarısız olan) turdan sonra geri çekilmeli yeniden deneme: 1 dk → … → 1 sa (eski `geoipSonrakiAralik`). Başarılı (ya da kısmi başarılı, bkz. adım 4'teki düzeltme notu) turdan sonra `guncelle` aralığı.
 
 ### 2.3 Kural alanları
 
@@ -179,6 +196,14 @@ return devam()
 - Sıra korunur: ilk eşleşen kazanır, ülke kuralının altındaki kurallar da yakalanan yanıt üzerinden değerlendirilir.
 - `kural` `cache`'in üstünde olduğu için tekrar eden sorgularda yakalanan yanıt önbellekten gelir, upstream'e gidilmez.
 - `cevapUlkeleri`: `Answer` bölümündeki bütün A/AAAA kayıtları, CNAME zinciri dahil. `forward` zinciri tam döndürür.
+- **DÜZELTME (Görev 3/11 incelemesi) — HTTPS/SVCB ipuçları:** `MesajUlkeleri`
+  yalnızca A/AAAA kayıtlarına bakmıyor; `Answer`'daki `*dns.HTTPS`/
+  `*dns.SVCB` kayıtlarının `Value []SVCBKeyValue` alanındaki
+  `*dns.SVCBIPv4Hint`/`*dns.SVCBIPv6Hint` ipuçlarını da (`svcbIpucuEkle`
+  yardımcısıyla) tarar. Gerekçe: HTTPS RR'li (RFC 9460) bir yanıtta
+  istemci bağlanacağı gerçek IP'yi doğrudan A/AAAA'dan DEĞİL, bu
+  ipuçlarından alabilir — yalnızca A/AAAA'ya bakmak böyle bir yanıtın
+  ülkesini KAÇIRIRDI.
 
 **Cevaptan ülke çıkarma** (§5 not 4): `geoflag`'de tek fonksiyon; `kural` ve `sorgukaydi` aynısını kullanır:
 
@@ -207,11 +232,26 @@ IstemciUlke string `json:"istemci_ulke"` // BUYUK harf; LAN istemcisinde bos
 | Anahtar | Tip | İçerik |
 |---|---|---|
 | `dns:alan_ulke` | Hash | alan adı → `"DE,US"` (son görülen) |
+| `dns:alan_ulke:zaman` | Sorted set | üye = alan adı, skor = `dns:alan_ulke`'deki son GÖRÜLME zamanı (Görev 4) |
 | `dns:ulke:<KOD>` | Sorted set | üye = alan adı, skor = son görülme (Unix sn) |
 | `dns:ulkeler` | Set | görülmüş ülke kodları |
 
-- **Yazma:** `redis.Client.KaydiYaz` zaten `sorgukaydi`'nin arka plan goroutine'inde çalışıyor. `kayit.Ulke` doluysa **aynı pipeline'a** eklenenler şunlar: `HSET dns:alan_ulke`, her kod için `ZADD dns:ulke:<KOD>`, `SADD dns:ulkeler`. Ek round-trip yok, hata sessizce yutulur (mevcut fail-open).
+- **Yazma:** `redis.Client.KaydiYaz` zaten `sorgukaydi`'nin arka plan goroutine'inde çalışıyor. `kayit.Ulke` doluysa **aynı pipeline'a** eklenenler şunlar: `HSET dns:alan_ulke`, `ZADD dns:alan_ulke:zaman`, her kod için `ZADD dns:ulke:<KOD>`, `SADD dns:ulkeler`. Ek round-trip yok, hata sessizce yutulur (mevcut fail-open).
 - **Budama sorgu yolunda DEĞİL** (§5 not 2): 10 dakikada bir çalışan bir arka plan işi `SMEMBERS dns:ulkeler` alır ve her kod için `ZREMRANGEBYSCORE dns:ulke:<KOD> -inf <şimdi-7g>` çalıştırır. İş `sorgukaydi` setup'ında süreç başına bir kez başlar. Okuma zaten `ZCOUNT <şimdi-7g> +inf` ile sınırlı olduğu için budama yalnızca bellek içindir, doğruluğu etkilemez.
+
+  **DÜZELTME (Görev 4/11 incelemesi) — `dns:alan_ulke` budaması:** Bu
+  budama yalnızca `dns:ulke:<KOD>` ZSET'lerini kapsıyordu; `dns:alan_ulke`
+  HASH'inin KENDİSİ hiç budanmıyordu. Gerekçe o zaman "zaman penceresi
+  dışındaki veriyi temizle"ydi (bellek/doğruluk, yukarıdaki paragraf) —
+  ama `dns:alan_ulke` farklı bir risk taşıyor: her GÖRÜLEN benzersiz
+  alan adı için kalıcı bir girdi biriktiriyor, kendi bir zaman
+  boyutu/TTL'i olmadığı için SINIRSIZ büyüyebilir (7 günlük pencere
+  sorgusu yalnızca OKUMA tarafında, `dns:ulke:<KOD>` için geçerli).
+  Bu yüzden `dns:alan_ulke:zaman` (yukarıdaki tablo) eklendi:
+  `UlkeHaritasiniBuda` artık `alanUlkeHaritasiniBuda`'yı da çağırıp
+  `dns:alan_ulke`'yi HEM 7 günlük pencereye HEM üst sınıra
+  (`alanUlkeAzami = 100.000` girdi, en eskiler önce) göre budar.
+  Gerekçe artık ikisinin BİRLEŞİMİ: bellek VE sınırsız büyüme.
 - **Okuma uçları** (`webpanel`):
   - `GET /api/ulkeler` → `[{"ulke":"DE","alan_sayisi":1000}, ...]`, `alan_sayisi`'na göre azalan. Her kod için `ZCOUNT <şimdi-7g> +inf`.
   - `GET /api/ulkeler/<KOD>?n=100` → o ülkeye son 7 günde çözülen alan adları, en yeni önce (`ZREVRANGEBYSCORE`, en fazla `n`, üst sınır 500).

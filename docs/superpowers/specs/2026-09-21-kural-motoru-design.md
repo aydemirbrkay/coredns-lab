@@ -197,7 +197,9 @@ ağı" DEĞİL, TEK yazma yoludur:
 redis/ornek-domainler aracı ya da redis-cli  ← KATALOGUN TEK yazma yolu,
    │                                            Redis'e DOĞRUDAN HSET + INCR
    ├─ 1. dns:katalog alanına HSET
-   └─ 2. dns:katalog:surum sayacına INCR
+   └─ 2. dns:katalog:surum sayacına INCR  (yalnızca GERÇEKTEN bir
+          HSET/HDel kuyruklandıysa -- degisiklik yoksa surum artmaz,
+          Gorev 4'teki senkronEt() tek TxPipeline ile atomik yapar)
 ```
 
 ```
@@ -1410,9 +1412,10 @@ parola commit edilebilirdi. Bölüştürme:
 |---|---|
 | Kuyruk dolu (10.000) | yeni kayıt SESSİZCE düşer, DNS yolu bloklanmaz |
 | `gonder()` (HTTP POST) başarısız/zaman aşımı | O TOPLU İŞ kaybolur — yeniden kuyruğa KONMAZ; retry yok |
+| **Kısmi red** (HTTP `200` ama gövdede `failed > 0`) | reddedilen satır sayısı AYNI düşen sayaca (`Dusurulen`) eklenir; OpenObserve'un "error" alanındaki NEDEN (örn. "Too old data, retention period is 30 days") aynı-neden-tekrarında dakikada bir, neden DEĞİŞİNCE hemen loglanır (Görev 6/11 incelemesi — eskiden `failed` SAYISI okunup metin atılıyordu) |
 | CoreDNS kapanırken kuyrukta bekleyen kayıtlar | **kaybolur** — düzgün kapanışta boşaltma (drain) YOK |
 
-Üçü de bilinçli: canlı akış zaten kayıplı (`canliKapasite` sınırı), ve
+Dördü de bilinçli: canlı akış zaten kayıplı (`canliKapasite` sınırı), ve
 DNS sunucusunun kapanış sırasını bir log arşivine bağlamak riski
 kazancından fazla. `redis.KaydiYaz`'ın "hata/zaman aşımı sessizce
 yutulur" ilkesiyle birebir aynı aile.
@@ -1421,11 +1424,14 @@ yutulur" ilkesiyle birebir aynı aile.
 giden aynı `redis.CanliKayit` tipi — ikinci bir DTO tanımlanmıyor
 (§3.7'nin "tek tip" ilkesiyle aynı disiplin).
 
-> **Doğrulanmamış, uygulamada teyit edilecek:** OpenObserve'un tam
-> alım (ingest) uç noktası ve gövde biçimi (`/api/<org>/<akim>/_json`
-> gibi, Basic Auth ile toplu JSON dizisi) bu tasarımda **varsayılan**
-> olarak alınmıştır — çalışan `v0.92.2` kapsayıcısına karşı
-> uygulama sırasında doğrulanmalı, körlemesine güvenilmemeli.
+**DÜZELTME (Görev 6/11 incelemesi):** Yukarıdaki not eskiden "Doğrulanmamış,
+uygulamada teyit edilecek: OpenObserve'un tam alım (ingest) uç noktası
+ve gövde biçimi ... varsayılan olarak alınmıştır" diyordu. Artık
+DOĞRULANDI: `internal/arsiv/arsiv.go`, çalışan `v0.92.2` kapsayıcısına
+karşı `/api/<org>/<akim>/_json` ucunu Basic Auth ile toplu JSON dizisi
+olarak kullanıyor; alım yanıtının `{"code":200,"status":[{"failed":N,
+"error":"..."}]}` biçimi de (yukarıdaki kısmi red satırı) gerçek
+kapsayıcıya karşı doğrulandı.
 
 ---
 
@@ -1635,35 +1641,38 @@ döndürür.
 güncellediğinde RAM'deki ağaç değişecek; okuma sürerken yazmak veri
 yarışıdır (`go test -race` yakalar).
 
-Çözüm `atomic.Pointer[Politika]` — **tek bir işaretçi, üç veri birlikte**:
+**DÜZELTME (Görev 11 incelemesi):** Bu altbölüm ilk yazıldığında ayrı
+bir `Politika{Profil, Gruplar, Planlar}` sarmalayıcısının TEK bir
+`atomic.Pointer`'da birlikte takas edileceği varsayılıyordu. Gerçek
+kodda (`kural/politika.go`) böyle bir sarmalayıcı YOK — işaretçi
+doğrudan `*Profil`:
 
 ```go
-// Politika, sorgu yolunun gordugu HER SEYI tek bir degismez yapida
-// toplar. Gruplar ve planlar burada da durur cunku agactaki isaretciler
-// onlara bakiyor: profili tek basina takas etmek, eski agaci yeni
-// gruplara baglamak demek olurdu.
-type Politika struct {
-	Profil  *Profil
-	Gruplar map[int]*Grup
-	Planlar map[int]*ZamanPlani
-}
+// kural/politika.go
+var aktifProfil atomic.Pointer[Profil]
 
-var aktif atomic.Pointer[Politika]
-
-func Aktif() *Politika       // sicak yol, kilitsiz
-func Takas(p *Politika)      // panel POST'undan sonra
+func Aktif() *Profil   // sicak yol, kilitsiz
+func Takas(p *Profil)  // panel POST'undan / acilis yuklemesinden sonra
 ```
 
+**Üç şeyin TEK pakette birlikte takas edilmesi GEREKMEDİ**, çünkü grup/
+plan çözümlemesi **takastan ÖNCE, derleme sırasında** oluyor:
+`profiliDerle` → `Dugum.baglaIle` her `grup`/`zaman` yaprağının
+`Grubu *Grup`/`Plan *ZamanPlani` alanını O ANDA, verilen `gruplar`/
+`planlar` tablolarından çözüp ağaca GÖMÜYOR (`kural/dugum.go`). Takas
+anında elde tek, TAMAMEN kendine yeterli bir `*Profil` ağacı var —
+içindeki her yaprak zaten ihtiyaç duyduğu `Grup`/`ZamanPlani`
+nesnesine doğrudan bakıyor. Bu yüzden profili ayrı takas etmek "eski
+ağacı yeni grup tablosuyla görme" riskini hiç doğurmuyor: ağaç ve
+baktığı grup/plan nesneleri zaten AYNI derleme çağrısında, aynı anda
+üretiliyor.
+
 - Okuyucular (sorgu yolu) `Load()` ile kilitsiz okur — **hiç bloklanmaz**
-- Yazıcı (panel) yeni politikayı tamamen derler, sonra tek bir `Store()`
-  ile işaretçiyi takas eder
+- Yazıcı (panel/açılış yüklemesi) yeni profili TAMAMEN (grup/plan
+  çözümlemesi dahil) derler, sonra tek bir `Store()` ile işaretçiyi
+  takas eder
 
-**Üç şey neden TEK işaretçide:** `Dugum.Grubu` ve `Dugum.Plan` doğrudan
-`Grup`/`ZamanPlani` nesnelerine bakıyor. Profil ayrı, gruplar ayrı takas
-edilseydi bir sorgu eski ağacı yeni grup tablosuyla (ya da tersi)
-görebilirdi. Tek işaretçi bu ihtimali tamamen kapatıyor.
-
-Derlenmiş politika takastan sonra **salt-okunur** kabul edilir; yerinde
+Derlenmiş profil takastan sonra **salt-okunur** kabul edilir; yerinde
 değiştirilmez. Güncelleme her zaman "yenisini derle, işaretçiyi takas et"
 biçimindedir.
 
@@ -1678,21 +1687,36 @@ zorunda. Çoklu profil geldiğinde tutucu bir kurucuya taşınır.
 > Bu bölüm tespit edilmiş hataların listesi DEĞİL; "bir şey ters giderse
 > sistem ne yapsın" **politikasıdır**.
 
+> **DÜZELTME (Görev 11 incelemesi):** Koddaki `spec S12.2` yorumları
+> (`kural/dogrula.go`, `kural/dugum.go`) bu tabloyu kastediyor — doğrulama
+> kataloğu belgenin ilk taslağında §12.2 numarasını taşıyordu, yeniden
+> düzenlemede bu bölüme (§10) taşındı ama yorumlardaki numara
+> güncellenmedi. Tam bir numara denetimi bu görevin kapsamı dışında;
+> okuyucu "§12.2" gören bir kod yorumuyla karşılaşırsa BURASI kastedilir.
+
 | Durum | Davranış (= karar) |
 |---|---|
 | Redis erişilemez (katalog) | `kategori`/`platform` boş kalır; kural diğer alanlardan değerlendirilir |
 | Redis erişilemez (politika, açılış) | politika yok → her şey `allow` |
+| Redis erişilemez (`GET`/`POST` `/api/kurallar`, `/api/gruplar`, `/api/zamanplanlari`) | `503` + genel hata metni; panel düzenleme ekranını GÖSTERMEZ (bulgu Ö2'nin arayüz tarafı, Görev 7/9) |
 | Profil/grup/plan JSON bozuk | açılışta HATA loglanır, o politika yüklenmez, eskisi kalır |
 | Tanınmayan aksiyon | yükleme hatası (sessiz `allow`'a düşmez) |
 | `block` ama `block_bicimi` boş/geçersiz | yükleme hatası |
 | `yonlendir` ama `hedef_id` deftere uymuyor | yükleme hatası |
 | `Yonlendirme.Hedef` ne IP ne geçerli alan adı | yükleme hatası |
+| `Yonlendirme.Hedef` loopback/unspecified IP (`127.0.0.1`, `0.0.0.0`, `::1`, `::`) | yükleme hatası — "yönlendirme" değil "engelleme" demek, `block` kullanılmalı (Görev 1) |
+| Tekrarlanan yönlendirme ID'si / tekrarlanan kural ID'si | yükleme hatası (Görev 1) |
 | Bozuk CIDR (yaprak ya da grup üyesi) | yükleme hatası |
 | Bulunamayan grup/plan ID'si | yükleme hatası |
+| Cihaz grubu sıfır üyeli | yükleme hatası (Görev 2) |
 | Birleşik planın üyesi birleşik | yükleme hatası |
 | Geçersiz saat (`"25:00"`) ya da gün adı | yükleme hatası |
+| Hiçbir günü seçilmemiş (`gunler` boş) tekil zaman planı | **yükleme hatası DEĞİL** — kabul edilir, sorgu anında HER ZAMAN `false` (Görev 2 kararı — spec S11); panel bu planı kullanan kuralda uyarı gösterir (Görev 9) |
+| `domain` yaprağı `subdomainOf`/`=`/`!=` operatörüyle `*` ya da `.` ile BAŞLAYAN bir değer taşıyor | yükleme hatası — `contains`/`beginsWith`/`endsWith` bu kısıtlamaya tabi değil (Görev 2) |
+| Tanınmayan alan (`field`) | yükleme hatası — eskiden yalnızca uyarı basılıp kural sessizce hiç eşleşmeyen bir kurala dönüşüyordu (Görev 2) |
 | Tanınmayan operatör | `false` + yüklemede uyarı |
-| Boş grup (ağaçta) | `false` |
+| Boş alt grup (ağaçta, KÖK DEĞİL) | yükleme hatası — yarım bir ağaç bir `NOT` altında sessizce `true`'ya dönebilirdi (Görev 2) |
+| Boş KÖK grup (kurala henüz koşul eklenmemiş) | yükleme hatası DEĞİL — `false` (hiçbir sorguyla eşleşmez); panel bu kuralda uyarı gösterir (Görev 9) |
 
 İlke: **yükleme anında gürültülü, sorgu anında sessiz.** Yapılandırma
 hataları kullanıcıya anında görünür; çalışma anında hiçbir hata DNS
@@ -1799,10 +1823,20 @@ fail-safe olduğu için uyarı yeterli.
   yazıyor (`rec.Rcode` düzeltmesinin regresyon testi)
 
 **HTTP — `/api/kurallar`, `/api/gruplar`, `/api/zamanplanlari`**
-- `POST` doğrulama tablosunun (§12.2) her satırı → `400`
+- `POST` doğrulama tablosunun (§10'daki güncel katalog, bkz. "DÜZELTME"
+  notu) her satırı → yükleme hatası sınıfındakiler `400`, depo
+  okuma/yazma hatası sınıfındakiler `503`
 - geçersiz gövde hiçbir şey yazmıyor (Redis'e de, RAM'e de)
 - kullanılmayan yönlendirme adresi kaydedilmiyor (§3.4)
-- Redis kapalıyken `GET` → `200` + boş
+- **DÜZELTME (Görev 7/11 incelemesi):** "Redis kapalıyken `GET` →
+  `200` + boş" eski ifadesi YANLIŞTI/eksikti — bu yalnızca "Redis
+  erişilebilir ama kayıt yok" (`varMi=false, err=nil`) durumu için
+  doğru. **Redis'e erişilemezse** (`err != nil`, bağlantı/zaman aşımı)
+  `GET` → `503` döner; ikisi eskiden AYNI "boş" gövdeyi dönüyordu, bu da
+  Redis geçici çökmüşken panelden yapılan bir kaydın KAYITLI VERİYİ
+  SİLMESİNE yol açabiliyordu (bulgu Ö2). İki durumu ayırt eden test:
+  `okuHatasi` ile sahte depo → `503`; `varMi=false` ile sahte depo →
+  `200` + boş.
 
 **Eşzamanlılık — `go test -race`**
 - N goroutine sürekli `Degerlendir` çağırırken paralel olarak politika
@@ -2040,7 +2074,8 @@ OpenObserve tamamen arka planda çalışan bir arşiv katmanı;
 
 1. `internal/arsiv` paketi (§8.2)
 2. `sorgukaydi/setup.go` — `openobserve.env`'i okuyup `arsiv.Yeni(...)`
-   ile `ArsivYazici`'yi kurar, `SorguKaydi`'ye enjekte eder
+   ile yazıcıyı kurar, `SorguKaydi.Arsiv` alanına (`arsiv.Yazici`
+   arayüzü) enjekte eder
 3. `Corefile`/`Corefile.test` — `openobserve` alt direktifi (opsiyonel;
    verilmezse arşivleme kapalı kalır, DNS ve panel etkilenmez)
 
