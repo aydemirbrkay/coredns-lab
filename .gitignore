@@ -63,3 +63,9 @@ geoip.env
 # yalnizca "go build" degil, "go vet", "go test" ve gopls da kirilir.
 # Yani webpanel paketi npm olmadan var olamaz hale gelirdi.
 node_modules/
+
+# ui/'nin Playwright test calistirmalarinin YEREL ciktisi (ekran goruntusu,
+# iz dosyasi, HTML rapor) -- testlerin KENDISI (ui/tests/) commit edilir,
+# bu sadece bir calistirmanin gecici sonucu.
+ui/test-results/
+ui/playwright-report/

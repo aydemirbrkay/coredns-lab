@@ -361,6 +361,16 @@ body {
 .kosul-yuvasi { padding: 10px; min-height: 56px; }
 .kosul-yuvasi > .empty-metin { margin: 0; }
 
+/* Istemci tarafi dogrulama (spec S12.1): HATA Kaydet'i kilitler, kirmizi;
+   kosulsuz kural UYARISI kilitlemez, sari. */
+.kural-satir-hata,
+.kural-satir-uyari {
+  margin: 0 12px 8px;
+  font-size: 12.5px;
+}
+.kural-satir-hata { color: var(--err); }
+.kural-satir-uyari { color: var(--warn); }
+
 /* ---------------------------------------------- react-querybuilder */
 /* RQB'nin YAPISAL CSS'i (dist/query-builder.css) IMPORT EDILMEZ --
    yalnizca sinif adlari kullanilir, renk/kenarlik/tipografi panelin

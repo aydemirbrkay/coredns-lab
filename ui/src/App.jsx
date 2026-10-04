@@ -249,7 +249,14 @@ export default function App() {
       {aktifSekme === 'kayitlar' && <KayitlarSekmesi />}
       {aktifSekme === 'dns-kurallari' && (
         <DnsKurallariSekmesi
-          kategoriler={kategoriAdlari}
+          // KATEGORISIZ (kategori alani BOS olan kayitlarin toplandigi
+          // sentetik etiket) burada FILTRELENIR: "Kategori ve servisler"
+          // dagiliminda GECERLI bir grup olsa da, bir kosul DEGERI olarak
+          // sunulamaz -- katalogdaki gercek kayitlarin kategori alani
+          // "(kategorisiz)" DIZGISINI hic tasimaz (bos dize tasir), bu
+          // yuzden bu deger secilince kural SESSIZCE hicbir seyle
+          // eslesmezdi (bulgu 3b).
+          kategoriler={kategoriAdlari.filter((k) => k !== KATEGORISIZ)}
           platformlar={tumPlatformlar}
         />
       )}

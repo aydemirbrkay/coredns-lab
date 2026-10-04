@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { QueryBuilder } from 'react-querybuilder'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { QueryBuilder, prepareRuleGroup } from 'react-querybuilder'
 import { formatQuery } from 'react-querybuilder/formatQuery'
 
 import KosulDegerKutusu from '../bilesenler/KosulDegerKutusu.jsx'
 import YonlendirmeSecici from '../bilesenler/YonlendirmeSecici.jsx'
+import { kosulBosMu, kuralHatasi } from '../kuralDogrulama.js'
 import { gruplariGetir, kurallariGetir, kurallariKaydet, planlariGetir } from '../uclar.js'
 
 // DNS sorgu kurallari sekmesi -- kural listesi, react-querybuilder ile
@@ -35,6 +36,7 @@ const ESIT_OPERATORS = [
 const IP_OPERATORS = [
   { name: 'inCIDR', label: 'şu ağda' },
   { name: '=', label: 'eşittir' },
+  { name: '!=', label: 'eşit değil' },
 ]
 const GRUP_OPERATORS = [
   { name: '=', label: 'üyesi' },
@@ -79,8 +81,14 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
   const [planlar, setPlanlar] = useState([])
   const [yukleniyor, setYukleniyor] = useState(true)
   const [degisti, setDegisti] = useState(false)
+  const [kaydediliyor, setKaydediliyor] = useState(false)
   const [durum, setDurum] = useState('')
   const [hata, setHata] = useState('')
+  // surumRef, HER duzenlemede bir artan sayac. kaydet() istegi
+  // GONDERMEDEN ONCEKI degeri saklar; yanit gelince deger DEGISMISSE
+  // (istek SURERKEN baska bir duzenleme yapilmis) "kaydedildi" DENMEZ --
+  // o duzenleme HENUZ sunucuya gitmedi (bulgu Ö6).
+  const surumRef = useRef(0)
   // Kosul agaci acik olan kurallarin id'leri. Varsayilan KAPALI: liste
   // uzadikca agaclar sayfayi doldurmasin.
   const [acikKurallar, setAcikKurallar] = useState(() => new Set())
@@ -124,9 +132,18 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
       // degisiklik" olarak isaretlenir.
       let eskiBicimVar = false
       const kurallar = (profil.kurallar ?? []).map((k) => {
-        if (k.aksiyon !== 'block' || k.block_bicimi) return k
+        // Sunucu id_siz govde saklar (spec S12.3): her kosul agaci BIR
+        // KEZ prepareRuleGroup ile id'lenir, ONDAN SONRA state'te
+        // DEGISMEDEN kalir. Aksi halde (enableMountQueryChange={false}
+        // oldugu icin RQB'nin kendi iclerinde urettigi id'ler state'e
+        // HIC YAZILMAZ) her render'da YENIDEN turetilir, bu da RQB'nin
+        // satirlarini anahtar olarak kullandigi id degisince YENIDEN
+        // MONTE etmesine -- yani her tus vurusunda ODAGIN KAYBOLMASINA
+        // yol aciyordu (bulgu K1).
+        const kosul = prepareRuleGroup(k.kosul ?? BOS_KOSUL)
+        if (k.aksiyon !== 'block' || k.block_bicimi) return { ...k, kosul }
         eskiBicimVar = true
-        return { ...k, block_bicimi: 'ZERO_IP' }
+        return { ...k, kosul, block_bicimi: 'ZERO_IP' }
       })
       setKurallar(kurallar)
       setYonlendirmeler(profil.yonlendirmeler ?? [])
@@ -155,26 +172,43 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
     setOdaklanacakID(null)
   }, [odaklanacakID, kurallar])
 
-  const yaz = (yeniKurallar) => {
-    setKurallar(yeniKurallar)
+  // degisiklikIsaretle, HER duzenlemede surumRef'i artirir -- kaydet()'in
+  // "istek surerken baska bir duzenleme oldu mu" kontrolu bu sayaca
+  // dayanir (bulgu Ö6).
+  const degisiklikIsaretle = () => {
+    surumRef.current += 1
     setDegisti(true)
     setDurum('')
+  }
+
+  const yaz = (yeniKurallar) => {
+    setKurallar(yeniKurallar)
+    degisiklikIsaretle()
   }
 
   const kuralGuncelle = (id, degisiklik) =>
     yaz(kurallar.map((k) => (k.id === id ? { ...k, ...degisiklik } : k)))
 
-  const kuralSil = (id) => yaz(kurallar.filter((k) => k.id !== id))
+  // Kural silme GERI ALINAMAZ (Kaydet'e kadar RAM'de, ama kullanici
+  // genelde hemen kaydeder) -- yanlis tiklamaya karsi onay istenir
+  // (bulgu Ö10'un hafifletmesi).
+  const kuralSil = (id) => {
+    const kural = kurallar.find((k) => k.id === id)
+    if (!window.confirm(`"${kural?.ad || 'Bu kural'}" silinsin mi?`)) return
+    yaz(kurallar.filter((k) => k.id !== id))
+  }
 
   // Yeni kural DOGRUDAN listeye eklenir (KuralKutusu.jsx modali ARTIK
   // YOK -- RQB satir icinde duzenleniyor). Varsayilan: engelle/ZERO_IP,
-  // bos kosul.
+  // bos kosul. prepareRuleGroup HER kural icin AYRI cagrilir (BOS_KOSUL'un
+  // KENDISI degil, her seferinde TAZE id'li bir KOPYASI) -- aksi halde
+  // ayni anda acik birden fazla YENI kural AYNI id'leri paylasir, RQB'nin
+  // satir anahtarlari CAKISIRDI.
   const kuralEkle = () => {
     const yeniId = kurallar.reduce((enB, k) => Math.max(enB, k.id), 0) + 1
-    const yeni = { id: yeniId, ad: '', aksiyon: 'block', block_bicimi: 'ZERO_IP', kosul: BOS_KOSUL }
+    const yeni = { id: yeniId, ad: '', aksiyon: 'block', block_bicimi: 'ZERO_IP', kosul: prepareRuleGroup(BOS_KOSUL) }
     setKurallar([...kurallar, yeni])
-    setDegisti(true)
-    setDurum('')
+    degisiklikIsaretle()
     setAcikKurallar((onceki) => new Set(onceki).add(yeniId))
     setOdaklanacakID(yeniId)
   }
@@ -196,7 +230,7 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
 
   const yeniAdresEklendi = (yeniAdres) => {
     setYonlendirmeler((onceki) => [...onceki, yeniAdres])
-    setDegisti(true)
+    degisiklikIsaretle()
   }
 
   // Aksiyon degisince ilgisiz ikincil alanlar TEMIZLENIR -- engelle'den
@@ -210,7 +244,16 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
   // kaydet, POST'a giden govdeyi hazirlar: her kuralin kosulu RQB'nin
   // KENDI id'lerinden ARINDIRILIR (govde kuculur, diff gurultusu olmaz;
   // Go tarafi zaten bunlari yok sayardi ama spec S12.3 acikca istiyor).
+  //
+  // Istek SURERKEN (a) ikinci bir Kaydet tiklamasi erken cikisla
+  // KESIN onlenir (cagiran taraftaki disabled zaten bunu yapar, bu
+  // ikinci bir guvenlik) ve (b) BASKA bir duzenleme surumRef ile
+  // yakalanir -- yanit gelince surum DEGISMISSE o duzenleme HENUZ
+  // gonderilmedi, "kaydedildi" DEMEK YANLIS OLUR (bulgu Ö6).
   const kaydet = async () => {
+    if (kaydediliyor) return
+    const gonderilenSurum = surumRef.current
+    setKaydediliyor(true)
     setDurum('kaydediliyor…')
     setHata('')
     try {
@@ -219,13 +262,31 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
         kosul: JSON.parse(formatQuery(k.kosul ?? BOS_KOSUL, 'json_without_ids')),
       }))
       await kurallariKaydet({ ad: 'varsayilan', yonlendirmeler, kurallar: temizKurallar })
-      setDegisti(false)
-      setDurum('kaydedildi')
+      if (surumRef.current === gonderilenSurum) {
+        setDegisti(false)
+        setDurum('kaydedildi')
+      } else {
+        setDurum('')
+      }
     } catch (e) {
       setHata(`Kaydedilemedi: ${e.message}`)
       setDurum('')
+    } finally {
+      setKaydediliyor(false)
     }
   }
+
+  // kuralHatalari, her kuralin ISTEMCI TARAFI gecersizlik nedeni (spec
+  // S12.1) -- yoksa null. Sunucu AYNI kurallari yine uygular; burasi
+  // yalnizca Kaydet'i erken kilitleyip satir ici aciklama gosterir.
+  const kuralHatalari = useMemo(
+    () => new Map(kurallar.map((k) => [k.id, kuralHatasi(k, yonlendirmeler)])),
+    [kurallar, yonlendirmeler],
+  )
+  const herhangiBirKuralGecersiz = useMemo(
+    () => Array.from(kuralHatalari.values()).some((hata) => hata !== null),
+    [kuralHatalari],
+  )
 
   if (yukleniyor) {
     return (
@@ -346,6 +407,19 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
                   >Sil</button>
                 </div>
 
+                {/* Istemci tarafi dogrulama (spec S12.1): HATA Kaydet'i
+                    kilitler, kosulsuz kural UYARISI kilitlemez -- "bos
+                    kok kosul" sunucuda da gecerli, sadece hicbir sorguyla
+                    eslesmez (kural/dugum.go). */}
+                {kuralHatalari.get(kural.id) && (
+                  <p className="kural-satir-hata">⚠ {kuralHatalari.get(kural.id)}</p>
+                )}
+                {!kuralHatalari.get(kural.id) && kosulBosMu(kural.kosul) && (
+                  <p className="kural-satir-uyari">
+                    ⚠ Bu kurala henüz koşul eklenmedi — hiçbir sorguyla eşleşmeyecek.
+                  </p>
+                )}
+
                 {/* Kural kurucu: react-querybuilder, VE/VEYA/DEĞİL ağacı. */}
                 {acikKurallar.has(kural.id) && (
                   <div className="kosul-yuvasi" data-kural-id={kural.id}>
@@ -372,7 +446,11 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
         )}
 
         <div className="kural-arac-cubugu">
-          <button type="button" id="kural-kaydet" disabled={!degisti} onClick={kaydet}>Kaydet</button>
+          <button
+            type="button" id="kural-kaydet"
+            disabled={!degisti || kaydediliyor || herhangiBirKuralGecersiz}
+            onClick={kaydet}
+          >Kaydet</button>
           <button
             type="button" id="kural-geri-al" className="ghost" hidden={!degisti}
             onClick={yukle}

@@ -45,9 +45,14 @@ export default function KosulDegerKutusu({ field, operator, value, handleOnChang
           aria-label="Değer"
           onChange={(e) => handleOnChange(e.target.value)}
         >
-          {/* Katalog bossa (Redis kapali) liste bos gelir -- kullanici
-              bunu bos bir acilir kutu olarak gormesin. */}
-          {secenekler.length === 0 && <option value="">(katalog boş)</option>}
+          {/* DAIMA tam olarak bir "bos deger" secenegi: value=""
+              secenek LISTESINDE yoksa tarayici secili GORUNTUYU
+              ilk GERCEK secenege dusuruyordu, ama value STATE'te
+              hala "" kaliyordu -- kullanici "sosyal_medya" secili
+              SANIYOR, kaydedince kosul BOS deger tasiyordu (bulgu Ö5).
+              disabled: kullanici bunu GERI secemez, yalnizca
+              baslangic/sifirlanmis durumu temsil eder. */}
+          <option value="" disabled>{secenekler.length === 0 ? '(katalog boş)' : 'seçin…'}</option>
           {secenekler.map((d) => <option key={d} value={d}>{d}</option>)}
         </select>
         {/* != tuzagi: katalogda kaydi OLMAYAN alan adlari da yakalanir
