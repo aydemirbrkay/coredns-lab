@@ -134,6 +134,45 @@ test('ulke dagilimi gec yanit eski satira yazilmaz', async ({ page }) => {
   await expect(page.getByText('de-alani.com')).toHaveCount(0)
 })
 
+// Sekmeler artik hep monte (bulgu Ö4) -- ama bu, DnsKurallariSekmesi'nin
+// grup/zaman acilir listelerini YALNIZCA ILK yuklemede cekip bir daha
+// HIC tazelememesi riskini doguruyordu (final inceleme bulgusu):
+// Gruplar sekmesinde olusturulan yeni bir grup, DNS kurallari sekmesine
+// DONULENE kadar kosul agacinin "Istemci grubu" acilir listesinde HIC
+// gorunmuyordu.
+test('gruplar sekmesinde eklenen grup, DNS kurallarina DONULDUGUNDE acilir listede gorunur', async ({ page }) => {
+  // Mock'un KENDI durumu: test, araya girip "Redis'teki" grup listesini
+  // degistiriyor -- hangi /api/gruplar cagrisinin tam olarak ne zaman
+  // oldugunu saymaya BAGIMLI olmadan (mount'ta BIRDEN FAZLA yakin
+  // cagri olabilir, bu test onlarin SAYISINI degil SONUCUNU dogrular).
+  let gruplar = [{ id: 1, ad: 'eski-grup', uyeler: ['10.0.0.0/24'] }]
+  await apiSahte(page, {
+    kurallarYaniti: {
+      ad: 'varsayilan',
+      yonlendirmeler: [],
+      kurallar: [{
+        id: 1, ad: 'grup kurali', aksiyon: 'block',
+        kosul: { combinator: 'and', rules: [{ field: 'grup', operator: '=', value: '' }] },
+      }],
+    },
+  })
+  await page.route('**/api/gruplar', (route) => route.fulfill({ json: gruplar }))
+
+  await sekmeyiAc(page)
+  await kuraliAc(page, 'grup kurali')
+  const grupSecimi = page.locator('.kosul-yuvasi select[aria-label="Değer"]')
+  await expect(grupSecimi.locator('option')).toHaveCount(2) // "— grup seç —" + eski-grup
+
+  // "Gruplar" sekmesinde YENI bir grup olustu (Redis'teki liste degisti).
+  gruplar = [...gruplar, { id: 2, ad: 'yeni-grup', uyeler: ['10.0.1.0/24'] }]
+
+  await page.getByRole('tab', { name: 'Gruplar' }).click()
+  await page.getByRole('tab', { name: 'DNS sorgu kuralları' }).click()
+
+  await expect(grupSecimi.locator('option')).toHaveCount(3)
+  await expect(grupSecimi.locator('option').last()).toHaveText('yeni-grup')
+})
+
 test('sekmeler ok tuslariyla gezilir', async ({ page }) => {
   await apiSahte(page)
   await page.goto('/')

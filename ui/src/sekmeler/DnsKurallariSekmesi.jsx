@@ -132,6 +132,18 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
     [kategoriler, platformlar, gruplar, planlar],
   )
 
+  // gruplarPlanlariYenile, deger kutusundaki grup/zaman acilir listelerini
+  // tazeler. yuklenemezse bos liste -- kural listesi yine gorunur.
+  // Ayrica sekme HER AKTIF OLDUGUNDA cagirilir (asagidaki useEffect):
+  // sekmeler artik hep monte (Gorev 9), bu yuzden "Gruplar" sekmesinde
+  // olusturulan yeni bir grup, DNS kurallari sekmesine DONENE kadar bu
+  // acilir listede GORUNMEZDI (final inceleme bulgusu).
+  const gruplarPlanlariYenile = useCallback(async () => {
+    const [g, z] = await Promise.all([gruplariGetir().catch(() => []), planlariGetir().catch(() => [])])
+    setGruplar(g)
+    setPlanlar(z)
+  }, [])
+
   const yukle = useCallback(async () => {
     setYukleniyor(true)
     setRedisErisilemez(false)
@@ -163,11 +175,7 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
       const yon = profil.yonlendirmeler ?? []
       setYonlendirmeler(yon)
       yonSayaciRef.current = yon.reduce((enB, y) => Math.max(enB, y.id), 0)
-      // Gruplar/planlar yalnizca deger kutusu icin: yuklenemezse bos liste,
-      // kural listesi yine gorunur.
-      const [g, z] = await Promise.all([gruplariGetir().catch(() => []), planlariGetir().catch(() => [])])
-      setGruplar(g)
-      setPlanlar(z)
+      await gruplarPlanlariYenile()
       setDegisti(eskiBicimVar)
       setHata('')
       setDurum('')
@@ -183,6 +191,13 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
   }, [])
 
   useEffect(() => { yukle() }, [yukle])
+
+  // Sekme AKTIF HALE GELDIGINDE (gizli: true -> false) grup/plan
+  // acilir listelerini tazele -- bkz. gruplarPlanlariYenile yorumu.
+  useEffect(() => {
+    if (gizli) return
+    gruplarPlanlariYenile()
+  }, [gizli, gruplarPlanlariYenile])
 
   // App.jsx'e bu sekmede KAYDEDILMEMIS degisiklik olup olmadigini
   // bildirir -- sekmeler artik hep monte (Ö4 duzeltmesi), App'in
