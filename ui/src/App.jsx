@@ -184,6 +184,19 @@ export default function App() {
 
   const kategoriAdlari = useMemo(() => dagilim.map((d) => d.kategori), [dagilim])
 
+  // DnsKurallariSekmesi'ne giden, KATEGORISIZ'in filtrelendigi liste
+  // AYRICA memoize edilir. MEMOIZE EDILMEZSE (final inceleme bulgusu,
+  // K1'in GERI GELMIS hali): App her 1 saniyelik yoklamada (guncelle)
+  // yeniden render olur, .filter() HER render'da YENI bir dizi uretir,
+  // bu da DegerKutusu'nun useCallback'ini (kategoriler bagimli) YENI bir
+  // fonksiyon REFERANSINA dusurur, RQB da controlElements.valueEditor
+  // REFERANSI degisince deger duzenleyicisini SOKUP YENIDEN TAKAR --
+  // yazarken odak/deger bir saniyede bir kaybolur.
+  const dnsKurallariKategorileri = useMemo(
+    () => kategoriAdlari.filter((k) => k !== KATEGORISIZ),
+    [kategoriAdlari],
+  )
+
   // tumPlatformlar, katalogdaki butun platformlar (kategoriden bagimsiz).
   // Kural kurma ekranindaki "Platform" acilir listesini besliyor: serbest
   // metin olsaydi yanlis yazilan deger sessizce hic eslesmezdi.
@@ -292,8 +305,9 @@ export default function App() {
         // sunulamaz -- katalogdaki gercek kayitlarin kategori alani
         // "(kategorisiz)" DIZGISINI hic tasimaz (bos dize tasir), bu
         // yuzden bu deger secilince kural SESSIZCE hicbir seyle
-        // eslesmezdi (bulgu 3b).
-        kategoriler={kategoriAdlari.filter((k) => k !== KATEGORISIZ)}
+        // eslesmezdi (bulgu 3b). Bu dizi MEMOIZE EDILMIS olmali (yukarida
+        // tanimli dnsKurallariKategorileri) -- yoksa K1 geri gelir.
+        kategoriler={dnsKurallariKategorileri}
         platformlar={tumPlatformlar}
       />
       <SiniflandirmaSekmesi
