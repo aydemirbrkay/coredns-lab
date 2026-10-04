@@ -56,6 +56,12 @@ type OpenObserveYazici struct {
 
 	dusurulen atomic.Uint64 // arsive HIC ulasmayan kayit sayisi
 	hatada    atomic.Bool   // son gonderim basarisiz miydi -- log yalnizca DEGISINCE
+
+	// sonRedNedeni/sonRedNedeniZamani: kismi red (HTTP 200 ama failed>0)
+	// nedeninin log sikligini sinirlar. SADECE calistir() goroutine'inden
+	// (gonder uzerinden) dokunulur -- atomic/kilit GEREKMEZ.
+	sonRedNedeni       string
+	sonRedNedeniZamani time.Time
 }
 
 var _ Yazici = (*OpenObserveYazici)(nil)
@@ -133,9 +139,15 @@ type arsivSatiri struct {
 // ingestYaniti, _json alim ucunun govdesi:
 //
 //	{"code":200,"status":[{"name":"dns_sorgulari","successful":3,"failed":0}]}
+//
+// Kismi redde OpenObserve "error" alanina NEDENI de yazar (orn. "Too
+// old data, retention period is 30 days") -- eskiden bu metin hic
+// okunmuyordu, yalnizca "failed" SAYISI kullanilip metin atiliyordu
+// (bulgu 2b-8).
 type ingestYaniti struct {
 	Status []struct {
-		Failed int `json:"failed"`
+		Failed int    `json:"failed"`
+		Error  string `json:"error"`
 	} `json:"status"`
 }
 
@@ -172,13 +184,40 @@ func (y *OpenObserveYazici) gonder(toplu []redis.CanliKayit) (int, error) {
 		return len(toplu), fmt.Errorf("alim yaniti cozulemedi: %w", err)
 	}
 	basarisiz := 0
+	neden := ""
 	for _, s := range iy.Status {
 		basarisiz += s.Failed
+		if neden == "" && s.Error != "" {
+			neden = s.Error
+		}
 	}
 	if basarisiz > 0 {
+		y.kismiRedNedeniLogla(neden)
 		return basarisiz, fmt.Errorf("%d kayit reddedildi", basarisiz)
 	}
 	return 0, nil
+}
+
+// kismiRedNedeniLogla, OpenObserve'un kismi redde dondurdugu "error"
+// metnini (ilk 200 karakter) loglar. gonderVeKaydet'teki hatada/basarili
+// GECISI logu (satir basi, OpenObserve TAMAMEN kapaliyken bir kez basar)
+// kismi redlerde SURER kalirsa hic tekrarlanmaz -- bu AYRI log, AYNI
+// neden art arda gelirse dakikada bir kez tekrarlanir; neden DEGISIRSE
+// hemen loglanir.
+func (y *OpenObserveYazici) kismiRedNedeniLogla(neden string) {
+	if neden == "" {
+		return
+	}
+	if len(neden) > 200 {
+		neden = neden[:200]
+	}
+	simdi := time.Now()
+	if neden == y.sonRedNedeni && simdi.Sub(y.sonRedNedeniZamani) < time.Minute {
+		return
+	}
+	y.sonRedNedeni = neden
+	y.sonRedNedeniZamani = simdi
+	log.Warningf("openobserve kismi red: %s", neden)
 }
 
 // gonderVeKaydet, gonderir, kaybi sayar ve YALNIZCA DURUM DEGISINCE loglar:

@@ -73,6 +73,38 @@ func TestParseOpenObserveEksikArgumanHataVerir(t *testing.T) {
 	}
 }
 
+// openobserve URL'si semasiz/hostsuzsa, akim adi gecersiz karakter
+// tasiyorsa ya da ayni blokta IKI kez verilmisse setup basarisiz
+// olmaliydi -- eskiden ucu de SESSIZCE kabul edilip calisma aninda
+// basarisiz oluyordu (bulgu 2b-5).
+func TestOpenobserveArgumanDogrulama(t *testing.T) {
+	for ad, girdi := range map[string]string{
+		"sema yok": `sorgukaydi {
+			openobserve 127.0.0.1:5080 dns_sorgulari
+		}`,
+		"yanlis sema": `sorgukaydi {
+			openobserve ftp://127.0.0.1:5080 dns_sorgulari
+		}`,
+		"host yok": `sorgukaydi {
+			openobserve http:// dns_sorgulari
+		}`,
+		"gecersiz karakter": `sorgukaydi {
+			openobserve http://127.0.0.1:5080 dns?x=1
+		}`,
+		"bos akim adi": `sorgukaydi {
+			openobserve http://127.0.0.1:5080 ""
+		}`,
+		"ikinci satir": `sorgukaydi {
+			openobserve http://127.0.0.1:5080 a
+			openobserve http://127.0.0.1:5081 b
+		}`,
+	} {
+		if _, err := parse(caddy.NewTestController("dns", girdi)); err == nil {
+			t.Errorf("%s: hata bekleniyordu (girdi: %q)", ad, girdi)
+		}
+	}
+}
+
 // kurulanEklenti, setup'in zincire ekledigi SorguKaydi'yi doner.
 func kurulanEklenti(t *testing.T, c *caddy.Controller) SorguKaydi {
 	t.Helper()

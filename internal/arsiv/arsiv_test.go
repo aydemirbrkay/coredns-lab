@@ -1,10 +1,14 @@
 package arsiv
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	golog "log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -80,6 +84,35 @@ func TestGonderFailedVarsaKayipSayar(t *testing.T) {
 	kayip, err := y.gonder([]redis.CanliKayit{ornekKayit("a"), ornekKayit("b"), ornekKayit("c")})
 	if err == nil || kayip != 2 {
 		t.Fatalf("kayip=%d err=%v, beklenen kayip=2 ve hata", kayip, err)
+	}
+}
+
+// OpenObserve'un kismi redde dondurdugu "error" metni loglanmaliydi --
+// eskiden sadece "failed" SAYISI okunuyordu, NEDEN tamamen atiliyordu
+// (bulgu 2b-8). Ayni neden art arda gelirse (bir dakika icinde)
+// TEKRAR loglanmamali; farkli bir neden gelirse HEMEN loglanmali.
+func TestKismiRedNedeniLoglanir(t *testing.T) {
+	var buf bytes.Buffer
+	golog.SetOutput(&buf)
+	t.Cleanup(func() { golog.SetOutput(os.Stderr) })
+
+	srv, _ := sahteOO(t, http.StatusOK, `{"code":200,"status":[{"name":"dns_sorgulari","successful":1,"failed":2,"error":"Too old data, retention period is 30 days"}]}`)
+	y := &OpenObserveYazici{istemci: srv.Client(), ingestURL: ingestAdresi(srv.URL, "dns_sorgulari")}
+
+	if _, err := y.gonder([]redis.CanliKayit{ornekKayit("a"), ornekKayit("b")}); err == nil {
+		t.Fatal("kismi redde hata bekleniyordu")
+	}
+	if !strings.Contains(buf.String(), "Too old data") {
+		t.Fatalf("red nedeni loglanmaliydi, gelen log: %q", buf.String())
+	}
+
+	// AYNI neden hemen tekrar gelirse (1 dakika icinde) TEKRAR loglanmaz.
+	buf.Reset()
+	if _, err := y.gonder([]redis.CanliKayit{ornekKayit("a")}); err == nil {
+		t.Fatal("kismi redde hata bekleniyordu")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("ayni neden bir dakika icinde TEKRAR loglanmamaliydi, gelen: %q", buf.String())
 	}
 }
 

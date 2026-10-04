@@ -1,7 +1,9 @@
 package sorgukaydi
 
 import (
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"sync/atomic"
 
 	"github.com/coredns/caddy"
@@ -12,6 +14,9 @@ import (
 	"github.com/aydemirbrkay/coredns-lab/internal/arsiv"
 	"github.com/aydemirbrkay/coredns-lab/redis"
 )
+
+// akimAdiGecerli, OpenObserve akim (stream) adinin uyması gereken bicim.
+var akimAdiGecerli = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 func init() { plugin.Register("sorgukaydi", setup) }
 
@@ -56,9 +61,22 @@ func parse(c *caddy.Controller) (ayarlar, error) {
 				}
 				a.redisAdresi = args[0]
 			case "openobserve":
+				// Ayni blokta IKINCI bir openobserve satiri eskiden
+				// SESSIZCE kazanıyordu (ilki hic uygulanmamis gibi
+				// davranirdi, hata yok) -- bulgu 2b-5.
+				if a.ooURL != "" {
+					return ayarlar{}, c.Err("openobserve en fazla bir kez belirtilebilir")
+				}
 				args := c.RemainingArgs()
 				if len(args) != 2 {
 					return ayarlar{}, c.ArgErr()
+				}
+				u, err := url.Parse(args[0])
+				if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+					return ayarlar{}, c.Errf("openobserve URL'si gecersiz (http(s):// ve bir host icermeli): %q", args[0])
+				}
+				if !akimAdiGecerli.MatchString(args[1]) {
+					return ayarlar{}, c.Errf("openobserve akim adi gecersiz (yalnizca harf/sayi/alt cizgi olmali): %q", args[1])
 				}
 				a.ooURL, a.ooAkim = args[0], args[1]
 			default:
