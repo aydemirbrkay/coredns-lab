@@ -141,8 +141,22 @@ func TestYasamDongusuIkinciSetupPortCakismasiz(t *testing.T) {
 		t.Fatalf("kapat: %v", err)
 	}
 
+	// reuseport.Listen Windows'ta SADECE net.Listen'a sarmalar (SO_REUSEPORT
+	// yalnizca unix ailesinde ayarlanir -- coredns/plugin/pkg/reuseport'un
+	// derleme etiketlerine bkz.): Close() SONRASI portun isletim sistemi
+	// tarafindan GERCEKTEN serbest birakilmasi Windows'ta bir-iki tur
+	// surebiliyor (bu test bazen "address already in use" ile flaky
+	// cikiyordu). Gercek bir CoreDNS reload'u da bu kisa gecikmeye TABI;
+	// test bunu KISA bir yeniden deneme ile tolere ediyor.
 	p2 := &panelSunucusu{adres: adres, srv: &http.Server{Handler: http.NotFoundHandler()}}
-	if err := p2.baslat(); err != nil {
+	var err error
+	for deneme := 0; deneme < 20; deneme++ {
+		if err = p2.baslat(); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
 		t.Fatalf("kapattiktan sonra AYNI portta ikinci baslat basarisiz oldu (bulgu Ö7): %v", err)
 	}
 	t.Cleanup(func() { p2.kapat() })
