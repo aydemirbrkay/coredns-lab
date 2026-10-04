@@ -2,10 +2,22 @@
 // tanimli; buradaki uc fonksiyon app.js'teki uc fetch cagrisinin birebir
 // karsiligi.
 
+// RedisErisilemezHata, kural/grup/plan OKUMA uclarinin 503 dondurdugunu
+// (Redis'e erisilemedi, webpanel/api.go: redisHatasiYaz) tasiyan ayri
+// bir hata sinifi. Cagiran taraf bunu "kayit yok" (200 + bos liste)
+// durumundan AYIRT edebilsin diye: ikisi AYNI "hata" olarak islenirse,
+// Redis GECICI cokmusken acilan bir duzenleme ekrani kullaniciya BOS
+// GORUNUR ve Kaydet, GERCEKTE VAR OLAN kayitlarin UZERINE bos bir liste
+// yazabilirdi (bulgu Ö2'nin arayuz tarafi).
+export class RedisErisilemezHata extends Error {}
+
 // sorgulariGetir, canli akis kayitlarini ceker. Basarisizlikta ATAR --
 // cagiran taraf baglanti rozetini "kopuk" yapmak icin bunu yakaliyor.
-export async function sorgulariGetir() {
-  const cevap = await fetch('/api/sorgular')
+// signal: App.jsx'in Temizle sirasinda SURMEKTE olan bir yoklama istegini
+// iptal edebilmesi icin -- aksi halde o ESKI (temizlik ONCESI) yanit
+// GECIKIP temizlenmis listenin UZERINE yazabilirdi.
+export async function sorgulariGetir(signal) {
+  const cevap = await fetch('/api/sorgular', { signal })
   if (!cevap.ok) throw new Error(cevap.statusText)
   return (await cevap.json()) || []
 }
@@ -36,6 +48,7 @@ export async function katalogGetir() {
 // null/undefined kontrolu yapmak zorunda kalmaz.
 export async function kurallariGetir() {
   const cevap = await fetch('/api/kurallar')
+  if (cevap.status === 503) throw new RedisErisilemezHata('redis erisilemedi')
   if (!cevap.ok) throw new Error(cevap.statusText)
   return await cevap.json()
 }
@@ -93,6 +106,7 @@ export async function alanUlkeleriGetir(alan) {
 // (orn. "kural ... kosulu: grup "3" bulunamadi").
 async function listeGetir(yol) {
   const cevap = await fetch(yol)
+  if (cevap.status === 503) throw new RedisErisilemezHata('redis erisilemedi')
   if (!cevap.ok) throw new Error(cevap.statusText)
   return (await cevap.json()) || []
 }

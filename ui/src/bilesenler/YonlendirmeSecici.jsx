@@ -13,9 +13,11 @@ export default function YonlendirmeSecici({ yonlendirmeler, seciliID, onSecildi,
 
   const eklemeyiTamamla = () => {
     if (!taslakAd.trim() || !taslakHedef.trim()) return
-    // id yalnizca KIMLIK -- yeni adres, listedeki en buyuk id+1 alir.
-    const yeniId = yonlendirmeler.reduce((enB, y) => Math.max(enB, y.id), 0) + 1
-    onYeniEklendi({ id: yeniId, ad: taslakAd.trim(), hedef: taslakHedef.trim() })
+    // id atamasi PARENT'a (DnsKurallariSekmesi) ait: orada listedeki en
+    // buyuk id DEGIL, bu OTURUMDA GORULEN en buyuk id tutuluyor -- silinen
+    // bir adresin id'si yeniden kullanilmasin (bulgu Ö3). onYeniEklendi
+    // atadigi id'yi SENKRON doner.
+    const yeniId = onYeniEklendi({ ad: taslakAd.trim(), hedef: taslakHedef.trim() })
     onSecildi(yeniId)
     setYeniModu(false)
     setTaslakAd('')
@@ -27,10 +29,12 @@ export default function YonlendirmeSecici({ yonlendirmeler, seciliID, onSecildi,
       <span className="yonlendirme-yeni">
         <input
           type="text" placeholder="Ad (örn. Uyarı sayfası)" autoComplete="off"
+          aria-label="Yeni yönlendirme adı"
           value={taslakAd} onChange={(e) => setTaslakAd(e.target.value)}
         />
         <input
           type="text" placeholder="10.38.0.1 ya da intersys.local" autoComplete="off"
+          aria-label="Yeni yönlendirme hedefi"
           value={taslakHedef} onChange={(e) => setTaslakHedef(e.target.value)}
         />
         <button type="button" disabled={!taslakAd.trim() || !taslakHedef.trim()} onClick={eklemeyiTamamla}>

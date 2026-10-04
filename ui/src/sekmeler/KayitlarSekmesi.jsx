@@ -1,8 +1,8 @@
 // OLU SEKME: bugun de bos, arkasinda endpoint yok. Markup index.html'den
 // birebir tasindi ki React'e geciste panelin gorunumu hic degismesin.
-export default function KayitlarSekmesi() {
+export default function KayitlarSekmesi({ gizli = false }) {
   return (
-    <main id="tab-kayitlar" className="tabpane" role="tabpanel" aria-labelledby="tab-kayitlar-dugme">
+    <main id="tab-kayitlar" className="tabpane" role="tabpanel" aria-labelledby="tab-kayitlar-dugme" hidden={gizli}>
 
       <section className="filtreler">
         <label>Cihaz

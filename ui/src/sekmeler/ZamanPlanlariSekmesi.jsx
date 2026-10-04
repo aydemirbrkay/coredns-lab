@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
-import { planlariGetir, planlariKaydet } from '../uclar.js'
+import RedisErisilemezMesaji from '../bilesenler/RedisErisilemezMesaji.jsx'
+import { RedisErisilemezHata, planlariGetir, planlariKaydet } from '../uclar.js'
 
 // GUNLER, panel kisaltmasi -> ad. Go tarafi (kural/zaman.go) ayni
 // kisaltmalari bekler.
@@ -18,11 +19,21 @@ function icerikMetni(plan, planlar) {
   return `${(plan.gunler || []).map((g) => GUN_KISA[g]).join(', ')} · ${plan.baslangic}–${plan.bitis}${gece}`
 }
 
+// gunsuzMu: tekil bir plan hic gun secilmeden kaydedilmis olabilir (Task
+// 2'nin karari: sunucu bunu REDDETMEZ, ama bu plan HER ZAMAN false
+// degerlendirilir -- kural/zaman.go). Boyle bir plani KULLANAN kural
+// sessizce hicbir zaman etkin olmaz; kullanici bunu goremeden fark
+// edemezdi.
+function gunsuzMu(plan) {
+  return plan.tur === 'tekil' && (plan.gunler || []).length === 0
+}
+
 // PlanKutusu, tekil ya da birlesik plan diyalogu -- eski olu markup'taki
 // zp-tekil-kutu / zp-birlesik-kutu (spec S12.4). showModal ile acilir;
 // kaydetme sonucu hata metni donerse diyalog acik kalir ve gosterir.
 function PlanKutusu({ plan, tekilPlanlar, onKaydet, onKapat }) {
   const ref = useRef(null)
+  const baslikID = useId()
   const tekil = plan.tur === 'tekil'
   const [ad, setAd] = useState(plan.ad || '')
   const [gunler, setGunler] = useState(() => new Set(plan.gunler || []))
@@ -52,10 +63,10 @@ function PlanKutusu({ plan, tekilPlanlar, onKaydet, onKapat }) {
   const onek = tekil ? 'zp-tekil' : 'zp-birlesik'
   const baslik = plan.ad ? 'Planı düzenle' : tekil ? 'Yeni tekil plan' : 'Yeni birleşik plan'
   return (
-    <dialog ref={ref} id={`${onek}-kutu`} className="zp-kutu" onClose={onKapat}>
+    <dialog ref={ref} id={`${onek}-kutu`} className="zp-kutu" aria-labelledby={baslikID} onClose={onKapat}>
       <form onSubmit={gonder}>
         <div className="dialog-baslik">
-          <h2>{baslik}</h2>
+          <h2 id={baslikID}>{baslik}</h2>
           <button type="button" className="dialog-kapat" aria-label="Kapat" onClick={() => ref.current?.close()}>×</button>
         </div>
         <div className="dialog-govde">
@@ -112,21 +123,47 @@ function PlanKutusu({ plan, tekilPlanlar, onKaydet, onKapat }) {
 // ZamanPlanlariSekmesi, planlari listeler; ekleme/duzenleme diyalogla,
 // silme satirdan. Her degisiklik TUM listeyi hemen kaydeder -- bir kuralin
 // kullandigi plan silinirse sunucu 400 doner ve mesaj gosterilir.
-export default function ZamanPlanlariSekmesi() {
+export default function ZamanPlanlariSekmesi({ gizli = false }) {
   const [planlar, setPlanlar] = useState([])
+  const [yukleniyor, setYukleniyor] = useState(true)
+  // redisErisilemez: GET /api/zamanplanlari 503 dondurdu. "kayit yok"
+  // (200 + bos liste) ile KARISTIRILMAZ -- bu sekme her degisiklikte
+  // HEMEN kaydettigi icin ("+ Yeni plan" -> kaydetListe TUM listeyi
+  // gonderir), yuklenemeyen GERCEK planlar varken yeni bir plan eklemek
+  // onlarin uzerine YAZARDI (bulgu Ö2'nin arayuz tarafi).
+  const [redisErisilemez, setRedisErisilemez] = useState(false)
   const [hata, setHata] = useState('')
   const [duzenlenen, setDuzenlenen] = useState(null)
+  // sayacRef: "bu oturumda GORULEN en buyuk id". Silme bunu DUSURMEZ --
+  // aksi halde silinen bir id hemen ardindan eklenen YENI bir plana
+  // yeniden verilirdi (bulgu Ö3).
+  const sayacRef = useRef(0)
 
   const yukle = useCallback(async () => {
+    setYukleniyor(true)
+    setRedisErisilemez(false)
     try {
-      setPlanlar(await planlariGetir())
+      const liste = await planlariGetir()
+      setPlanlar(liste)
+      sayacRef.current = liste.reduce((enB, p) => Math.max(enB, p.id), 0)
       setHata('')
-    } catch {
-      setHata('Zaman planları yüklenemedi (sunucuya ulaşılamadı).')
+    } catch (e) {
+      if (e instanceof RedisErisilemezHata) {
+        setRedisErisilemez(true)
+      } else {
+        setHata('Zaman planları yüklenemedi (sunucuya ulaşılamadı).')
+      }
+    } finally {
+      setYukleniyor(false)
     }
   }, [])
 
   useEffect(() => { yukle() }, [yukle])
+
+  // NOT: bu sekme her degisiklikte HEMEN kaydeder (asagidaki kaydetListe
+  // cagrilari) -- kural/grup sekmelerindeki ERTELENMIS "Kaydet" dugmesi
+  // YOK, dolayisiyla App.jsx'in beforeunload kapsamina (kaydedilmemis
+  // degisiklik uyarisi) girecek bir "taslak" durumu da yok.
 
   // kaydetListe, TUM listeyi gonderir; hata metnini doner (null = basarili).
   const kaydetListe = async (liste) => {
@@ -140,7 +177,7 @@ export default function ZamanPlanlariSekmesi() {
     }
   }
 
-  const yeniId = () => planlar.reduce((enB, p) => Math.max(enB, p.id), 0) + 1
+  const yeniId = () => ++sayacRef.current
 
   const planKaydet = async (plan) => {
     const varMi = planlar.some((p) => p.id === plan.id)
@@ -149,13 +186,35 @@ export default function ZamanPlanlariSekmesi() {
     return sonuc
   }
 
-  const sil = async (id) => {
+  // Plan silme GERI ALINAMAZ ve ANINDA kaydedilir (bu sekmenin her
+  // degisikligi hemen gonderdigi gibi) -- yanlis tiklamaya karsi onay
+  // istenir (bulgu 3b).
+  const sil = async (id, ad) => {
+    if (!window.confirm(`"${ad || 'Bu plan'}" silinsin mi?`)) return
     const sonuc = await kaydetListe(planlar.filter((p) => p.id !== id))
     if (sonuc) setHata(`Silinemedi: ${sonuc}`)
   }
 
+  if (yukleniyor) {
+    return (
+      <main id="tab-zaman-planlari" className="tabpane" role="tabpanel" aria-labelledby="tab-zaman-planlari-dugme" hidden={gizli}>
+        <p className="empty-metin">Yükleniyor…</p>
+      </main>
+    )
+  }
+
+  if (redisErisilemez) {
+    return (
+      <main id="tab-zaman-planlari" className="tabpane" role="tabpanel" aria-labelledby="tab-zaman-planlari-dugme" hidden={gizli}>
+        <div className="panelbox">
+          <RedisErisilemezMesaji onYenidenDene={yukle} />
+        </div>
+      </main>
+    )
+  }
+
   return (
-    <main id="tab-zaman-planlari" className="tabpane" role="tabpanel" aria-labelledby="tab-zaman-planlari-dugme">
+    <main id="tab-zaman-planlari" className="tabpane" role="tabpanel" aria-labelledby="tab-zaman-planlari-dugme" hidden={gizli}>
       <div className="panelbox">
         <div className="panelbox-head">
           <h2>Zaman planları</h2>
@@ -173,13 +232,21 @@ export default function ZamanPlanlariSekmesi() {
                 <tr className="bos"><td colSpan={4}>Henüz zaman planı yok.</td></tr>
               ) : (
                 planlar.map((p) => (
-                  <tr key={p.id}>
+                  <tr key={p.id} data-plan-id={p.id}>
                     <td>{p.ad}</td>
                     <td>{p.tur === 'birlesik' ? 'birleşik' : 'tekil'}</td>
-                    <td>{icerikMetni(p, planlar)}</td>
+                    <td>
+                      {icerikMetni(p, planlar)}
+                      {/* Gunsuz tekil plan sunucuda KABUL edilir ama HER
+                          ZAMAN false degerlendirilir (kural/zaman.go) --
+                          kullanici bunu goremeden fark edemezdi. */}
+                      {gunsuzMu(p) && (
+                        <span className="kural-satir-uyari"> ⚠ hiçbir zaman etkin değil (gün seçilmedi)</span>
+                      )}
+                    </td>
                     <td className="num">
                       <button type="button" className="ghost" onClick={() => setDuzenlenen(p)}>Düzenle</button>{' '}
-                      <button type="button" className="ghost" aria-label={`${p.ad} planını sil`} onClick={() => sil(p.id)}>Sil</button>
+                      <button type="button" className="ghost" aria-label={`${p.ad} planını sil`} onClick={() => sil(p.id, p.ad)}>Sil</button>
                     </td>
                   </tr>
                 ))

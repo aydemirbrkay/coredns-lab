@@ -13,6 +13,7 @@ export default function PanelSekmesi({
   cihazOzetleri,
   seciliCihaz,
   onTemizle,
+  gizli = false,
 }) {
   const cihazlarRef = useRef(null)
 
@@ -32,7 +33,7 @@ export default function PanelSekmesi({
   }
 
   return (
-    <main id="tab-panel" className="tabpane" role="tabpanel" aria-labelledby="tab-panel-dugme">
+    <main id="tab-panel" className="tabpane" role="tabpanel" aria-labelledby="tab-panel-dugme" hidden={gizli}>
 
       <OzetKartlari
         toplam={toplam}

@@ -6,9 +6,16 @@ import { ulkeMetni } from '../ulke.js'
 // kaydeder (kural.KayitAksiyonu). Renkler style.css'teki .etiket.<karar>.
 const KARAR_ETIKET = { allow: 'izin', block: 'engel', deny: 'yönlendi' }
 
-// CanliAkisTablosu, zincirden gecen sorgularin 11 sutunluk tablosu.
+// CanliAkisTablosu, zincirden gecen sorgularin 12 sutunluk tablosu.
 // Sure sutunu icin henuz veri yok; uydurma deger yerine "-"
 // basiliyor (app.js:203-205). Karar kural motorundan geliyor.
+//
+// Kural sutunu: redis.CanliKayit.KuralID (kural/kural.go'daki eslesen
+// kuralin ID'si, strconv.Itoa ile dizgiye cevrilmis) -- HICBIR kural
+// eslesmediyse (varsayilan izin) bos gelir, "-" basilir. Sadece ID
+// gosterilir, AD degil: canli akis kuralin ADINI tasimiyor ve bunu
+// cozmek icin bu bilesene TUM profili tasimak (Gorev 9'un kapsaminin
+// disinda bir mimari degisiklik) gerekirdi.
 //
 // key olarak index KULLANILIYOR ve bu dogru: kayitlarin stabil bir id'si
 // yok ve liste her tick'te bastan geliyor -- kayan bir log penceresi.
@@ -34,12 +41,13 @@ export default function CanliAkisTablosu({ kayitlar, seciliCihaz, onTemizle }) {
               <th>Ülke</th>
               <th className="num">Süre</th>
               <th>Karar</th>
+              <th>Kural</th>
             </tr>
           </thead>
           <tbody id="canli">
             {kayitlar.length === 0 ? (
               <tr className="bos">
-                <td colSpan={11}>
+                <td colSpan={12}>
                   {seciliCihaz
                     ? 'Seçili cihazdan sorgu yok.'
                     : 'Sorgu bekleniyor… Telefondan veya bu bilgisayardan bir site aç.'}
@@ -63,6 +71,7 @@ export default function CanliAkisTablosu({ kayitlar, seciliCihaz, onTemizle }) {
                       ? <span className={`etiket ${k.karar}`}>{KARAR_ETIKET[k.karar]}</span>
                       : '-'}
                   </td>
+                  <td>{k.kural_id ? `#${k.kural_id}` : '-'}</td>
                 </tr>
               ))
             )}

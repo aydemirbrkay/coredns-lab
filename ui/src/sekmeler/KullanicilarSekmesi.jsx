@@ -2,9 +2,9 @@
 // Markup index.html'den birebir tasindi ki React'e geciste panelin
 // gorunumu hic degismesin. onSubmit yalnizca sayfa yeniden yuklenmesini
 // durduruyor.
-export default function KullanicilarSekmesi() {
+export default function KullanicilarSekmesi({ gizli = false }) {
   return (
-    <main id="tab-kullanicilar" className="tabpane" role="tabpanel" aria-labelledby="tab-kullanicilar-dugme">
+    <main id="tab-kullanicilar" className="tabpane" role="tabpanel" aria-labelledby="tab-kullanicilar-dugme" hidden={gizli}>
 
       <section className="panelbox">
         <h2>Yeni kullanıcı</h2>

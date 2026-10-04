@@ -10,9 +10,10 @@ export default function SiniflandirmaSekmesi({
   platformlar,
   katalogBos,
   onGoruntule,
+  gizli = false,
 }) {
   return (
-    <main id="tab-siniflandirma" className="tabpane" role="tabpanel" aria-labelledby="tab-siniflandirma-dugme">
+    <main id="tab-siniflandirma" className="tabpane" role="tabpanel" aria-labelledby="tab-siniflandirma-dugme" hidden={gizli}>
 
       <KategoriDagilimi
         dagilim={dagilim}

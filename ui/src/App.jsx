@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import HataSeridi from './bilesenler/HataSeridi.jsx'
 import Ipucu from './bilesenler/Ipucu.jsx'
@@ -29,11 +29,13 @@ const POLL_ARALIGI_MS = 1000
 const KATEGORISIZ = '(kategorisiz)'
 
 export default function App() {
-  // State'in TAMAMI burada. Sekmeler conditional render ile basildigi icin
-  // sekme bilesenlerinin icinde state tutmak YASAK: sekme degisince unmount
-  // olur ve deger sessizce kaybolur. Ustelik canli akis tek kaynak, dort
-  // ayri gorunumu besliyor (tablo, metrikler, cihazlar, ust bardaki secici)
-  // -- ucu sekmenin icinde, biri disinda.
+  // State'in TAMAMI burada. Sekmeler artik HEP monte (yalnizca etkin
+  // olmayanlar "hidden" olur, bkz. asagidaki render) -- ama canli akis
+  // yine burada kalir: tek kaynak dort ayri gorunumu besliyor (tablo,
+  // metrikler, cihazlar, ust bardaki secici), ucu sekmenin icinde, biri
+  // disinda. Sekme bilesenlerinin KENDI ic durumu (orn. DnsKurallariSekmesi'nin
+  // duzenleme taslagi) artik sekme degisince KAYBOLMUYOR (bulgu Ö4):
+  // hep monte oldugu icin React o durumu asla atmiyor.
   const [aktifSekme, setAktifSekme] = useState('panel')
   const [kayitlar, setKayitlar] = useState([])
   const [baglantiDurumu, setBaglantiDurumu] = useState('baglaniyor')
@@ -43,15 +45,43 @@ export default function App() {
   const [seciliKategori, setSeciliKategori] = useState('')
   const [onay, setOnay] = useState(null)
   const [goruntulenenKategori, setGoruntulenenKategori] = useState(null)
+  // dnsTaslakVar/gruplarTaslakVar: DnsKurallariSekmesi/GruplarSekmesi'nin
+  // KENDI "kaydedilmemis degisiklik var mi" durumunu buraya bildirir
+  // (onTaslakDegisti prop'u) -- sekmeler hep monte oldugu icin App bunu
+  // ARTIK TEK sekme aktifken degil, HER ZAMAN bilir; beforeunload uyarisi
+  // bu ikisinden HERHANGI biri true oldugunda devreye girer.
+  const [dnsTaslakVar, setDnsTaslakVar] = useState(false)
+  const [gruplarTaslakVar, setGruplarTaslakVar] = useState(false)
+
+  useEffect(() => {
+    if (!dnsTaslakVar && !gruplarTaslakVar) return
+    const uyar = (e) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', uyar)
+    return () => window.removeEventListener('beforeunload', uyar)
+  }, [dnsTaslakVar, gruplarTaslakVar])
 
   // ------------------------------------------------------------ canli akis
 
+  // istekSuruyorRef: bir yoklama YANITI gelmeden YENISI baslamaz --
+  // aksi halde yavas bir ag altinda istekler UST USTE binerdi. abortRef:
+  // Temizle, SURMEKTE olan bir istegi iptal eder -- aksi halde o ESKI
+  // (temizlik ONCESI) yanit gecikip temizlenmis listenin UZERINE
+  // yazabilirdi.
+  const istekSuruyorRef = useRef(false)
+  const abortRef = useRef(null)
+
   const guncelle = useCallback(async () => {
+    if (istekSuruyorRef.current) return
+    istekSuruyorRef.current = true
+    const denetci = new AbortController()
+    abortRef.current = denetci
     try {
-      setKayitlar(await sorgulariGetir())
+      setKayitlar(await sorgulariGetir(denetci.signal))
       setBaglantiDurumu('acik')
-    } catch {
-      setBaglantiDurumu('kopuk')
+    } catch (e) {
+      if (e.name !== 'AbortError') setBaglantiDurumu('kopuk')
+    } finally {
+      istekSuruyorRef.current = false
     }
   }, [])
 
@@ -206,6 +236,7 @@ export default function App() {
     setOnay({
       mesaj: 'Canlı akışı temizlemek istediğine emin misin? Bu işlem geri alınamaz.',
       onOnayla: async () => {
+        abortRef.current?.abort()
         try {
           if (!(await akisiTemizle())) {
             setHata('Canlı akış temizlenemedi (Redis’e ulaşılamadı).')
@@ -235,46 +266,50 @@ export default function App() {
 
       <HataSeridi mesaj={hata} />
 
-      {aktifSekme === 'panel' && (
-        <PanelSekmesi
-          gorunenKayitlar={gorunenKayitlar}
-          toplam={kayitlar.length}
-          sureMetni={kapsananSureMetni(kayitlar)}
-          aktifCihazSayisi={aktifCihazSayisi}
-          cihazOzetleri={cihazOzetleri}
-          seciliCihaz={seciliCihaz}
-          onTemizle={temizleIste}
-        />
-      )}
-      {aktifSekme === 'kayitlar' && <KayitlarSekmesi />}
-      {aktifSekme === 'dns-kurallari' && (
-        <DnsKurallariSekmesi
-          // KATEGORISIZ (kategori alani BOS olan kayitlarin toplandigi
-          // sentetik etiket) burada FILTRELENIR: "Kategori ve servisler"
-          // dagiliminda GECERLI bir grup olsa da, bir kosul DEGERI olarak
-          // sunulamaz -- katalogdaki gercek kayitlarin kategori alani
-          // "(kategorisiz)" DIZGISINI hic tasimaz (bos dize tasir), bu
-          // yuzden bu deger secilince kural SESSIZCE hicbir seyle
-          // eslesmezdi (bulgu 3b).
-          kategoriler={kategoriAdlari.filter((k) => k !== KATEGORISIZ)}
-          platformlar={tumPlatformlar}
-        />
-      )}
-      {aktifSekme === 'siniflandirma' && (
-        <SiniflandirmaSekmesi
-          dagilim={dagilim}
-          toplamMetni={toplamMetni}
-          kategoriler={kategoriAdlari}
-          seciliKategori={etkinKategori}
-          onKategoriDegisti={setSeciliKategori}
-          platformlar={platformlar}
-          katalogBos={katalogBos}
-          onGoruntule={setGoruntulenenKategori}
-        />
-      )}
-      {aktifSekme === 'gruplar' && <GruplarSekmesi />}
-      {aktifSekme === 'kullanicilar' && <KullanicilarSekmesi />}
-      {aktifSekme === 'zaman-planlari' && <ZamanPlanlariSekmesi />}
+      {/* Sekmeler artik HEP monte (bulgu Ö4): conditional render yerine
+          her biri daima render edilir, yalnizca etkin OLMAYANLAR "gizli"
+          prop'uyla <main hidden> olur. Boylece (a) sekme degisince ic
+          durum (taslak, acik akordeon) KAYBOLMAZ ve (b) Sekmeler.jsx'teki
+          aria-controls HER ZAMAN VAR OLAN bir panele isaret eder --
+          eskiden etkin olmayan bir sekmenin paneli DOM'da hic yoktu. */}
+      <PanelSekmesi
+        gizli={aktifSekme !== 'panel'}
+        gorunenKayitlar={gorunenKayitlar}
+        toplam={kayitlar.length}
+        sureMetni={kapsananSureMetni(kayitlar)}
+        aktifCihazSayisi={aktifCihazSayisi}
+        cihazOzetleri={cihazOzetleri}
+        seciliCihaz={seciliCihaz}
+        onTemizle={temizleIste}
+      />
+      <KayitlarSekmesi gizli={aktifSekme !== 'kayitlar'} />
+      <DnsKurallariSekmesi
+        gizli={aktifSekme !== 'dns-kurallari'}
+        onTaslakDegisti={setDnsTaslakVar}
+        // KATEGORISIZ (kategori alani BOS olan kayitlarin toplandigi
+        // sentetik etiket) burada FILTRELENIR: "Kategori ve servisler"
+        // dagiliminda GECERLI bir grup olsa da, bir kosul DEGERI olarak
+        // sunulamaz -- katalogdaki gercek kayitlarin kategori alani
+        // "(kategorisiz)" DIZGISINI hic tasimaz (bos dize tasir), bu
+        // yuzden bu deger secilince kural SESSIZCE hicbir seyle
+        // eslesmezdi (bulgu 3b).
+        kategoriler={kategoriAdlari.filter((k) => k !== KATEGORISIZ)}
+        platformlar={tumPlatformlar}
+      />
+      <SiniflandirmaSekmesi
+        gizli={aktifSekme !== 'siniflandirma'}
+        dagilim={dagilim}
+        toplamMetni={toplamMetni}
+        kategoriler={kategoriAdlari}
+        seciliKategori={etkinKategori}
+        onKategoriDegisti={setSeciliKategori}
+        platformlar={platformlar}
+        katalogBos={katalogBos}
+        onGoruntule={setGoruntulenenKategori}
+      />
+      <GruplarSekmesi gizli={aktifSekme !== 'gruplar'} onTaslakDegisti={setGruplarTaslakVar} />
+      <KullanicilarSekmesi gizli={aktifSekme !== 'kullanicilar'} />
+      <ZamanPlanlariSekmesi gizli={aktifSekme !== 'zaman-planlari'} />
 
       <KategoriGoruntuleKutusu
         kategori={goruntulenenKategori}

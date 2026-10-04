@@ -3,9 +3,10 @@ import { QueryBuilder, prepareRuleGroup } from 'react-querybuilder'
 import { formatQuery } from 'react-querybuilder/formatQuery'
 
 import KosulDegerKutusu from '../bilesenler/KosulDegerKutusu.jsx'
+import RedisErisilemezMesaji from '../bilesenler/RedisErisilemezMesaji.jsx'
 import YonlendirmeSecici from '../bilesenler/YonlendirmeSecici.jsx'
 import { kosulBosMu, kuralHatasi } from '../kuralDogrulama.js'
-import { gruplariGetir, kurallariGetir, kurallariKaydet, planlariGetir } from '../uclar.js'
+import { RedisErisilemezHata, gruplariGetir, kurallariGetir, kurallariKaydet, planlariGetir } from '../uclar.js'
 
 // DNS sorgu kurallari sekmesi -- kural listesi, react-querybuilder ile
 // gomulu kosul agaci, gercek /api/kurallar baglantisi.
@@ -74,12 +75,17 @@ const AKSIYON_ACIKLAMA =
   'engelle: seçilen biçimde (0.0.0.0 / NXDOMAIN) yanıt döner · ' +
   'yönlendir: kayıtlı bir adrese gönderir (IP veya CNAME)'
 
-export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = [] }) {
+export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = [], gizli = false, onTaslakDegisti }) {
   const [kurallar, setKurallar] = useState([])
   const [yonlendirmeler, setYonlendirmeler] = useState([])
   const [gruplar, setGruplar] = useState([])
   const [planlar, setPlanlar] = useState([])
   const [yukleniyor, setYukleniyor] = useState(true)
+  // redisErisilemez: GET /api/kurallar 503 dondurdu (Redis'e erisilemedi).
+  // "kayit yok" (200 + bos profil) ile KARISTIRILMAZ -- bu durumda
+  // duzenleme ekrani HIC GOSTERILMEZ, yoksa Kaydet GERCEK kayitlarin
+  // uzerine bos bir profil yazabilirdi (bulgu Ö2'nin arayuz tarafi).
+  const [redisErisilemez, setRedisErisilemez] = useState(false)
   const [degisti, setDegisti] = useState(false)
   const [kaydediliyor, setKaydediliyor] = useState(false)
   const [durum, setDurum] = useState('')
@@ -89,6 +95,12 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
   // (istek SURERKEN baska bir duzenleme yapilmis) "kaydedildi" DENMEZ --
   // o duzenleme HENUZ sunucuya gitmedi (bulgu Ö6).
   const surumRef = useRef(0)
+  // kuralSayaciRef/yonSayaciRef: "bu oturumda GORULEN en buyuk id".
+  // Silme bunu DUSURMEZ -- aksi halde silinen bir id hemen ardindan
+  // eklenen YENI bir ogeye yeniden verilirdi (bulgu Ö3). Yuklemede
+  // sunucudan gelen en buyuk id'ye, her eklemede +1'e ayarlanir.
+  const kuralSayaciRef = useRef(0)
+  const yonSayaciRef = useRef(0)
   // Kosul agaci acik olan kurallarin id'leri. Varsayilan KAPALI: liste
   // uzadikca agaclar sayfayi doldurmasin.
   const [acikKurallar, setAcikKurallar] = useState(() => new Set())
@@ -122,6 +134,7 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
 
   const yukle = useCallback(async () => {
     setYukleniyor(true)
+    setRedisErisilemez(false)
     try {
       const profil = await kurallariGetir()
       // Eski panelin yazdigi "engelle" kurallarinda block_bicimi YOK;
@@ -146,7 +159,10 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
         return { ...k, kosul, block_bicimi: 'ZERO_IP' }
       })
       setKurallar(kurallar)
-      setYonlendirmeler(profil.yonlendirmeler ?? [])
+      kuralSayaciRef.current = kurallar.reduce((enB, k) => Math.max(enB, k.id), 0)
+      const yon = profil.yonlendirmeler ?? []
+      setYonlendirmeler(yon)
+      yonSayaciRef.current = yon.reduce((enB, y) => Math.max(enB, y.id), 0)
       // Gruplar/planlar yalnizca deger kutusu icin: yuklenemezse bos liste,
       // kural listesi yine gorunur.
       const [g, z] = await Promise.all([gruplariGetir().catch(() => []), planlariGetir().catch(() => [])])
@@ -155,14 +171,23 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
       setDegisti(eskiBicimVar)
       setHata('')
       setDurum('')
-    } catch {
-      setHata('Kurallar yüklenemedi (sunucuya ulaşılamadı).')
+    } catch (e) {
+      if (e instanceof RedisErisilemezHata) {
+        setRedisErisilemez(true)
+      } else {
+        setHata('Kurallar yüklenemedi (sunucuya ulaşılamadı).')
+      }
     } finally {
       setYukleniyor(false)
     }
   }, [])
 
   useEffect(() => { yukle() }, [yukle])
+
+  // App.jsx'e bu sekmede KAYDEDILMEMIS degisiklik olup olmadigini
+  // bildirir -- sekmeler artik hep monte (Ö4 duzeltmesi), App'in
+  // beforeunload uyarisi tum sekmelerin durumunu BURADAN ogrenir.
+  useEffect(() => { onTaslakDegisti?.(degisti) }, [degisti, onTaslakDegisti])
 
   // Yeni kural eklenince ad girdisine odaklan.
   useEffect(() => {
@@ -205,7 +230,7 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
   // ayni anda acik birden fazla YENI kural AYNI id'leri paylasir, RQB'nin
   // satir anahtarlari CAKISIRDI.
   const kuralEkle = () => {
-    const yeniId = kurallar.reduce((enB, k) => Math.max(enB, k.id), 0) + 1
+    const yeniId = ++kuralSayaciRef.current
     const yeni = { id: yeniId, ad: '', aksiyon: 'block', block_bicimi: 'ZERO_IP', kosul: prepareRuleGroup(BOS_KOSUL) }
     setKurallar([...kurallar, yeni])
     degisiklikIsaretle()
@@ -228,9 +253,15 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
     yaz(yeni)
   }
 
-  const yeniAdresEklendi = (yeniAdres) => {
-    setYonlendirmeler((onceki) => [...onceki, yeniAdres])
+  // yeniAdresEklendi, YonlendirmeSecici'nin TASLAK adres (ad+hedef,
+  // id'siz) bilgisini alir, id'yi KENDISI atar (bulgu Ö3) ve yeni id'yi
+  // GERI DONER -- cagiran taraf (YonlendirmeSecici) bunu hemen onSecildi
+  // ile secip ayni satirda kullanabilsin diye SENKRON bir deger gerekir.
+  const yeniAdresEklendi = (taslak) => {
+    const yeniId = ++yonSayaciRef.current
+    setYonlendirmeler((onceki) => [...onceki, { id: yeniId, ...taslak }])
     degisiklikIsaretle()
+    return yeniId
   }
 
   // Aksiyon degisince ilgisiz ikincil alanlar TEMIZLENIR -- engelle'den
@@ -290,14 +321,24 @@ export default function DnsKurallariSekmesi({ kategoriler = [], platformlar = []
 
   if (yukleniyor) {
     return (
-      <main id="tab-dns-kurallari" className="tabpane" role="tabpanel" aria-labelledby="tab-dns-kurallari-dugme">
+      <main id="tab-dns-kurallari" className="tabpane" role="tabpanel" aria-labelledby="tab-dns-kurallari-dugme" hidden={gizli}>
         <p className="empty-metin">Yükleniyor…</p>
       </main>
     )
   }
 
+  if (redisErisilemez) {
+    return (
+      <main id="tab-dns-kurallari" className="tabpane" role="tabpanel" aria-labelledby="tab-dns-kurallari-dugme" hidden={gizli}>
+        <section className="panelbox">
+          <RedisErisilemezMesaji onYenidenDene={yukle} />
+        </section>
+      </main>
+    )
+  }
+
   return (
-    <main id="tab-dns-kurallari" className="tabpane" role="tabpanel" aria-labelledby="tab-dns-kurallari-dugme">
+    <main id="tab-dns-kurallari" className="tabpane" role="tabpanel" aria-labelledby="tab-dns-kurallari-dugme" hidden={gizli}>
       <section className="panelbox">
         <div className="panelbox-head">
           <h2>Kurallar</h2>
