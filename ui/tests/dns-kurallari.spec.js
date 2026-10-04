@@ -1,19 +1,11 @@
 import { expect, test } from '@playwright/test'
 
 import { apiSahte } from './api-sahte.js'
+import { kuraliAc, sekmeyiAc } from './yardimcilar.js'
 
 // DNS sorgu kurallari sekmesinin istemci tarafi davranislari (bulgular
 // K1, Ö5, Ö6, 3b). Sunucuya hic baglanilmiyor -- apiSahte() tum /api
 // uclarini sahteler.
-
-async function sekmeyiAc(page) {
-  await page.goto('/')
-  await page.getByRole('tab', { name: 'DNS sorgu kuralları' }).click()
-}
-
-async function kuraliAc(page, ad = 'test kurali') {
-  await page.getByRole('button', { name: `${ad} koşullarını göster` }).click()
-}
 
 test('odak tus tus korunur', async ({ page }) => {
   await apiSahte(page)

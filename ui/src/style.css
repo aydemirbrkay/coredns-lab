@@ -882,8 +882,13 @@ dialog#parola-kutu label, dialog#preset-kutu label, dialog#kategori-yeni-kutu la
 }
 
 /* ------------------------------------------------------ ulke dagilimi */
-#ulke-dagilim tr.tiklanir { cursor: pointer; }
-#ulke-dagilim tr.tiklanir:hover td { background: var(--surface-2); }
+.ulke-satir-ac {
+  display: flex; align-items: center; gap: 4px; width: 100%;
+  background: none; border: none; padding: 0; margin: 0;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.ulke-satir-ac:hover { color: var(--accent); }
+.ulke-satir-ac:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ulke-alanlari {
   list-style: none;
   margin: 0;

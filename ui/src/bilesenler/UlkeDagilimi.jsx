@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 
 import { alanUlkeleriGetir, ulkeAlanlariGetir, ulkeDagilimiGetir } from '../uclar.js'
 import { bayrak, ulkeAdi } from '../ulke.js'
@@ -14,6 +14,12 @@ export default function UlkeDagilimi() {
   const [alanlar, setAlanlar] = useState([])
   const [aranan, setAranan] = useState('')
   const [aramaSonucu, setAramaSonucu] = useState(null)
+  // sonIstekRef, ulkeSec'in HANGI isteginin EN SON gonderildigini tutar.
+  // Bir ulkeye tiklayip yanit gelmeden BASKA bir ulkeye tiklamak (ya da
+  // ayni ulkeyi kapatip hizlica baskasini acmak) ESKI isteği yarista
+  // birakir -- yanit GECIKMIS olabilir ve acikta artik BASKA bir ulke
+  // varken ESKI ulkenin alanlarini yazabilirdi.
+  const sonIstekRef = useRef(0)
 
   useEffect(() => {
     let iptal = false
@@ -35,7 +41,10 @@ export default function UlkeDagilimi() {
       return
     }
     setAcik(kod)
-    setAlanlar(await ulkeAlanlariGetir(kod))
+    const buIstek = ++sonIstekRef.current
+    const a = await ulkeAlanlariGetir(kod)
+    if (sonIstekRef.current !== buIstek) return // daha yeni bir istek var, bu yanit ESKI
+    setAlanlar(a)
   }
 
   const ara = async (e) => {
@@ -84,8 +93,17 @@ export default function UlkeDagilimi() {
             ) : (
               dagilim.map(({ ulke, alan_sayisi: alanSayisi }) => (
                 <Fragment key={ulke}>
-                  <tr className="tiklanir" aria-expanded={acik === ulke} onClick={() => ulkeSec(ulke)}>
-                    <td>{bayrak(ulke)} {ulkeAdi(ulke)} <span className="kova">{ulke}</span></td>
+                  <tr>
+                    <td>
+                      {/* tr onClick yerine GERCEK bir buton: klavyeyle
+                          (Tab + Enter/Boşluk) erisilebilir, tr kendisi
+                          odaklanabilir/etkinlestirilebilir degil. */}
+                      <button
+                        type="button" className="ulke-satir-ac"
+                        aria-expanded={acik === ulke}
+                        onClick={() => ulkeSec(ulke)}
+                      >{bayrak(ulke)} {ulkeAdi(ulke)} <span className="kova">{ulke}</span></button>
+                    </td>
                     <td className="num">{alanSayisi}</td>
                   </tr>
                   {acik === ulke && (
