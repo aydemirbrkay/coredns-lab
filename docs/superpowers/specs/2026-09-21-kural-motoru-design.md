@@ -185,30 +185,35 @@ komutlarını bilmiyor — o kod yolu test edilemez kalırdı. Panelin
 60 kayıtta sorun değil) RediSearch **panel tarafında** yeniden
 değerlendirilebilir; sıcak yolda hiçbir zaman.
 
-**Write-through — yazma anında hem Redis'e hem RAM'e:**
+**DÜZELTME (Görev 7 incelemesi):** Bu altbölüm ilk yazıldığında panelin
+katalogu bir `POST /api/katalog` ucuyla YAZACAĞI varsayılıyordu. Gerçek
+uygulamada böyle bir uç YOK: `/api/katalog` (webpanel/api.go,
+`handleKatalog`) `saltOkunur` ile sarılı, YALNIZCA GET/HEAD kabul eder;
+POST 405 döner. Katalog her zaman aşağıdaki "yalnızca okuma + versiyon
+yoklama" yoluyla güncellenir — bu, "API dışından yazanlar için emniyet
+ağı" DEĞİL, TEK yazma yoludur:
 
 ```
-POST /api/katalog
+redis/ornek-domainler aracı ya da redis-cli  ← KATALOGUN TEK yazma yolu,
+   │                                            Redis'e DOĞRUDAN HSET + INCR
+   ├─ 1. dns:katalog alanına HSET
+   └─ 2. dns:katalog:surum sayacına INCR
+```
+
+```
+CoreDNS (redis.Client arka plan dongusu)
    │
-   ├─ 1. Redis'e HSET            ← BAŞARISIZSA burada dur, 500 dön, RAM'e DOKUNMA
-   ├─ 2. Yeni Katalog'u kur      ← saf hesaplama, basarisiz olamaz
-   ├─ 3. atomic.Pointer Store()  ← takas
-   └─ 4. 200 dön
+   ├─ her 30 saniyede bir dns:katalog:surum OKUNUR  (~150 µs, DNS yolunun disinda)
+   ├─ degismemisse hicbir sey yapilmaz
+   └─ degismisse: HGETALL + YeniKatalog() + atomic.Pointer Store() (takas)
 ```
 
-Sıra bilinçli: Redis kalıcı kopya. Önce RAM güncellenip Redis
-başarısız olsaydı, yeniden başlatmada sessizce geri alınan bir
-değişiklik olurdu.
-
-**Emniyet ağı — API dışından yazanlar için:** `redis/ornek-domainler`
-aracı ve `redis-cli` Redis'e **doğrudan** yazıyor, `POST /api/katalog`'dan
-geçmiyor; bu yazmalar RAM'e hiç ulaşmaz. `dns:katalog:surum` adlı bir
-Redis sayacı her yazmada `INCR` edilir; arka planda **30 saniyede bir**
-yalnızca bu tek anahtar okunur (~150 µs, DNS yolunun dışında).
-Değişmemişse hiçbir şey yapılmaz; değişmişse `HGETALL` + yeniden kurma +
-takas. 100k kayıtta bile yeniden kurma arka planda ~200 ms — sorgu
-yolunu etkilemez. Yani: panelden yazma **anında**, dışarıdan yazma **en
-geç 30 saniyede.**
+100k kayıtta bile yeniden kurma arka planda ~200 ms — sorgu yolunu
+etkilemez. `/api/katalog` GET'i panelin "Kategori ve servisler"
+sekmesi ile kural yazma ekranındaki kategori/platform açılır
+listelerini bu RAM anlık görüntüsünden (dolaylı olarak, `redis.Client`
+üzerinden `HGETALL`) besler; panelden yapılan bir değişiklik yoktur,
+yalnızca GÖRÜNTÜLEME vardır.
 
 ### 0.5 `benzeri` operatörü EKLENMEDİ — `içeriyor` zaten aynı iş
 
