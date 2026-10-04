@@ -35,6 +35,12 @@
 .PARAMETER Kaldir
     Servisi kurmak yerine kaldirir; log dosyalarina dokunmaz.
 
+.PARAMETER Sikilastir
+    coredns-lab.exe, Corefile ve env dosyalarinda (openobserve.env,
+    geoip.env) BUILTIN\Users yazma izni bulunursa, kurulumla DEVAM ETMEK
+    yerine durup bu anahtari onermek varsayilan davranistir; bu anahtar
+    verilirse bulunan izinler sikilastirilir ve kuruluma devam edilir.
+
 .EXAMPLE
     # YONETICI olarak acilmis bir PowerShell'de:
     .\tools\windows-servis-kur.ps1
@@ -54,10 +60,13 @@ param(
     [string]$CalismaDizini,
     [string]$ServisAdi = 'CoreDNSLab',
     [string]$LogDizini,
-    [switch]$Kaldir
+    [switch]$Kaldir,
+    [switch]$Sikilastir
 )
 
 $ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'izin-ortak.ps1')
 
 # Varsayilanlar govdede cozuluyor: $PSScriptRoot param() blogunda henuz
 # dolu olmayabiliyor (PowerShell 5.1).
@@ -78,6 +87,44 @@ olarak calistir" ile acip tekrar dene:
   .\tools\windows-servis-kur.ps1
 "@
     exit 1
+}
+
+# --- izinler sikilastirilmis mi? (bulgu Ö11) --------------------------------
+# Yalnizca KURULUM yolunda: -Kaldir hicbir dosyaya YAZMIYOR, bu kontrole
+# ihtiyaci yok. Servis LocalSystem olarak calisir (NSSM varsayilani) --
+# bu zaten en genis yerel yetki, ama ikili/Corefile/sir dosyalari TUM
+# yerel kullanicilara (BUILTIN\Users) ACIK kalirsa, servis hesabindan
+# BAGIMSIZ olarak makinedeki herhangi bir hesap bunlari degistirebilir
+# ya da (env dosyalarinda) okuyabilir.
+if (-not $Kaldir) {
+    $denetlenecekler = @($IkiliYol, $CorefileYol)
+    foreach ($envAdi in @('openobserve.env', 'geoip.env')) {
+        $denetlenecekler += Join-Path $repoKoku $envAdi
+    }
+    $genisIzinli = @($denetlenecekler | Where-Object { (Test-Path -LiteralPath $_) -and (BuiltinUsersYazabiliyorMu $_) })
+
+    if ($genisIzinli.Count -gt 0) {
+        if (-not $Sikilastir) {
+            Write-Error @"
+Su dosyalarda BUILTIN\Users (bu makinedeki TUM yerel hesaplar) yazma
+izni var:
+
+$($genisIzinli -join "`n")
+
+Servis LocalSystem olarak calisir ve bu dosyalara bagimli; TUM yerel
+hesaplarin bunlari degistirebilmesi (ikili/Corefile icin) ya da
+okuyabilmesi (env dosyalarindaki sirlar icin) bulgu Ö11'in riski.
+
+Kuruluma devam etmek icin izinleri sikilastirip tekrar calistir:
+  .\tools\windows-servis-kur.ps1 -Sikilastir
+"@
+            exit 1
+        }
+        foreach ($yol in $genisIzinli) {
+            Sikilastir-Izin $yol
+            Write-Host "izinler sikilastirildi: $yol" -ForegroundColor Green
+        }
+    }
 }
 
 # --- NSSM kurulu mu? --------------------------------------------------------

@@ -54,6 +54,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'izin-ortak.ps1')
+
 # Varsayilan Dizin govdede cozuluyor: $PSScriptRoot param() blogunda henuz
 # dolu olmayabiliyor (PowerShell 5.1).
 if (-not $Dizin) { $Dizin = Split-Path -Parent $PSScriptRoot }
@@ -77,9 +79,9 @@ Cozum:
      (durum "Docker Desktop is running" olmali; 10-30 sn surebilir).
   3. Bu betigi tekrar calistir:  .\tools\openobserve-baslat.ps1
 
-Docker Desktop hic kurulu degilse docs/openobserve.md'deki kurulum
-adimlarini izle (WSL2 arka ucu, yonetici yetkisi + yeniden baslatma
-gerektirir).
+Docker Desktop hic kurulu degilse docs/superpowers/plans/2026-10-01-dilim3-openobserve.md'deki
+kurulum adimlarini izle (WSL2 arka ucu, yonetici yetkisi + yeniden
+baslatma gerektirir).
 "@
     exit 1
 }
@@ -134,19 +136,6 @@ function Yeni-GucluParola {
     }
 }
 
-function Sikilastir-Izin($yol) {
-    # Erisimi SYSTEM + Administrators + bu hesapla sinirlar. Dosyanin
-    # sahibi biz oldugumuz icin yukseltilmis yetki gerekmiyor.
-    $hesap = "$env:USERDOMAIN\$env:USERNAME"
-    & icacls $yol /inheritance:r `
-        /grant:r '*S-1-5-18:(F)' `
-        /grant:r '*S-1-5-32-544:(F)' `
-        /grant:r "${hesap}:(F)" | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "izinler sikilastirilamadi: $yol"
-    }
-}
-
 function EnvDosyasiOku($yol) {
     # Basit KEY=VALUE okuyucu: yorum/bos satir atlar, BOM ve tirnak soyar.
     $kullanici = $null
@@ -198,13 +187,16 @@ if (Test-Path -LiteralPath $envYol) {
     $icerik = "OPENOBSERVE_KULLANICI=$kullanici`nOPENOBSERVE_PAROLA=$parola`n"
     [System.IO.File]::WriteAllText($envYol, $icerik, [System.Text.Encoding]::ASCII)
 
-    # Izinler ayni adimda sikilastiriliyor: dosya bir sure genis izinle
-    # ortada durursa parolayi dosyada tutmanin anlami kalmaz.
-    Sikilastir-Izin $envYol
-
-    Write-Host "openobserve.env olusturuldu ve izinleri sikilastirildi: $envYol" -ForegroundColor Green
+    Write-Host "openobserve.env olusturuldu: $envYol" -ForegroundColor Green
     Write-Host "(Parola konsola yazilmiyor; gerekirse dosyadan oku.)"
 }
+
+# Izinler HER calistirmada sikilastirilir -- yalnizca ilk olusturmada
+# degil: dosya onceden (bu duzeltmeden once, ya da elle kopyalanarak)
+# genis izinle olussaydi, bir sonraki calistirmaya kadar ACIKTA
+# kalirdi (bulgu Ö11).
+Sikilastir-Izin $envYol
+Write-Host "openobserve.env izinleri sikilastirildi (SYSTEM + Administrators + $env:USERNAME ile sinirli): $envYol"
 
 # --- 3. Kapsayiciyi baslat (idempotent) ----------------------------------
 # Var olan kapsayiciyi kullanmadan once imajini dogruluyoruz: yanlis surumle
