@@ -15,12 +15,78 @@ import (
 )
 
 // --------------------------------------------------------------------
-// setup -- port sahipligi
+// setup -- Corefile ayristirma (parse)
 // --------------------------------------------------------------------
 
-// Panel portunu baskasi tutuyorsa setup sessizce basarili olmamali:
+// "redis" alt ayari verilmezse kural/sorgukaydi ile AYNI varsayilan
+// kullanilmali -- eskiden webpanel bu adresi SABIT kodluyordu (bulgu Ö8).
+func TestSetupVarsayilanRedisAdresi(t *testing.T) {
+	c := caddy.NewTestController("dns", "webpanel "+bosAdresBul(t))
+	a, err := parse(c)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if a.redisAdresi != redis.VarsayilanAdres {
+		t.Errorf("redisAdresi = %q, beklenen %q", a.redisAdresi, redis.VarsayilanAdres)
+	}
+}
+
+// "webpanel ADRES { redis HOST:PORT }" ile farkli bir Redis'e isaret
+// edilebilmeli -- "kural { redis BASKA-ADRES }" ile yapilandirilmis bir
+// dagitimda panel ONU gormeli, varsayilani degil.
+func TestSetupRedisAltAyari(t *testing.T) {
+	c := caddy.NewTestController("dns", `webpanel `+bosAdresBul(t)+` {
+    redis 10.0.0.5:6380
+}`)
+	a, err := parse(c)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if a.redisAdresi != "10.0.0.5:6380" {
+		t.Errorf("redisAdresi = %q, beklenen %q", a.redisAdresi, "10.0.0.5:6380")
+	}
+}
+
+// "host AD" alt ayari birikmeli (guvenlikSarmalayici'nin Host denetimine
+// gider).
+func TestSetupHostAltAyari(t *testing.T) {
+	c := caddy.NewTestController("dns", `webpanel `+bosAdresBul(t)+` {
+    host panel.ic.ornek.com
+    host panel2.ic.ornek.com
+}`)
+	a, err := parse(c)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(a.hostlar) != 2 || a.hostlar[0] != "panel.ic.ornek.com" || a.hostlar[1] != "panel2.ic.ornek.com" {
+		t.Errorf("hostlar = %v", a.hostlar)
+	}
+}
+
+func TestSetupBilinmeyenAltAyarHataVerir(t *testing.T) {
+	c := caddy.NewTestController("dns", `webpanel `+bosAdresBul(t)+` {
+    bilinmeyen deger
+}`)
+	if _, err := parse(c); err == nil {
+		t.Fatal("bilinmeyen alt ayar icin hata beklenirdi, nil dondu")
+	}
+}
+
+// --------------------------------------------------------------------
+// panelSunucusu -- dinleyici yasam dongusu
+//
+// Dinleyicinin acilip kapanmasi c.OnStartup/c.OnShutdown kancalarina
+// BAGLI (metrics eklentisinin deseni, bkz. setup.go). caddy.NewTestController
+// bu kancalari GERCEKTEN CALISTIRMAZ (yalnizca kaydeder) -- bu yuzden
+// CoreDNS'in kendi metrics eklentisinin test dosyasindaki gibi, buradaki
+// testler setup(c) UZERINDEN DEGIL, panelSunucusu.baslat()/.kapat()
+// UZERINDEN DOGRUDAN calisir.
+// --------------------------------------------------------------------
+
+// Panel portunu baskasi tutuyorsa baslat() sessizce basarili olmamali:
 // CoreDNS olu bir panelle acilirsa, hata ancak tarayici acildiginda
-// fark edilir.
+// fark edilir. c.OnStartup'a kaydedilen bu fonksiyonun hatasi CoreDNS'in
+// KENDI acilisini da durdurur (caddy.startWithListenerFds).
 func TestSetupPortMesgulseHataDoner(t *testing.T) {
 	// Isletim sisteminin verdigi bos bir portu, testi boyunca kapatmadan
 	// tutuyoruz -- "baskasi zaten dinliyor" durumunu boyle kuruyoruz.
@@ -30,23 +96,26 @@ func TestSetupPortMesgulseHataDoner(t *testing.T) {
 	}
 	defer mesgul.Close()
 
-	c := caddy.NewTestController("dns", "webpanel "+mesgul.Addr().String())
-	if err := setup(c); err == nil {
-		t.Fatal("port mesgulken setup hata dondurmeliydi, nil dondu")
+	p := &panelSunucusu{adres: mesgul.Addr().String(), srv: &http.Server{Handler: http.NotFoundHandler()}}
+	if err := p.baslat(); err == nil {
+		t.Fatal("port mesgulken baslat() hata dondurmeliydi, nil dondu")
 	}
 }
 
-// Port bostayken setup hem hatasiz donmeli hem de panel gercekten
+// Port bostayken baslat() hem hatasiz donmeli hem de panel gercekten
 // istek karsilamali -- "hazir" dedigi an hazir olsun.
 func TestSetupBosPorttaPanelIstegeCevapVerir(t *testing.T) {
 	adres := bosAdresBul(t)
 
-	c := caddy.NewTestController("dns", "webpanel "+adres)
-	if err := setup(c); err != nil {
-		t.Fatalf("setup: %v", err)
+	p := &panelSunucusu{adres: adres, srv: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})}}
+	if err := p.baslat(); err != nil {
+		t.Fatalf("baslat: %v", err)
 	}
+	t.Cleanup(func() { p.kapat() })
 
-	cevap, err := http.Get("http://" + adres + "/api/katalog")
+	cevap, err := http.Get("http://" + adres + "/herhangi-bir-yol")
 	if err != nil {
 		t.Fatalf("panele istek: %v", err)
 	}
@@ -54,6 +123,70 @@ func TestSetupBosPorttaPanelIstegeCevapVerir(t *testing.T) {
 
 	if cevap.StatusCode != http.StatusOK {
 		t.Errorf("durum kodu = %d, beklenen %d", cevap.StatusCode, http.StatusOK)
+	}
+}
+
+// Yeniden yukleme (reload) senaryosu: ESKI ornegin OnShutdown'u AYNI
+// portu serbest birakmali, YENI ornegin baslat()'i onu hatasiz alabilmeli.
+// Eskiden bu kanca HIC YOKTU: ikinci bir setup cagrisi "bind: ... yalnizca
+// bir kullanima izin veriliyor" hatasiyla cakisiyordu (bulgu Ö7).
+func TestYasamDongusuIkinciSetupPortCakismasiz(t *testing.T) {
+	adres := bosAdresBul(t)
+
+	p1 := &panelSunucusu{adres: adres, srv: &http.Server{Handler: http.NotFoundHandler()}}
+	if err := p1.baslat(); err != nil {
+		t.Fatalf("ilk baslat: %v", err)
+	}
+	if err := p1.kapat(); err != nil {
+		t.Fatalf("kapat: %v", err)
+	}
+
+	p2 := &panelSunucusu{adres: adres, srv: &http.Server{Handler: http.NotFoundHandler()}}
+	if err := p2.baslat(); err != nil {
+		t.Fatalf("kapattiktan sonra AYNI portta ikinci baslat basarisiz oldu (bulgu Ö7): %v", err)
+	}
+	t.Cleanup(func() { p2.kapat() })
+}
+
+// --------------------------------------------------------------------
+// setup -- Redis'e erisilemedigi tam yasam dongusu uzerinden dogrulanir.
+// Canli bir Redis'e DEGIL, kasitli olarak KAPALI (bosAdresBul) bir porta
+// isaret edilir -- gelistirme makinesinde TESADUFEN acik bir Redis
+// olmasina BAGIMLI olmayan, DETERMINISTIK bir test (test kalitesi
+// bulgusu).
+// --------------------------------------------------------------------
+
+func TestSetupTamYasamDongusuRedisErisilemezdeyken503(t *testing.T) {
+	c := caddy.NewTestController("dns", `webpanel `+bosAdresBul(t)+` {
+    redis `+bosAdresBul(t)+`
+}`)
+	a, err := parse(c)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	istemci := redis.Yeni(a.redisAdresi)
+	mux := http.NewServeMux()
+	uclariBagla(mux, istemci, http.NotFoundHandler())
+
+	p := &panelSunucusu{adres: a.adres, srv: &http.Server{Handler: guvenlikSarmalayici(a.hostlar, mux)}}
+	if err := p.baslat(); err != nil {
+		t.Fatalf("baslat: %v", err)
+	}
+	t.Cleanup(func() { p.kapat() })
+
+	// /api/katalog bilerek KULLANILMAZ: o uc (handleKatalog) Redis
+	// erisilemezse de HER ZAMAN 200+[] doner (yukaridaki "Ortak ilke"
+	// yorumuna bkz.) -- Ö2'nin 503 ayrimi SADECE /api/kurallar,
+	// /api/gruplar, /api/zamanplanlari icin (parcaUcu uzerinden).
+	cevap, err := http.Get("http://" + a.adres + "/api/kurallar")
+	if err != nil {
+		t.Fatalf("panele istek: %v", err)
+	}
+	defer cevap.Body.Close()
+
+	if cevap.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("durum kodu = %d, beklenen %d", cevap.StatusCode, http.StatusServiceUnavailable)
 	}
 }
 
