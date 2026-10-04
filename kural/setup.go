@@ -63,11 +63,12 @@ func setup(c *caddy.Controller) error {
 	}
 
 	depo := redis.Yeni(redisAdresi)
-	// YuklePolitika Redis erisilemese bile HATA DONMEZ (bos profille
-	// devam eder). Profil JSON'u BOZUKSA hata doner ama acilis DURMAZ:
-	// spec S10 "acilista HATA loglanir, o politika yuklenmez, eskisi
-	// kalir" -- DNS'in hic calismamasi, kurallarin uygulanmamasindan agir.
-	// Kullanici panelde kurali duzeltip kaydedince politika devreye girer.
+	// YuklePolitika HATA DONEBILIR -- Redis'e erisilemediginde (ErrDepoOkunamadi)
+	// VEYA profil JSON'u BOZUKSA. Iki durumda da acilis DURMAZ: spec S10
+	// "acilista HATA loglanir, o politika yuklenmez, eskisi kalir" --
+	// DNS'in hic calismamasi, kurallarin uygulanmamasindan agir. Redis
+	// erisilemezse ProfilBekle (asagida) denemeye devam eder; profil
+	// BOZUKSA kullanici panelde duzeltip kaydedince politika devreye girer.
 	if err := YuklePolitika(context.Background(), depo); err != nil {
 		log.Errorf("%v -- kurallar UYGULANMIYOR, panelden duzeltilip kaydedilene kadar her sey izinli", err)
 	}

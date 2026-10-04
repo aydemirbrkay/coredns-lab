@@ -2,6 +2,7 @@ package kural
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,10 @@ type esZamanliDepo struct {
 	mu    sync.Mutex
 	govde []byte
 	varMi bool
+	// okuHatasi doluysa ProfilJSON bunu doner (nil,false yerine) --
+	// "Redis'e GECICI erisilemiyor" simulasyonu; "henuz profil yok"
+	// (varMi=false, err=nil) ile KARISTIRILMAMALI (bulgu: final inceleme).
+	okuHatasi error
 
 	gruplar, planlar []byte
 
@@ -29,7 +34,7 @@ type esZamanliDepo struct {
 
 func (s *esZamanliDepo) ProfilJSON(ctx context.Context) ([]byte, bool, error) {
 	s.mu.Lock()
-	govde, varMi := s.govde, s.varMi
+	govde, varMi, hata := s.govde, s.varMi, s.okuHatasi
 	var k func()
 	if s.kanca != nil {
 		k = s.kanca
@@ -38,6 +43,9 @@ func (s *esZamanliDepo) ProfilJSON(ctx context.Context) ([]byte, bool, error) {
 	s.mu.Unlock()
 	if k != nil {
 		k()
+	}
+	if hata != nil {
+		return nil, false, hata
 	}
 	return govde, varMi, nil
 }
@@ -175,5 +183,65 @@ func TestProfilBekleKayitlaYarismaz(t *testing.T) {
 
 	if Aktif() == nil || Aktif().Ad != "yeni" {
 		t.Fatalf("ProfilBekle'nin ESKI okumasi panelin YENI kaydinin uzerine yazmamaliydi; Aktif() = %+v", Aktif())
+	}
+}
+
+// Redis'e GECICI erisilemiyorsa (baglanti/zaman asimi -- ErrDepoOkunamadi)
+// ProfilBekle TEK turda VAZGECMEMELI: bu fonksiyonun VAROLUS nedeni tam
+// olarak "Redis CoreDNS'ten sonra ayaga kalkarsa" senaryosu, ve bu
+// senaryoda ilk birkac turda hata almak NORMAL. Eskiden (final inceleme
+// bulgusu) HERHANGI bir hata (gecici VEYA kalici) ayni sekilde ele alinip
+// fonksiyon KALICI OLARAK donuyordu -- yani CoreDNS Redis'ten once
+// acilirsa kurallar asla yuklenmiyordu.
+func TestProfilBekleGeciciHatadaTekrarDener(t *testing.T) {
+	depo := &esZamanliDepo{okuHatasi: errors.New("redis'e baglanti yok")}
+	profilGoruldu.Store(false)
+	t.Cleanup(func() { Takas(nil); profilGoruldu.Store(false) })
+
+	ctx, iptal := context.WithTimeout(context.Background(), 2*time.Second)
+	defer iptal()
+	bitti := make(chan struct{})
+	go func() { ProfilBekle(ctx, depo, 5*time.Millisecond); close(bitti) }()
+
+	// Birkac tur gecici hata alsin, SONRA Redis "gelsin" (hata kalkar,
+	// gecerli profil belirir).
+	time.Sleep(30 * time.Millisecond)
+	depo.mu.Lock()
+	depo.okuHatasi = nil
+	depo.govde, depo.varMi = gecerliProfilJSON(), true
+	depo.mu.Unlock()
+
+	select {
+	case <-bitti:
+	case <-ctx.Done():
+		t.Fatal("ProfilBekle, gecici hatalardan SONRA Redis gelince durmaliydi, zaman asimina ugradi")
+	}
+	if Aktif() == nil || len(Aktif().Kurallar) != 3 {
+		t.Fatalf("gecici hatalardan sonra gelen profil yuklenmeliydi; Aktif() = %+v", Aktif())
+	}
+}
+
+// Buna karsilik GECERSIZ bir profil (derleme/dogrulama hatasi --
+// ErrDepoOkunamadi DEGIL) ProfilBekle'yi SONSUZA KADAR denemeye
+// itmemeli: boyle bir hata panelden elle duzeltilmeden kendiliginden
+// gecmez, "yukleme aninda gurultulu" ilkesi (spec S10) burada da gecerli.
+func TestProfilBekleGecersizProfildeVazgecer(t *testing.T) {
+	depo := &esZamanliDepo{
+		govde: []byte(`{"ad":"x","yonlendirmeler":[],"kurallar":[{"id":1,"ad":"k","aksiyon":"GECERSIZ","kosul":{"combinator":"and","rules":[]}}]}`),
+		varMi: true,
+	}
+	profilGoruldu.Store(false)
+	t.Cleanup(func() { Takas(nil); profilGoruldu.Store(false) })
+
+	ctx, iptal := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer iptal()
+	bitti := make(chan struct{})
+	go func() { ProfilBekle(ctx, depo, 5*time.Millisecond); close(bitti) }()
+
+	select {
+	case <-bitti:
+		// basarili: gecersiz profilde VAZGECTI, zaman asimina UGRAMADAN durdu.
+	case <-ctx.Done():
+		t.Fatal("ProfilBekle gecersiz bir profilde SONSUZA KADAR denemeye devam etti")
 	}
 }

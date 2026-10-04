@@ -37,10 +37,14 @@ type Depo interface {
 	PlanlarJSONYaz(ctx context.Context, veri []byte) error
 }
 
-// ErrDepoOkunamadi, kaydet'in profil/gruplar/planlar UCUNDEN birini
-// OKUYAMADIGINDA (Redis hatasi ya da zaman asimi) dondurdugu sentinel
-// hata -- kullanicinin govdesiyle ilgisi yok, gecici bir ortam sorunu.
-// webpanel bunu 503'e cevirir (Gorev 7); burada sadece tanimlanir.
+// ErrDepoOkunamadi, kaydet'in VEYA politikayiYukle'nin profil/gruplar/
+// planlar UCUNDEN birini OKUYAMADIGINDA (Redis hatasi ya da zaman asimi)
+// dondurdugu sentinel hata -- kullanicinin govdesiyle ilgisi yok, gecici
+// bir ortam sorunu. webpanel bunu 503'e cevirir (Gorev 7); ProfilBekle
+// bunu GECICI sayip denemeye devam eder (final inceleme bulgusu --
+// eskiden politikayiYukle'nin TUM hatalari bu sentinel'e SARILMIYORDU,
+// bu da ProfilBekle'nin "Redis gecici erisilemez" ile "profil gecersiz"
+// durumlarini AYIRT EDEMEMESINE yol aciyordu); burada sadece tanimlanir.
 var ErrDepoOkunamadi = errors.New("depo okunamadi, az sonra tekrar deneyin")
 
 // ErrDepoYazilamadi, kaydet'in dogrulanmis govdeyi Redis'e YAZARKEN
@@ -86,7 +90,7 @@ func politikayiYukle(ctx context.Context, dep Depo) (varMi bool, err error) {
 
 	profilHam, varMi, err := dep.ProfilJSON(ctx)
 	if err != nil {
-		return false, fmt.Errorf("profil okunamadi: %w", err)
+		return false, fmt.Errorf("%w: profil okunamadi: %v", ErrDepoOkunamadi, err)
 	}
 	if varMi {
 		profilGoruldu.Store(true)
@@ -94,11 +98,11 @@ func politikayiYukle(ctx context.Context, dep Depo) (varMi bool, err error) {
 
 	gruplarHam, _, err := dep.GruplarJSON(ctx)
 	if err != nil {
-		return varMi, fmt.Errorf("gruplar okunamadi: %w", err)
+		return varMi, fmt.Errorf("%w: gruplar okunamadi: %v", ErrDepoOkunamadi, err)
 	}
 	planlarHam, _, err := dep.PlanlarJSON(ctx)
 	if err != nil {
-		return varMi, fmt.Errorf("planlar okunamadi: %w", err)
+		return varMi, fmt.Errorf("%w: planlar okunamadi: %v", ErrDepoOkunamadi, err)
 	}
 
 	pol, _, _, err := derle(profilHam, gruplarHam, planlarHam)
@@ -115,6 +119,16 @@ func politikayiYukle(ctx context.Context, dep Depo) (varMi bool, err error) {
 // kurallar aksi halde panelden kaydedilene kadar hic uygulanmazdi --
 // panel ise onlari Redis'ten okuyup etkinmis gibi gosteriyor. Panel
 // kaydi once gelirse (profilGoruldu) hicbir sey yuklemeden durur.
+//
+// Redis'e GECICI erisilemezse (ErrDepoOkunamadi) PES ETMEZ, denemeye
+// devam eder -- bu fonksiyonun VAROLUS nedeni tam olarak bu senaryo
+// (Redis CoreDNS'ten SONRA ayaga kalkarsa), bu yuzden ilk birkac turda
+// bu hatayi almak BEKLENEN bir durum. Sadece GERCEK bir yukleme hatasi
+// (gecersiz profil JSON'u -- ErrDepoOkunamadi DEGIL) kalici olarak
+// vazgecirir: boyle bir hata panelden elle duzeltilmeden kendiliginden
+// gecmez (final inceleme bulgusu -- eskiden HER hata turu ayni sekilde
+// ele alinip CoreDNS Redis'ten once acilirsa kurallar SONSUZA KADAR hic
+// yuklenmiyordu).
 func ProfilBekle(ctx context.Context, dep Depo, aralik time.Duration) {
 	tik := time.NewTicker(aralik)
 	defer tik.Stop()
@@ -129,6 +143,10 @@ func ProfilBekle(ctx context.Context, dep Depo, aralik time.Duration) {
 		}
 		varMi, err := politikayiYukle(ctx, dep)
 		if err != nil {
+			if errors.Is(err, ErrDepoOkunamadi) {
+				log.Warningf("%v -- yeniden denenecek", err)
+				continue
+			}
 			log.Errorf("%v -- kurallar UYGULANMIYOR, panelden duzeltilip kaydedilene kadar her sey izinli", err)
 			return
 		}
@@ -265,6 +283,23 @@ func kaydet(ctx context.Context, dep Depo, parca Parca, ham []byte) error {
 func bosGovdeMi(ham []byte) bool {
 	t := bytes.TrimSpace(ham)
 	return len(t) == 0 || string(t) == "null"
+}
+
+// Dogrula, verilen uc ham JSON parcasinin BIRLIKTE derlenip
+// derlenemeyecegini soyler -- hicbir sey YAZMAZ, hicbir sey TAKAS
+// ETMEZ. tools/redis-profil-dogrula gibi SALT-OKUNUR tanilama
+// araclarinin kullanmasi icin (final inceleme bulgusu Önemli#3):
+// bu motorun dogrulama kurallari zamanla SIKILASTIRILDIGINDA (orn.
+// sifir uyeli grup, bos olmayan ama taninmayan alan iceren kosul),
+// Redis'teki ESKI bir profil/grup/plan artik derlenemeyebilir --
+// boyle bir durumda kaydet() uc parcayi BIRLIKTE derledigi icin
+// (spec S9.2, capraz referans dogrulamasi) TEK bir parcayi duzeltmeye
+// calismak bile STOK'taki digerleri BOZUKSA basarisiz olabilir. Bu
+// fonksiyon, panelden HICBIR SEY degistirmeden "Redis'teki hangi parca
+// bozuk?" sorusunu yanitlamaya yarar.
+func Dogrula(profilHam, gruplarHam, planlarHam []byte) error {
+	_, _, _, err := derle(profilHam, gruplarHam, planlarHam)
+	return err
 }
 
 // derle, uc parcayi BIRLIKTE derler: once gruplar ve planlar, sonra

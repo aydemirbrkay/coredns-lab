@@ -455,3 +455,17 @@ func TestProfiliDerleYonlendirmeHedefiKirpilirVeEslesir(t *testing.T) {
 		t.Fatalf("IP dogru ayristirilmamis: %+v", hedef)
 	}
 }
+
+// Dogrula, salt-okunur tanilama araclarinin (tools/redis-profil-dogrula)
+// kullandigi disa acik yuzey -- derle'nin ince bir sarmalayicisi,
+// hicbir sey YAZMAZ/TAKAS ETMEZ.
+func TestDogrula(t *testing.T) {
+	if err := Dogrula(gecerliProfilJSON(), nil, nil); err != nil {
+		t.Fatalf("gecerli profil icin Dogrula hata dondurdu: %v", err)
+	}
+
+	gecersiz := []byte(`{"ad":"x","kurallar":[{"id":1,"ad":"k","aksiyon":"GECERSIZ","kosul":{"combinator":"and","rules":[]}}]}`)
+	if err := Dogrula(gecersiz, nil, nil); err == nil {
+		t.Fatal("gecersiz profil icin Dogrula nil dondurdu")
+	}
+}
