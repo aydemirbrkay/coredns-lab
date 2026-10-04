@@ -2,18 +2,24 @@ package webpanel
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/aydemirbrkay/coredns-lab/kural"
 	"github.com/aydemirbrkay/coredns-lab/redis"
 )
 
-// sahteDepo, kural.Depo arayuzunu bellekte karsilar.
+// sahteDepo, kural.Depo arayuzunu bellekte karsilar. okuHatasi ayarlanirsa
+// UC okuma metodu da bu hatayi doner -- "Redis'e erisilemedi" (503)
+// senaryosunu "kayit yok" (varMi=false, err=nil, 200+bos) senaryosundan
+// AYRI test edebilmek icin (bulgu Ö2).
 type sahteDepo struct {
 	govde      []byte
 	varMi      bool
+	okuHatasi  error
 	yazHatasi  error
 	sonYazilan []byte
 
@@ -21,6 +27,9 @@ type sahteDepo struct {
 }
 
 func (s *sahteDepo) ProfilJSON(ctx context.Context) ([]byte, bool, error) {
+	if s.okuHatasi != nil {
+		return nil, false, s.okuHatasi
+	}
 	return s.govde, s.varMi, nil
 }
 func (s *sahteDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
@@ -32,6 +41,9 @@ func (s *sahteDepo) ProfilJSONYaz(ctx context.Context, veri []byte) error {
 }
 
 func (s *sahteDepo) GruplarJSON(context.Context) ([]byte, bool, error) {
+	if s.okuHatasi != nil {
+		return nil, false, s.okuHatasi
+	}
 	return s.gruplar, s.gruplar != nil, nil
 }
 func (s *sahteDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
@@ -42,6 +54,9 @@ func (s *sahteDepo) GruplarJSONYaz(_ context.Context, veri []byte) error {
 	return nil
 }
 func (s *sahteDepo) PlanlarJSON(context.Context) ([]byte, bool, error) {
+	if s.okuHatasi != nil {
+		return nil, false, s.okuHatasi
+	}
 	return s.planlar, s.planlar != nil, nil
 }
 func (s *sahteDepo) PlanlarJSONYaz(_ context.Context, veri []byte) error {
@@ -128,6 +143,62 @@ func TestHandleKurallarPostDepoNilIken503Doner(t *testing.T) {
 
 	if kaydedici.Code != http.StatusServiceUnavailable {
 		t.Fatalf("durum kodu = %d, beklenen %d", kaydedici.Code, http.StatusServiceUnavailable)
+	}
+}
+
+// GET okuma hatasi (Redis'e erisilemedi) 503 donmeli -- "kayit yok"
+// (varMi=false, err=nil, 200+bos profil) ile AYNI govdeyi dondurup
+// Redis cokmusken yapilan bir kaydin KAYITLI VERIYI SILMIS gibi
+// gorunmesine yol acmamali (bulgu Ö2).
+func TestGetRedisHatasi503(t *testing.T) {
+	depo := &sahteDepo{okuHatasi: errors.New("dial tcp 10.0.0.5:6379: i/o timeout")}
+
+	istek := httptest.NewRequest(http.MethodGet, "/api/kurallar", nil)
+	kaydedici := httptest.NewRecorder()
+	handleKurallar(depo)(kaydedici, istek)
+
+	if kaydedici.Code != http.StatusServiceUnavailable {
+		t.Fatalf("durum kodu = %d, beklenen %d, govde: %s", kaydedici.Code, http.StatusServiceUnavailable, kaydedici.Body.String())
+	}
+	if got := kaydedici.Body.String(); got != `{"hata":"redis okunamadi"}` {
+		t.Errorf("govde = %q", got)
+	}
+}
+
+// Redis'e YAZMA hatasi da 503 donmeli, ve ic hata metni (orn. Redis'in
+// dial adresi/zaman asimi ayrintisi) istemciye SIZMAMALI -- yalnizca
+// loga gitmeli (bulgu 3a).
+func TestKayitRedisYazmaHatasi503IcMetinSizmaz(t *testing.T) {
+	hassasMetin := "dial tcp 10.0.0.5:6379: i/o timeout"
+	depo := &sahteDepo{yazHatasi: errors.New(hassasMetin)}
+	govde := `{"ad":"varsayilan","kurallar":[{"id":1,"ad":"k","aksiyon":"allow","kosul":{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"}]}}]}`
+
+	istek := httptest.NewRequest(http.MethodPost, "/api/kurallar", strings.NewReader(govde))
+	istek.Header.Set("Content-Type", "application/json")
+	kaydedici := httptest.NewRecorder()
+	handleKurallar(depo)(kaydedici, istek)
+
+	if kaydedici.Code != http.StatusServiceUnavailable {
+		t.Fatalf("durum kodu = %d, beklenen %d, govde: %s", kaydedici.Code, http.StatusServiceUnavailable, kaydedici.Body.String())
+	}
+	if govde := kaydedici.Body.String(); strings.Contains(govde, hassasMetin) || strings.Contains(govde, "10.0.0.5") {
+		t.Fatalf("ic hata metni istemciye sizdi: %q", govde)
+	}
+	if kaydedici.Body.String() != `{"hata":"redis okunamadi"}` {
+		t.Errorf("govde = %q", kaydedici.Body.String())
+	}
+}
+
+// Depo ic kaydet() HATASI gercekten ErrDepoYazilamadi'ya SARILI mi --
+// parcaUcu'nun 503/400 ayrimi bu sentinel'e dayaniyor, yanlis sarilirsa
+// yazma hatasi 400'e DUSEBILIR (kullanicinin govdesiyle ilgisiymis gibi).
+func TestKayitYazmaHatasiErrDepoYazilamadiSariyor(t *testing.T) {
+	depo := &sahteDepo{yazHatasi: errors.New("baglanti koptu")}
+	govde := `{"ad":"varsayilan","kurallar":[{"id":1,"ad":"k","aksiyon":"allow","kosul":{"combinator":"and","rules":[{"field":"domain","operator":"=","value":"a.com"}]}}]}`
+
+	err := kural.ProfilKaydet(context.Background(), depo, []byte(govde))
+	if !errors.Is(err, kural.ErrDepoYazilamadi) {
+		t.Fatalf("ProfilKaydet hatasi ErrDepoYazilamadi'ya sarili degil: %v", err)
 	}
 }
 
@@ -258,9 +329,14 @@ func postIstegi(t *testing.T, h http.HandlerFunc, yol, govde, tip string) *httpt
 	return kaydedici
 }
 
-func TestHandleGruplarGetBosDizi(t *testing.T) {
-	if govde := getIstegi(t, handleGruplar(&sahteDepo{}), "/api/gruplar").Body.String(); govde != "[]" {
-		t.Fatalf("govde = %q", govde)
+// Redis'e erisilemezse (okuHatasi) 503 doner -- "kayit yok" (bos dizi,
+// zaten handleKurallar/handleZamanPlanlari testlerinde kapsanan AYNI
+// parcaUcu davranisi) ile KARISTIRILMAMALI (bulgu Ö2).
+func TestHandleGruplarGetRedisHatasi503(t *testing.T) {
+	depo := &sahteDepo{okuHatasi: errors.New("dial tcp 10.0.0.5:6379: i/o timeout")}
+	k := getIstegi(t, handleGruplar(depo), "/api/gruplar")
+	if k.Code != http.StatusServiceUnavailable {
+		t.Fatalf("durum kodu = %d, beklenen %d", k.Code, http.StatusServiceUnavailable)
 	}
 }
 

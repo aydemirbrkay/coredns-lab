@@ -43,6 +43,12 @@ type Depo interface {
 // webpanel bunu 503'e cevirir (Gorev 7); burada sadece tanimlanir.
 var ErrDepoOkunamadi = errors.New("depo okunamadi, az sonra tekrar deneyin")
 
+// ErrDepoYazilamadi, kaydet'in dogrulanmis govdeyi Redis'e YAZARKEN
+// (HSet/pipeline) karsilastigi hata icin sentinel -- ErrDepoOkunamadi
+// ile AYNI nedenle (gecici altyapi sorunu, kullanicinin girdisiyle
+// ilgisi yok) webpanel bunu da 503'e cevirir (Gorev 7).
+var ErrDepoYazilamadi = errors.New("depo yazilamadi, az sonra tekrar deneyin")
+
 // profilGoruldu, Redis'te bir profilin (acilista, ProfilBekle'de ya da
 // panel kaydinda) en az bir kez goruldugunu soyler. ProfilBekle'nin
 // durma kosulu: gorulen profil gecersiz olsa bile beklemek anlamsiz,
@@ -244,7 +250,7 @@ func kaydet(ctx context.Context, dep Depo, parca Parca, ham []byte) error {
 		err = dep.PlanlarJSONYaz(ctx, veri)
 	}
 	if err != nil {
-		return fmt.Errorf("redis'e yazilamadi: %w", err)
+		return fmt.Errorf("%w: redis'e yazilamadi: %v", ErrDepoYazilamadi, err)
 	}
 
 	if parca == ParcaProfil {
