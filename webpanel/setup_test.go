@@ -96,7 +96,7 @@ func TestSetupPortMesgulseHataDoner(t *testing.T) {
 	}
 	defer mesgul.Close()
 
-	p := &panelSunucusu{adres: mesgul.Addr().String(), srv: &http.Server{Handler: http.NotFoundHandler()}}
+	p := &panelSunucusu{adres: mesgul.Addr().String(), handler: http.NotFoundHandler()}
 	if err := p.baslat(); err == nil {
 		t.Fatal("port mesgulken baslat() hata dondurmeliydi, nil dondu")
 	}
@@ -107,9 +107,9 @@ func TestSetupPortMesgulseHataDoner(t *testing.T) {
 func TestSetupBosPorttaPanelIstegeCevapVerir(t *testing.T) {
 	adres := bosAdresBul(t)
 
-	p := &panelSunucusu{adres: adres, srv: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	p := &panelSunucusu{adres: adres, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	})}}
+	})}
 	if err := p.baslat(); err != nil {
 		t.Fatalf("baslat: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestSetupBosPorttaPanelIstegeCevapVerir(t *testing.T) {
 func TestYasamDongusuIkinciSetupPortCakismasiz(t *testing.T) {
 	adres := bosAdresBul(t)
 
-	p1 := &panelSunucusu{adres: adres, srv: &http.Server{Handler: http.NotFoundHandler()}}
+	p1 := &panelSunucusu{adres: adres, handler: http.NotFoundHandler()}
 	if err := p1.baslat(); err != nil {
 		t.Fatalf("ilk baslat: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestYasamDongusuIkinciSetupPortCakismasiz(t *testing.T) {
 	// surebiliyor (bu test bazen "address already in use" ile flaky
 	// cikiyordu). Gercek bir CoreDNS reload'u da bu kisa gecikmeye TABI;
 	// test bunu KISA bir yeniden deneme ile tolere ediyor.
-	p2 := &panelSunucusu{adres: adres, srv: &http.Server{Handler: http.NotFoundHandler()}}
+	p2 := &panelSunucusu{adres: adres, handler: http.NotFoundHandler()}
 	var err error
 	for deneme := 0; deneme < 20; deneme++ {
 		if err = p2.baslat(); err == nil {
@@ -160,6 +160,90 @@ func TestYasamDongusuIkinciSetupPortCakismasiz(t *testing.T) {
 		t.Fatalf("kapattiktan sonra AYNI portta ikinci baslat basarisiz oldu (bulgu Ö7): %v", err)
 	}
 	t.Cleanup(func() { p2.kapat() })
+}
+
+// caddy.Instance.Restart() (caddy.go) sirasi SABIT: ONCE ESKI ornegin
+// OnRestart kancalari, SONRA YENI ornek kurulur (bu YENI ornegin
+// OnStartup kancalarini CAGIRIR), ANCAK BUNDAN SONRA eski ornegin
+// OnShutdown kancalari calisir. Yani "baslat OnStartup'ta, kapat
+// OnShutdown'da" deseni (final inceleme oncesi) YANLIS SIRALANIYORDU:
+// YENI ornek baslamaya calisirken ESKI dinleyici HALA ACIKTI. Bu test
+// o YANLIS sirayi BILEREK kurup basarisiz oldugunu, SONRA DOGRU sirayla
+// (once kapat, sonra baslat -- simdiki OnRestart/OnStartup eslestirmesi)
+// basarili oldugunu gosteriyor.
+func TestYenidenYuklemeSirasiOnemli(t *testing.T) {
+	adres := bosAdresBul(t)
+
+	p1 := &panelSunucusu{adres: adres, handler: http.NotFoundHandler()}
+	if err := p1.baslat(); err != nil {
+		t.Fatalf("ilk baslat: %v", err)
+	}
+
+	// YANLIS sira (eski OnStartup+OnShutdown deseni): YENI ornek,
+	// ESKI dinleyici HENUZ KAPANMADAN bind etmeye calisir -- basarisiz
+	// OLMALI.
+	p2 := &panelSunucusu{adres: adres, handler: http.NotFoundHandler()}
+	if err := p2.baslat(); err == nil {
+		p2.kapat()
+		t.Fatal("ESKI dinleyici acikken AYNI porta ikinci bind basarili oldu -- bu test ortami SO_REUSEPORT/SO_REUSEADDR davranisi beklenenden farkli, test gecersiz")
+	}
+
+	// DOGRU sira (simdiki OnRestart/OnStartup deseni): ESKI ornek ONCE
+	// kapanir, SONRA yeni ornek bind eder.
+	if err := p1.kapat(); err != nil {
+		t.Fatalf("kapat: %v", err)
+	}
+	var err error
+	for deneme := 0; deneme < 20; deneme++ {
+		if err = p2.baslat(); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("eski ornek kapatildiktan SONRA bile ikinci baslat basarisiz oldu: %v", err)
+	}
+	t.Cleanup(func() { p2.kapat() })
+}
+
+// OnRestartFailed, basarisiz bir yeniden yuklemeden sonra AYNI
+// panelSunucusu uzerinde baslat()'i YENIDEN cagirir (setup.go). Bu,
+// srv alaninin HER baslat() cagrisinda TAZE kurulmasina bagli: Go'nun
+// http.Server'i Shutdown()'dan SONRA yeniden Serve edilemez.
+func TestOnRestartFailedSonrasiAyniOrnekYenidenBaslar(t *testing.T) {
+	adres := bosAdresBul(t)
+	p := &panelSunucusu{adres: adres, handler: http.NotFoundHandler()}
+
+	if err := p.baslat(); err != nil {
+		t.Fatalf("ilk baslat: %v", err)
+	}
+	if err := p.kapat(); err != nil { // OnRestart simulasyonu
+		t.Fatalf("kapat: %v", err)
+	}
+
+	// OnRestartFailed simulasyonu: AYNI p uzerinde baslat() TEKRAR
+	// cagrilir (yeniden yukleme basarisiz oldugu icin eski ornek
+	// hizmete GERI doner).
+	var err error
+	for deneme := 0; deneme < 20; deneme++ {
+		if err = p.baslat(); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("OnRestartFailed sonrasi AYNI ornek yeniden baslatilamadi: %v", err)
+	}
+	t.Cleanup(func() { p.kapat() })
+
+	cevap, err := http.Get("http://" + adres + "/")
+	if err != nil {
+		t.Fatalf("yeniden baslatilan sunucuya istek: %v", err)
+	}
+	defer cevap.Body.Close()
+	if cevap.StatusCode != http.StatusNotFound {
+		t.Errorf("durum kodu = %d, beklenen %d (http.NotFoundHandler)", cevap.StatusCode, http.StatusNotFound)
+	}
 }
 
 // --------------------------------------------------------------------
@@ -183,7 +267,7 @@ func TestSetupTamYasamDongusuRedisErisilemezdeyken503(t *testing.T) {
 	mux := http.NewServeMux()
 	uclariBagla(mux, istemci, http.NotFoundHandler())
 
-	p := &panelSunucusu{adres: a.adres, srv: &http.Server{Handler: guvenlikSarmalayici(a.hostlar, mux)}}
+	p := &panelSunucusu{adres: a.adres, handler: guvenlikSarmalayici(a.hostlar, mux)}
 	if err := p.baslat(); err != nil {
 		t.Fatalf("baslat: %v", err)
 	}

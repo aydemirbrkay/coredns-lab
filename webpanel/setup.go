@@ -20,6 +20,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coredns/caddy"
@@ -94,11 +95,22 @@ func parse(c *caddy.Controller) (ayarlar, error) {
 // plugin/metrics/metrics.go'nun (CoreDNS'in kendi) ayni deseni: baslat/
 // kapat AYRI METOTLAR olarak tutulur ki TESTLER caddy'nin hook
 // calistiricisini (caddy.NewTestController bunu YAPMAZ -- kaydedilen
-// OnStartup/OnShutdown fonksiyonlari gercek bir instance.Start()/
-// Stop() cagrisi olmadan HIC CALISMAZ) beklemeden DOGRUDAN cagirabilsin.
+// kancalar gercek bir instance.Start()/Restart() cagrisi olmadan HIC
+// CALISMAZ) beklemeden DOGRUDAN cagirabilsin.
+//
+// srv HER baslat() cagrisinda YENIDEN kurulur, YAPIM ANINDA SABIT
+// DEGIL: Go'nun http.Server'i Shutdown()'dan SONRA yeniden Serve
+// edilemez (shuttingDown isaretlenince sonraki Serve cagrisi hemen
+// http.ErrServerClosed doner) -- OnRestartFailed'in AYNI panelSunucusu
+// uzerinde baslat()'i TEKRAR cagirabilmesi icin (final inceleme
+// bulgusu) srv alaninin HER seferinde TAZE bir *http.Server olmasi
+// sarttir.
 type panelSunucusu struct {
-	adres string
-	srv   *http.Server
+	adres   string
+	handler http.Handler
+
+	mu  sync.Mutex
+	srv *http.Server
 }
 
 // baslat, dinleyiciyi SENKRON acar (port mesgulse hata doner, CoreDNS
@@ -108,8 +120,18 @@ func (p *panelSunucusu) baslat() error {
 	if err != nil {
 		return err
 	}
+	srv := &http.Server{
+		Handler:           p.handler,
+		ReadHeaderTimeout: okuBasligiZamanAsimi,
+		ReadTimeout:       okuZamanAsimi,
+		WriteTimeout:      yazZamanAsimi,
+		IdleTimeout:       bosZamanAsimi,
+	}
+	p.mu.Lock()
+	p.srv = srv
+	p.mu.Unlock()
 	go func() {
-		if err := p.srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Errorf("panel sunucusu durdu: %v", err)
 		}
 	}()
@@ -123,9 +145,15 @@ func (p *panelSunucusu) baslat() error {
 // bir setup cagrisi "bind: ... yalnizca bir kullanima izin veriliyor"
 // hatasiyla cakisiyordu (bulgu Ö7).
 func (p *panelSunucusu) kapat() error {
+	p.mu.Lock()
+	srv := p.srv
+	p.mu.Unlock()
+	if srv == nil {
+		return nil
+	}
 	ctx, iptal := context.WithTimeout(context.Background(), kapatmaZamanAsimi)
 	defer iptal()
-	return p.srv.Shutdown(ctx)
+	return srv.Shutdown(ctx)
 }
 
 func setup(c *caddy.Controller) error {
@@ -151,28 +179,33 @@ func setup(c *caddy.Controller) error {
 	uclariBagla(mux, istemci, http.FileServer(http.FS(altFS)))
 
 	p := &panelSunucusu{
-		adres: a.adres,
-		srv: &http.Server{
-			Handler:           guvenlikSarmalayici(a.hostlar, mux),
-			ReadHeaderTimeout: okuBasligiZamanAsimi,
-			ReadTimeout:       okuZamanAsimi,
-			WriteTimeout:      yazZamanAsimi,
-			IdleTimeout:       bosZamanAsimi,
-		},
+		adres:   a.adres,
+		handler: guvenlikSarmalayici(a.hostlar, mux),
 	}
 
-	// baslat, c.OnStartup icinde (acilista VE her yeniden yuklemede)
-	// cagrilir -- metrics eklentisinin deseni. Hata donerse CoreDNS'in
-	// KENDI acilisi (caddy.startWithListenerFds) bunu yukari yayip HIC
-	// ACILMAZ; port bossa panel gercekten dinlemeye baslamadan "hazir"
-	// denmez.
+	// DUZELTME (final inceleme): bu dort kanca metrics eklentisinin
+	// GERCEK deseni (plugin/metrics/setup.go) -- eskiden burada
+	// SADECE OnStartup+OnShutdown vardi, ki bu YANLIS SIRALANIYORDU.
+	// caddy.Instance.Restart() sirasi (caddy.go): ONCE OnRestart
+	// (ESKI ornekte), SONRA startWithListenerFds ile YENI ornek
+	// kurulur (bu YENI ornegin OnStartup'ini CAGIRIR), ANCAK BUNDAN
+	// SONRA eski ornegin OnShutdown'u calisir. OnStartup+OnShutdown
+	// kullanilsaydi YENI ornegin baslat()'i, ESKI dinleyici DAHA
+	// KAPANMADAN AYNI porta bind etmeye calisirdi -- Windows'ta
+	// reuseport.Listen SO_REUSEPORT ayarlamadigi icin bu HER
+	// yeniden yuklemede basarisiz olurdu (bulgu Ö7'nin kendisi
+	// DUZELTILMEMIS kalirdi).
 	c.OnStartup(p.baslat)
-	// kapat, yeniden yukleme DAHIL her kapanista calisir (caddy
-	// Controller.OnShutdown dokumantasyonu: "about to be shut down,
-	// including restarts") -- bu yuzden TEK bu hook yeterli: hem
-	// gercek kapanista hem reload'un ESKI ornegini kapatirken
-	// dinleyiciyi serbest birakir, SONRAKI baslat() AYNI portu alabilir.
-	c.OnShutdown(p.kapat)
+	// OnRestart: ESKI ornekte, YENI ornek kurulmadan ONCE calisir --
+	// port, yeni ornegin baslat()'i calismadan ONCE serbest kalir.
+	c.OnRestart(p.kapat)
+	// OnRestartFailed: YENI ornek baslatilamazsa ESKI ornek portu
+	// GERI alir (srv HER baslat() cagrisinda taze kuruldugu icin
+	// Shutdown'dan sonra tekrar calismasi guvenli).
+	c.OnRestartFailed(p.baslat)
+	// OnFinalShutdown: GERCEK kapanista (yeniden yukleme DEGIL)
+	// dinleyiciyi serbest birakir.
+	c.OnFinalShutdown(p.kapat)
 
 	return nil
 }
