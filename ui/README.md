@@ -70,7 +70,7 @@ kontrol ediyor.
 ```
 src/
   main.jsx          giris; style.css'i import eder
-  App.jsx           TUM state burada, sekmeler conditional render
+  App.jsx           TUM state burada, sekmeler HEP monte (hidden ile gizlenir)
   style.css         tek global stil
   uclar.js          /api cagrilari
   bicim.js          tarih/sure/IP bicimlendirme
